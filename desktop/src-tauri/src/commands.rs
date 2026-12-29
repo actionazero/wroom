@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub async fn dispatch(app: AppHandle, state: &AppState, command: &str, input: Value) -> CommandResult {
@@ -38,14 +38,13 @@ fn is_known_command(c: &str) -> bool {
             | "job.create" | "job.cancel" | "job.retry" | "job.retryNow" | "job.prioritize" | "job.changeAccount" | "job.resolveReview" | "job.get" | "job.query" | "job.stateCounts" | "job.markFailedSeen"
             | "batch.parse" | "batch.pickFile" | "batch.saveDraft" | "batch.start" | "batch.pause" | "batch.resume" | "batch.cancelRemaining" | "batch.retryFailed" | "batch.delete" | "batch.exportCsv" | "batch.openFolder" | "batch.fromAssets"
             | "reference.pick" | "reference.addPath" | "reference.addBytes" | "reference.fromAsset"
-            | "account.add" | "account.setMediaWhenStaffed" | "account.rename" | "account.remove" | "account.pause" | "account.resume" | "account.setProxy" | "account.cancelProxyChange" | "account.openLogin" | "account.cancelLogin" | "account.skipLoginStep" | "account.loginCheckNow" | "account.loginState" | "account.showWindow" | "account.checkSession" | "account.previewStart" | "account.previewStop" | "account.takeoverStart" | "account.takeoverEnd" | "account.readQuota" | "account.exitIp" | "account.suggestProxy" | "account.checkVibes" | "account.setVibesEnabled" | "account.acceptVibesIdentity" | "account.setExecution" | "account.probeHttp" | "bridge.checkNow"
+            | "bridge.checkNow"
             | "chat.create" | "chat.pickAttachment" | "chat.attachPath" | "chat.attachBytes" | "chat.conversation" | "chat.readText"
             | "extend.start" | "chain.get" | "chain.list" | "chain.cancel" | "chain.continue"
-            | "proxy.import" | "proxy.pickFile" | "proxy.addDirect" | "proxy.test" | "proxy.testMany" | "proxy.testAll" | "proxy.remove" | "proxy.removeMany" | "proxy.unassign"
             | "library.query" | "library.facets" | "library.reveal" | "library.open" | "library.copyFile" | "library.trash" | "library.favorite" | "library.rescan" | "library.get"
             | "settings.set" | "settings.pickLibraryDir" | "settings.openDataDir" | "diagnostics.export" | "engine.clearUiChanged"
             | "update.status" | "update.check" | "update.download" | "update.cancel" | "update.install" | "update.rollback" | "update.dismissJustUpdated" | "update.openPage"
-            | "provider.list" | "provider.save" | "provider.remove" | "provider.test"
+            | "provider.list" | "provider.save" | "provider.remove" | "provider.test" | "provider.pullModel"
             | "api.status" | "api.setEnabled" | "api.setPort" | "api.setAccess" | "api.setNamedTunnel" | "api.clearTunnelToken" | "api.retryTunnel" | "api.setDomain" | "api.domainRetry" | "api.domainCheck" | "api.createKey" | "api.revokeKey" | "api.revokeClient" | "api.dismissConsent" | "api.requestLog" | "api.openDocs"
             | "skill.info" | "skill.install" | "skill.saveZip"
             | "employee.detail" | "employee.create" | "employee.importZip" | "employee.update" | "employee.remove" | "employee.detach" | "employee.sync" | "employee.readFile" | "employee.writeFile" | "employee.restore" | "employee.exportZip" | "employee.previewSwap" | "employee.swap" | "employee.retrySwap" | "employee.undoSwap"
@@ -61,33 +60,15 @@ pub fn emit_api_event(db: &mut Db, events: &mut Vec<EventItem>, state: &AppState
 }
 
 
-fn update_account<F: FnOnce(&mut Account)>(db: &mut Db, events: &mut Vec<EventItem>, id: &str, f: F) -> Result<Value, CmdError> {
-    let pos = db.accounts.iter().position(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
-    f(&mut db.accounts[pos]);
-    let rev = db.rev + 1;
-    db.accounts[pos].rev = rev;
-    let acc = db.accounts[pos].clone();
-    let v = account_view(db, &acc);
-    emit(db, events, "account", v.clone());
-    Ok(v)
-}
-
-fn find_account_view(db: &Db, id: &str) -> Result<Value, CmdError> {
-    let a = db.accounts.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
-    Ok(account_view(db, a))
-}
-
 async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<EventItem>, command: &str, input: &Value) -> Result<Value, CmdError> {
     let paths = &state.paths;
-    if command.starts_with("account.") {
-        return Err(CmdError::new("Les comptes Muse ne sont plus gérés par Wroom — configurez un fournisseur dans Fournisseurs.", "unavailable"));
-    }
     match command {
         // ------------------------------------------------------------ providers
         "provider.list" => Ok(json!(providers_view(db))),
         "provider.save" => cmd_provider_save(db, events, input),
         "provider.remove" => cmd_provider_remove(db, events, input),
         "provider.test" => cmd_provider_test(db, events, input).await,
+        "provider.pullModel" => cmd_provider_pull_model(app, state, db, input).await,
         // ------------------------------------------------------------ app / window
         "app.snapshot" => {
             let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
@@ -344,108 +325,6 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
         "library.rescan" => cmd_library_rescan(db, events),
         "library.get" => cmd_library_get(db, input),
 
-        // ------------------------------------------------------------ proxies
-        "proxy.import" => cmd_proxy_import(db, events, &get_s(input, "text")),
-        "proxy.pickFile" => {
-            let Some(file) = rfd::FileDialog::new().add_filter("Proxy", &["txt"]).pick_file() else { return Ok(Value::Null) };
-            let meta = fs::metadata(&file).map_err(|e| CmdError::internal(e.to_string()))?;
-            if meta.len() > 1024 * 1024 {
-                return Err(CmdError::validation("Tệp lớn hơn 1 MB"));
-            }
-            let text = fs::read_to_string(&file).map_err(|e| CmdError::internal(e.to_string()))?;
-            cmd_proxy_import(db, events, &text)
-        }
-        "proxy.addDirect" => {
-            if let Some(p) = db.proxies.iter().find(|p| p.scheme == "direct") {
-                return Ok(serde_json::to_value(p).unwrap_or(json!({})));
-            }
-            let now = now_ms();
-            let rev = db.rev + 1;
-            let p = Proxy {
-                id: new_id("prx_", 12),
-                label: "Trực tiếp (không proxy)".into(),
-                scheme: "direct".into(),
-                host: "127.0.0.1".into(),
-                port: 9,
-                secret_ref: None,
-                has_auth: false,
-                health: "healthy".into(),
-                exit_ip_masked: None,
-                country: None,
-                latency_ms: Some(0),
-                last_tested_at: Some(now),
-                last_error: None,
-                created_at: now,
-                rev,
-            };
-            db.proxies.push(p.clone());
-            let pv = serde_json::to_value(&p).unwrap_or(json!({}));
-            emit(db, events, "proxy", pv.clone());
-            Ok(pv)
-        }
-        "proxy.test" => {
-            let id = get_s(input, "id");
-            let p = db.proxies.iter().find(|p| p.id == id).cloned().ok_or_else(|| CmdError::not_found("Không còn proxy này"))?;
-            let (health, latency, err) = test_proxy_conn(&p).await;
-            let pv = {
-                let idx = db.proxies.iter().position(|x| x.id == id).unwrap();
-                db.proxies[idx].health = health;
-                db.proxies[idx].latency_ms = latency;
-                db.proxies[idx].last_tested_at = Some(now_ms());
-                db.proxies[idx].last_error = err;
-                if db.proxies[idx].scheme == "direct" {
-                    db.proxies[idx].exit_ip_masked = Some("direct".into());
-                }
-                let rev = db.rev + 1;
-                db.proxies[idx].rev = rev;
-                serde_json::to_value(&db.proxies[idx]).unwrap_or(json!({}))
-            };
-            emit(db, events, "proxy", pv.clone());
-            Ok(pv)
-        }
-        "proxy.testMany" => {
-            let ids = get_strs(input, "ids");
-            let mut out = Vec::new();
-            for id in ids {
-                if let Some(p) = db.proxies.iter().find(|p| p.id == id).cloned() {
-                    let pv = test_one_proxy(db, events, &p).await;
-                    out.push(pv);
-                }
-            }
-            Ok(json!(out))
-        }
-        "proxy.testAll" => {
-            let ps: Vec<Proxy> = db.proxies.clone();
-            let mut out = Vec::new();
-            for p in ps {
-                let pv = test_one_proxy(db, events, &p).await;
-                out.push(pv);
-            }
-            Ok(json!(out))
-        }
-        "proxy.remove" => {
-            let id = get_s(input, "id");
-            db.proxies.retain(|p| p.id != id);
-            emit(db, events, "proxy.deleted", json!({"id": id}));
-            Ok(Value::Null)
-        }
-        "proxy.removeMany" => {
-            let ids = get_strs(input, "ids");
-            for id in ids {
-                db.proxies.retain(|p| p.id != id);
-                emit(db, events, "proxy.deleted", json!({"id": id}));
-            }
-            Ok(Value::Null)
-        }
-        "proxy.unassign" => {
-            let id = get_s(input, "id");
-            let ids: Vec<String> = db.accounts.iter().filter(|a| a.proxy_id.as_deref() == Some(id.as_str())).map(|a| a.id.clone()).collect();
-            for aid in ids {
-                let _ = update_account(db, events, &aid, |a| a.proxy_id = None);
-            }
-            Ok(Value::Null)
-        }
-
         // ------------------------------------------------------------ api
         "api.status" => {
             let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
@@ -578,6 +457,139 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
     }
 }
 
+async fn cmd_provider_pull_model(app: &AppHandle, state: &AppState, db: &mut Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let p = db.providers.iter().find(|p| p.id == id).cloned().ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+    if p.kind != "ollama" {
+        return Err(CmdError::validation("Seul un fournisseur Ollama peut télécharger un modèle"));
+    }
+    let model = {
+        let m = get_s(input, "model").trim().to_string();
+        if m.is_empty() {
+            p.chat_model.trim().to_string()
+        } else {
+            m
+        }
+    };
+    if model.is_empty() {
+        return Err(CmdError::validation("Nom du modèle requis"));
+    }
+    {
+        let pulls = state.pulls.lock().await;
+        if let Some(cur) = pulls.get(&id) {
+            if !cur.get("done").and_then(|v| v.as_bool()).unwrap_or(true) {
+                return Ok(cur.clone());
+            }
+        }
+    }
+    let initial = json!({"providerId": id, "model": model, "status": "starting", "completed": 0, "total": 0, "done": false, "error": null});
+    {
+        let mut pulls = state.pulls.lock().await;
+        pulls.insert(id.clone(), initial.clone());
+    }
+    let app2 = app.clone();
+    let id2 = id.clone();
+    let model2 = model.clone();
+    let base = p.base_url.trim().trim_end_matches('/').to_string();
+    let paths = state.paths.clone();
+    let db_arc = state.db.clone();
+    tauri::async_runtime::spawn(async move {
+        let emit_pull = |app: &AppHandle, value: Value| {
+            let ev = vec![EventItem { kind: "provider.pull".into(), payload: value, rev: 0 }];
+            let _ = app.emit("muse:events", &ev);
+        };
+        let result: Result<(), String> = async {
+            let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+            let resp = client
+                .post(format!("{}/api/pull", base))
+                .json(&json!({"model": model2, "stream": true}))
+                .send()
+                .await
+                .map_err(|e| format!("Ollama injoignable : {}", e))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let t = resp.text().await.unwrap_or_default();
+                return Err(format!("Ollama ({}) : {}", status.as_u16(), t.chars().take(200).collect::<String>()));
+            }
+            let mut resp = resp;
+            let mut buf = String::new();
+            let mut last_status = String::new();
+            let mut last_total: u64 = 0;
+            let mut last_completed: u64 = 0;
+            loop {
+                let chunk = resp.chunk().await.map_err(|e| format!("Téléchargement interrompu : {}", e))?;
+                let Some(chunk) = chunk else { break };
+                buf.push_str(&String::from_utf8_lossy(&chunk));
+                while let Some(pos) = buf.find('\n') {
+                    let line: String = buf.drain(..=pos).collect();
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<Value>(line) {
+                        if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                            return Err(err.to_string());
+                        }
+                        if let Some(s) = v.get("status").and_then(|s| s.as_str()) {
+                            last_status = s.to_string();
+                        }
+                        if let Some(t) = v.get("total").and_then(|t| t.as_u64()) {
+                            last_total = t;
+                        }
+                        if let Some(c) = v.get("completed").and_then(|c| c.as_u64()) {
+                            last_completed = c;
+                        }
+                        let progress = json!({"providerId": id2, "model": model2, "status": last_status, "completed": last_completed, "total": last_total, "done": false, "error": null});
+                        {
+                            let state = app2.state::<AppState>();
+                            state.pulls.lock().await.insert(id2.clone(), progress.clone());
+                        }
+                        emit_pull(&app2, progress);
+                    }
+                }
+            }
+            let final_progress = json!({"providerId": id2, "model": model2, "status": "success", "completed": last_completed.max(last_total), "total": last_total, "done": true, "error": null});
+            let mut events: Vec<EventItem> = Vec::new();
+            {
+                let mut db = db_arc.lock().await;
+                {
+                    let rev = db.rev + 1;
+                    if let Some(slot) = db.providers.iter_mut().find(|p| p.id == id2) {
+                        slot.chat_model = model2.clone();
+                        slot.state = "ready".into();
+                        slot.last_check_at = Some(now_ms());
+                        slot.last_error = None;
+                        slot.rev = rev;
+                    }
+                }
+                let pv = providers_view(&db);
+                let caps = enabled_capabilities(&db);
+                emit(&mut db, &mut events, "providers", json!(pv));
+                emit(&mut db, &mut events, "snapshotCaps", caps);
+                save_db(&paths, &db);
+            }
+            {
+                let state = app2.state::<AppState>();
+                state.pulls.lock().await.insert(id2.clone(), final_progress.clone());
+            }
+            let mut all = events;
+            all.push(EventItem { kind: "provider.pull".into(), payload: final_progress, rev: 0 });
+            let _ = app2.emit("muse:events", &all);
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            let err_progress = json!({"providerId": id2, "model": model2, "status": "error", "completed": 0, "total": 0, "done": true, "error": e});
+            {
+                let state = app2.state::<AppState>();
+                state.pulls.lock().await.insert(id2.clone(), err_progress.clone());
+            }
+            emit_pull(&app2, err_progress);
+        }
+    });
+    Ok(initial)
+}
+
 fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
     let kind = get_s(input, "kind");
     if !matches!(kind.as_str(), "ollama" | "openrouter" | "openai") {
@@ -667,161 +679,6 @@ async fn cmd_provider_test(db: &mut Db, events: &mut Vec<EventItem>, input: &Val
     };
     emit(db, events, "providers", json!(providers_view(db)));
     Ok(view)
-}
-
-fn cmd_account_add(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
-    let alias = get_s(input, "alias").trim().to_string();
-    if alias.is_empty() || alias.chars().count() > 32 {
-        return Err(CmdError::validation("Tên tài khoản cần 1–32 ký tự"));
-    }
-    if db.accounts.iter().any(|a| a.alias.to_lowercase() == alias.to_lowercase()) {
-        return Err(CmdError::validation("Tên tài khoản đã có"));
-    }
-    let proxy_id = get_opt_s(input, "proxyId");
-    if let Some(pid) = &proxy_id {
-        if !db.proxies.iter().any(|p| &p.id == pid) {
-            return Err(CmdError::not_found("Không còn proxy này"));
-        }
-    }
-    let avatar = input.get("avatar").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 7);
-    let mut acc = Account::new(&alias, avatar, proxy_id);
-    acc.media_when_staffed = get_b(input, "mediaWhenStaffed");
-    let rev = db.rev + 1;
-    acc.rev = rev;
-    db.accounts.push(acc.clone());
-    let v = account_view(db, &acc);
-    emit(db, events, "account", v.clone());
-    emit(db, events, "snapshotCaps", enabled_capabilities(db));
-    Ok(v)
-}
-
-async fn test_proxy_conn(p: &Proxy) -> (String, Option<i64>, Option<String>) {
-    if p.scheme == "direct" {
-        return ("healthy".into(), Some(0), None);
-    }
-    let addr = format!("{}:{}", p.host, p.port);
-    let start = Instant::now();
-    match tokio::time::timeout(Duration::from_secs(6), tokio::net::TcpStream::connect(&addr)).await {
-        Ok(Ok(_)) => ("healthy".into(), Some(start.elapsed().as_millis() as i64), None),
-        Ok(Err(e)) => ("failed".into(), None, Some(format!("Không kết nối được proxy: {e}"))),
-        Err(_) => ("failed".into(), None, Some("Hết thời gian kết nối proxy".into())),
-    }
-}
-
-async fn test_one_proxy(db: &mut Db, events: &mut Vec<EventItem>, p: &Proxy) -> Value {
-    let (health, latency, err) = test_proxy_conn(p).await;
-    let idx = db.proxies.iter().position(|x| x.id == p.id).unwrap();
-    db.proxies[idx].health = health;
-    db.proxies[idx].latency_ms = latency;
-    db.proxies[idx].last_tested_at = Some(now_ms());
-    db.proxies[idx].last_error = err;
-    let rev = db.rev + 1;
-    db.proxies[idx].rev = rev;
-    let pv = serde_json::to_value(&db.proxies[idx]).unwrap_or(json!({}));
-    emit(db, events, "proxy", pv.clone());
-    pv
-}
-
-pub fn parse_proxy_line(raw: &str) -> Result<(String, String, u16, Option<String>, Option<String>), String> {
-    let s = raw.trim();
-    let mut scheme = "http".to_string();
-    let mut rest = s.to_string();
-    if let Some(pos) = s.find("://") {
-        let sc = s[..pos].to_lowercase();
-        match sc.as_str() {
-            "socks5h" | "socks5" => scheme = "socks5".into(),
-            "http" | "https" => scheme = sc,
-            other => return Err(format!("Giao thức “{}” không hỗ trợ (dùng http, https hoặc socks5)", other)),
-        }
-        rest = s[pos + 3..].trim_end_matches('/').to_string();
-    }
-    let mut host = String::new();
-    let mut port_s = String::new();
-    let mut username: Option<String> = None;
-    let mut password: Option<String> = None;
-    if let Some(at) = rest.rfind('@') {
-        let cred = &rest[..at];
-        let hp = &rest[at + 1..];
-        let Some(ci) = cred.find(':') else { return Err("Thiếu mật khẩu hoặc tên đăng nhập proxy".into()) };
-        if ci == 0 {
-            return Err("Thiếu mật khẩu hoặc tên đăng nhập proxy".into());
-        }
-        username = Some(cred[..ci].to_string());
-        password = Some(cred[ci + 1..].to_string());
-        let parts: Vec<&str> = hp.split(':').collect();
-        if parts.len() != 2 {
-            return Err("Sai định dạng máy chủ:cổng".into());
-        }
-        host = parts[0].to_string();
-        port_s = parts[1].to_string();
-    } else {
-        let parts: Vec<&str> = rest.split(':').collect();
-        if parts.len() == 2 {
-            host = parts[0].to_string();
-            port_s = parts[1].to_string();
-        } else if parts.len() >= 4 {
-            host = parts[0].to_string();
-            port_s = parts[1].to_string();
-            username = Some(parts[2].to_string());
-            password = Some(parts[3..].join(":"));
-        } else {
-            return Err("Sai định dạng (cần máy chủ:cổng hoặc máy chủ:cổng:tên:mật khẩu)".into());
-        }
-    }
-    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '[' || c == ']' || c == ':') {
-        return Err("Máy chủ không hợp lệ".into());
-    }
-    let port: u16 = port_s.parse().map_err(|_| "Cổng không hợp lệ".to_string())?;
-    if port == 0 {
-        return Err("Cổng không hợp lệ".into());
-    }
-    Ok((scheme, host, port, username, password))
-}
-
-fn cmd_proxy_import(db: &mut Db, events: &mut Vec<EventItem>, text: &str) -> Result<Value, CmdError> {
-    let mut added = 0;
-    let mut skipped = 0;
-    let mut errors: Vec<Value> = Vec::new();
-    let now = now_ms();
-    for (i, raw) in text.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        match parse_proxy_line(line) {
-            Ok((scheme, host, port, user, pass)) => {
-                if db.proxies.iter().any(|p| p.host == host && p.port == port) {
-                    skipped += 1;
-                    continue;
-                }
-                let has_auth = user.is_some() && pass.is_some();
-                let label = format!("{}://{}:{}", scheme, host, port);
-                let rev = db.rev + 1;
-                let p = Proxy {
-                    id: new_id("prx_", 12),
-                    label,
-                    scheme,
-                    host,
-                    port,
-                    secret_ref: if has_auth { Some(format!("proxy:{}", new_id("sec_", 10))) } else { None },
-                    has_auth,
-                    health: "untested".into(),
-                    exit_ip_masked: None,
-                    country: None,
-                    latency_ms: None,
-                    last_tested_at: None,
-                    last_error: None,
-                    created_at: now,
-                    rev,
-                };
-                db.proxies.push(p.clone());
-                emit(db, events, "proxy", serde_json::to_value(&p).unwrap_or(json!({})));
-                added += 1;
-            }
-            Err(e) => errors.push(json!({"line": i + 1, "error": e})),
-        }
-    }
-    Ok(json!({"added": added, "skipped": skipped, "errors": errors}))
 }
 
 fn b62(len: usize) -> String {

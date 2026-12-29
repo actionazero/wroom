@@ -1,6 +1,6 @@
 [package]
 name = "wroom"
-version = "0.2.2"
+version = "0.3.0"
 description = "Wroom — AI agent bridge that works with Muse"
 authors = ["actionazero"]
 edition = "2021"
@@ -19,7 +19,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
-tower-http = { version = "0.6", features = ["cors"] }
 uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
 sha2 = "0.10"
@@ -31,7 +30,6 @@ open = "5"
 rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
-tokio-util = "0.7"
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 notify-rust = "4"

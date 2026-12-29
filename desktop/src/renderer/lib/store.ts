@@ -41,7 +41,18 @@ export interface UiState {
   chainId: string | null;
   /** S07c2 — two-step login progress per account (main-process `login` events). */
   logins: Record<string, LoginProgressView>;
+  pulls: Record<string, PullProgress>;
   live: string; // polite screen-reader announcement
+}
+
+export interface PullProgress {
+  providerId: string;
+  model: string;
+  status: string;
+  completed: number;
+  total: number;
+  done: boolean;
+  error: string | null;
 }
 
 export interface LoginProgressView {
@@ -68,6 +79,7 @@ let state: UiState = {
   extendSeed: null,
   chainId: null,
   logins: {},
+  pulls: {},
   live: "",
 };
 
@@ -192,6 +204,11 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
       case "providers":
         patchSnap((s) => ({ ...s, providers: p as ProviderView[] }));
         break;
+      case "provider.pull": {
+        const pull = p as PullProgress;
+        setState((s) => ({ pulls: { ...s.pulls, [pull.providerId]: pull } }));
+        break;
+      }
       case "login": {
         const lp = p as LoginProgressView;
         if (lp.done) {

@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 use store::{AppPaths, AppState};
 use tauri::http::{Request, Response};
-use tauri::{Emitter, Manager, UriSchemeContext, Wry};
+use tauri::{Emitter, Manager, UriSchemeContext};
 
 #[tauri::command]
 async fn muse_cmd(app: tauri::AppHandle, state: tauri::State<'_, AppState>, command: String, input: Option<Value>) -> Result<CommandResult, String> {

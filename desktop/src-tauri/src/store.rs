@@ -19,7 +19,6 @@ pub struct AppPaths {
 impl AppPaths {
     pub fn detect() -> Self {
         let base = dirs::data_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".local/share"));
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let data_dir = base.join("wroom");
         AppPaths {
             db_file: data_dir.join("state.json"),
@@ -58,7 +57,7 @@ pub struct AppState {
     pub api_handle: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     pub api_listening: std::sync::atomic::AtomicBool,
     pub api_port_bound: std::sync::atomic::AtomicU16,
-    pub logins: tokio::sync::Mutex<HashMap<String, Value>>,
+    pub pulls: tokio::sync::Mutex<HashMap<String, Value>>,
     pub started: std::time::Instant,
 }
 
@@ -133,7 +132,7 @@ impl AppState {
             api_handle: tokio::sync::Mutex::new(None),
             api_listening: std::sync::atomic::AtomicBool::new(false),
             api_port_bound: std::sync::atomic::AtomicU16::new(0),
-            logins: tokio::sync::Mutex::new(HashMap::new()),
+            pulls: tokio::sync::Mutex::new(HashMap::new()),
             started: std::time::Instant::now(),
         }
     }
@@ -408,7 +407,7 @@ pub fn api_key_view(k: &ApiKeyRec) -> Value {
 
 pub fn api_status_value(db: &Db, listening: bool, port_bound: u16, error: Option<String>) -> Value {
     let s = &db.settings;
-    let port = if port_bound != 0 { port_bound } else { s.api_port };
+    let _port = if port_bound != 0 { port_bound } else { s.api_port };
     let active_keys: Vec<Value> = db.api_keys.iter().filter(|k| k.revoked_at.is_none()).map(api_key_view).collect();
     let local_url = if listening { Some(format!("http://127.0.0.1:{}", s.api_port)) } else { None };
     let urls = if listening {
@@ -574,4 +573,120 @@ pub fn keys_in_map(m: &HashMap<String, Value>) -> Vec<String> {
     let mut k: Vec<String> = m.keys().cloned().collect();
     k.sort();
     k
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_paths(tag: &str) -> AppPaths {
+        let base = std::env::temp_dir().join(format!("wroom-test-{}-{}-{}", tag, std::process::id(), now_ms()));
+        let _ = fs::create_dir_all(&base);
+        AppPaths {
+            db_file: base.join("state.json"),
+            refs_dir: base.join("refs"),
+            thumbs_dir: base.join("thumbs"),
+            employees_dir: base.join("employees"),
+            profiles_dir: base.join("profiles"),
+            logs_dir: base.join("logs"),
+            data_dir: base,
+        }
+    }
+
+    #[test]
+    fn seed_providers_and_capabilities() {
+        let mut db = Db::new("/tmp/lib".into());
+        assert!(seed_providers(&mut db));
+        assert!(!seed_providers(&mut db), "seeded only once");
+        assert_eq!(db.providers.len(), 4);
+        let caps = enabled_capabilities(&db);
+        assert_eq!(caps["chat.text"], true);
+        assert_eq!(caps["image.text"], false);
+        assert_eq!(caps["video.text"], false);
+        let openrouter = db.providers.iter_mut().find(|p| p.id == "openrouter").unwrap();
+        assert_eq!(openrouter.video_model, "meta/muse-video-2");
+        openrouter.api_key = "sk-or-secret-abcd".into();
+        let caps = enabled_capabilities(&db);
+        assert_eq!(caps["image.text"], true);
+        assert_eq!(caps["image.reference"], true);
+        assert_eq!(caps["video.text"], true);
+        assert_eq!(caps["muse.video.extend"], false);
+    }
+
+    #[test]
+    fn provider_view_never_exposes_key() {
+        let mut p = Provider::new("openrouter", "openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "m", "i", "v");
+        p.api_key = "sk-or-secret-abcd".into();
+        let v = provider_view(&p);
+        assert_eq!(v["hasKey"], true);
+        assert_eq!(v["keyHint"], "…abcd");
+        assert!(v.get("apiKey").is_none());
+        let s = v.to_string();
+        assert!(!s.contains("secret"));
+    }
+
+    #[test]
+    fn snapshot_has_expected_shape_and_no_keys() {
+        let paths = temp_paths("snapshot");
+        let mut db = Db::new(paths.data_dir.to_string_lossy().to_string());
+        seed_providers(&mut db);
+        db.providers.iter_mut().find(|p| p.id == "openrouter").unwrap().api_key = "sk-or-secret".into();
+        let snap = build_snapshot(&db, &paths, true, 47821, None);
+        assert!(snap["providers"].is_array());
+        assert_eq!(snap["providers"].as_array().unwrap().len(), 4);
+        assert_eq!(snap["capabilities"]["image.text"], true);
+        assert_eq!(snap["settings"]["language"], "fr");
+        assert_eq!(snap["api"]["listening"], true);
+        assert!(snap["accounts"].is_array());
+        assert!(!snap.to_string().contains("sk-or-secret"));
+        assert!(snap["engine"]["secretStore"]["backend"].is_string());
+    }
+
+    #[test]
+    fn profile_paths_are_safe_and_classified() {
+        assert!(safe_rel_path("IDENTITY.md").is_ok());
+        assert!(safe_rel_path("memory/2026-12-29.md").is_ok());
+        assert!(safe_rel_path("../secret").is_err());
+        assert!(safe_rel_path("/etc/passwd").is_err());
+        assert!(safe_rel_path("a\\b").is_err());
+        assert!(safe_rel_path("a//b").is_err());
+        assert_eq!(profile_group("IDENTITY.md"), Some("home"));
+        assert_eq!(profile_group("memory/x.md"), Some("memory"));
+        assert_eq!(profile_group("workspace/custom-skills/s/SKILL.md"), Some("skills"));
+        assert_eq!(profile_group("config/skills.yaml"), Some("config"));
+        assert_eq!(profile_group("random/file.txt"), None);
+    }
+
+    #[test]
+    fn sha256_hex_known_vector() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn employee_view_status_without_account() {
+        let paths = temp_paths("empview");
+        let now = now_ms();
+        let e = EmployeeRec {
+            id: "em_test".into(),
+            name: "Minh".into(),
+            handle: "minh".into(),
+            description: String::new(),
+            avatar: 0,
+            account_id: None,
+            swap_mode: "merge".into(),
+            auto_swap: false,
+            synced_at: None,
+            sync_error: None,
+            sync_error_at: None,
+            skipped: vec![],
+            created_at: now,
+            updated_at: now,
+            rev: 1,
+        };
+        let db = Db::new("/tmp/lib".into());
+        let v = employee_view(&db, &paths, &e);
+        assert_eq!(v["status"], "idle");
+        assert_eq!(v["openTasks"], 0);
+        assert!(v["accountAlias"].is_null());
+    }
 }

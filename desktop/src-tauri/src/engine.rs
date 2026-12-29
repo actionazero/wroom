@@ -1006,3 +1006,40 @@ fn save_media(db: &mut Db, paths: &AppPaths, job: &Job, bytes: &[u8], kind: &str
     db.assets.push(asset.clone());
     Ok(asset)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn norm_base_trims_slashes() {
+        assert_eq!(norm_base(" https://openrouter.ai/api/v1/ "), "https://openrouter.ai/api/v1");
+        assert_eq!(norm_base("http://127.0.0.1:11434"), "http://127.0.0.1:11434");
+    }
+
+    #[test]
+    fn short_truncates_with_ellipsis() {
+        assert_eq!(short("bonjour", 10), "bonjour");
+        assert_eq!(short("bonjour tout le monde", 5), "bonjo…");
+    }
+
+    #[test]
+    fn chain_segment_seconds_rules() {
+        let steps = ChainPlan { kind: "steps".into(), value: 3 };
+        assert_eq!(chain_segment_seconds(&steps, Some(5_000)), 4);
+        let target12 = ChainPlan { kind: "target".into(), value: 12 };
+        assert_eq!(chain_segment_seconds(&target12, Some(5_000)), 7);
+        let targetSame = ChainPlan { kind: "target".into(), value: 5 };
+        assert_eq!(chain_segment_seconds(&targetSame, Some(5_000)), 4);
+        let targetLong = ChainPlan { kind: "target".into(), value: 60 };
+        assert_eq!(chain_segment_seconds(&targetLong, Some(5_000)), 10);
+    }
+
+    #[test]
+    fn decode_data_url_works() {
+        let (bytes, mime) = decode_data_url("data:image/png;base64,aGVsbG8=").unwrap();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(mime, "image/png");
+        assert!(decode_data_url("https://example.com/x.png").is_none());
+    }
+}

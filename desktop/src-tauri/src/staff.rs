@@ -1,4 +1,4 @@
-use crate::jobs::{emit, get_b, get_i, get_opt_s, get_s, get_strs, new_id};
+use crate::jobs::{emit, get_b, get_opt_s, get_s, get_strs, new_id};
 use crate::models::*;
 use crate::store::*;
 use serde_json::{json, Value};

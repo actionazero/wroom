@@ -170,54 +170,6 @@ function EnableCard({ api, busy, setBusy }: { api: ApiStatus; busy: boolean; set
 }
 
 // ------------------------------------------------------------------------------------------------ card 2 detail
-function TunnelState({ api }: { api: ApiStatus }) {
-  const cur = api.tunnel;
-  if (cur.state === "online" && cur.url)
-    return (
-      <div className="flex flex-wrap items-center gap-3">
-        <Pill tone="ok">{t("Trực tuyến")}</Pill>
-        <div className="min-w-[240px] flex-1">
-          <CodeLine text={cur.url} label={t("Chép địa chỉ")} />
-        </div>
-        <Button size="sm" onClick={() => void act("api.setAccess", { access: "local" }, t("Đã dừng chia sẻ"))}>
-          {t("Dừng chia sẻ")}
-        </Button>
-      </div>
-    );
-  if (cur.state === "error")
-    return (
-      <div className="flex flex-wrap items-center gap-3 rounded-md bg-danger-soft px-4 py-3">
-        <AlertTriangle className="size-4 shrink-0 text-danger-ink" aria-hidden />
-        <span className="min-w-0 flex-1 text-sm text-ink">{cur.error}</span>
-        <Button size="sm" icon={<RefreshCw className="size-4" />} onClick={() => void act("api.retryTunnel")}>
-          {t("Thử lại")}
-        </Button>
-      </div>
-    );
-  const label =
-    cur.state === "downloading"
-      ? t("Đang tải bộ kết nối… {progress}%", { progress: Math.round((cur.progress ?? 0) * 100) })
-      : cur.state === "verifying"
-        ? t("Đang kiểm địa chỉ công khai…")
-        : cur.state === "retrying"
-          ? t("Mất kết nối, đang thử lại (lần {attempt}/5)…", { attempt: cur.attempt })
-          : t("Đang kết nối tới Cloudflare…");
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2 text-sm text-ink" role="status">
-        <Spinner />
-        {label}
-      </div>
-      {cur.state === "downloading" && (
-        <div className="h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-ink/10" aria-hidden>
-          <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.round((cur.progress ?? 0) * 100)}%` }} />
-        </div>
-      )}
-      {cur.state === "retrying" && cur.error && <p className="text-sm text-ink-2">{cur.error}</p>}
-    </div>
-  );
-}
-
 function AccessDetail({ api }: { api: ApiStatus }) {
   if (api.access === "local") return <p className="text-sm text-ink-2">{t("Chỉ chương trình chạy trên máy này (ví dụ Claude Code, n8n cài cùng máy) gọi được, qua địa chỉ {localUrl}.", { localUrl: api.localUrl ?? `http://127.0.0.1:${api.port}` })}</p>;
   if (api.access === "lan") {
@@ -238,62 +190,6 @@ function AccessDetail({ api }: { api: ApiStatus }) {
     );
   }
   return <p className="text-sm text-ink-2">{t("Chỉ chương trình chạy trên máy này gọi được.")}</p>;
-}
-
-function NamedTunnelForm({ api }: { api: ApiStatus }) {
-  const plainStore = useUi((x) => x.snap?.engine?.secretStore?.level === "plain");
-  const [host, setHost] = useState(api.namedHost);
-  const [token, setToken] = useState("");
-  const [replacing, setReplacing] = useState(!api.tunnel.hasToken);
-  const [saving, setSaving] = useState(false);
-  useEffect(() => setReplacing(!api.tunnel.hasToken), [api.tunnel.hasToken]);
-  const needToken = replacing || !api.tunnel.hasToken;
-  return (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        setSaving(true);
-        const r = await act("api.setNamedTunnel", { hostname: host, token: needToken && token ? token : undefined }, t("Đã lưu đường hầm riêng"));
-        setSaving(false);
-        if (r) setToken("");
-      }}
-    >
-      <p className="text-sm text-ink-2">
-        {t("Trong Cloudflare Zero Trust › Networks › Tunnels: tạo đường hầm kiểu Cloudflared, chép token; thêm Public Hostname là tên miền dưới đây với Service")}{" "}<span className="font-mono text-xs text-ink">http://127.0.0.1:{api.port}</span>.
-      </p>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <Field label={t("Tên miền")} htmlFor="named-host" hint={t("Ví dụ muse.tenmiencuaanh.com")}>
-          <TextInput id="named-host" value={host} onChange={(e) => setHost(e.target.value)} placeholder={t("muse.tenmiencuaanh.com")} autoComplete="off" spellCheck={false} />
-        </Field>
-        {needToken ? (
-          <Field label={t("Token đường hầm")} htmlFor="named-token" hint={plainStore ? t("Máy không có kho khoá: lưu không mã hoá, không hiện lại") : IS_WINDOWS ? t("Lưu mã hoá bằng Windows, không hiện lại") : t("Lưu mã hoá bằng kho khoá của máy, không hiện lại")}>
-            <TextInput id="named-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} />
-          </Field>
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-sm font-medium text-ink">{t("Token đường hầm")}</span>
-            <div className="flex h-10 items-center gap-2">
-              <Pill tone="ok" icon={<KeyRound className="size-3" aria-hidden />}>
-                {t("Đã lưu trong kho bí mật")}
-              </Pill>
-              <Button size="sm" variant="quiet" onClick={() => setReplacing(true)}>
-                {t("Thay")}
-              </Button>
-              <Button size="sm" variant="quiet" onClick={() => void act("api.clearTunnelToken", {}, t("Đã xoá token"))}>
-                {t("Xoá")}
-              </Button>
-            </div>
-          </div>
-        )}
-      </div>
-      <div>
-        <Button type="submit" size="sm" variant="primary" loading={saving} disabled={!host.trim() || (needToken && !token.trim())}>
-          {t("Lưu và kết nối")}
-        </Button>
-      </div>
-    </form>
-  );
 }
 
 // ------------------------------------------------------------------------------------------------ card 3 keys

@@ -1294,3 +1294,54 @@ pub fn cmd_library_get(db: &Db, input: &Value) -> Result<Value, CmdError> {
 
 #[allow(dead_code)]
 pub fn copy_dir_files(_src: &Path, _dst: &PathBuf) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_parse_csv_and_lines() {
+        let db = Db::new("/tmp/lib".into());
+        let csv = "prompt,kind,mode,reference,repeat\n\"Un chat\",image,text,,2\n\"Un chien\",video,text,,1\n\"\",image,text,,1\n";
+        let out = cmd_batch_parse(&db, &json!({"text": csv, "fileName": "lot.csv", "defaults": {"kind": "image", "mode": "text", "repeat": 1}})).unwrap();
+        assert_eq!(out["rows"].as_array().unwrap().len(), 3);
+        assert_eq!(out["validCount"], 2);
+        assert_eq!(out["errorCount"], 1);
+        assert_eq!(out["totalJobs"], 3);
+        let txt = "Premier prompt\n# commentaire\n\nDeuxieme prompt";
+        let out2 = cmd_batch_parse(&db, &json!({"text": txt, "defaults": {"kind": "image", "mode": "text", "repeat": 2}})).unwrap();
+        assert_eq!(out2["validCount"], 2);
+        assert_eq!(out2["totalJobs"], 4);
+    }
+
+    #[test]
+    fn job_create_query_cancel_counts() {
+        let mut db = Db::new("/tmp/lib".into());
+        seed_providers(&mut db);
+        let mut events = Vec::new();
+        let ids = cmd_job_create(&mut db, &mut events, &json!({"kind": "image", "mode": "text", "prompt": "Un chat", "repeat": 2, "accountPref": "auto", "clientRequestId": "req-12345678"})).unwrap();
+        assert_eq!(ids.as_array().unwrap().len(), 2);
+        assert_eq!(db.jobs.len(), 2);
+        let page = cmd_job_query(&db, &json!({"limit": 10})).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        let id = ids[0].as_str().unwrap();
+        cmd_job_cancel(&mut db, &mut events, &json!({"jobId": id})).unwrap();
+        let counts = cmd_job_state_counts(&db, &json!({})).unwrap();
+        assert_eq!(counts["cancelled"], 1);
+        assert_eq!(counts["queued"], 1);
+        let detail = cmd_job_get(&db, &json!({"jobId": id})).unwrap();
+        assert_eq!(detail["job"]["state"], "cancelled");
+    }
+
+    #[test]
+    fn job_create_video_options_are_stored() {
+        let mut db = Db::new("/tmp/lib".into());
+        let mut events = Vec::new();
+        let ids = cmd_job_create(&mut db, &mut events, &json!({"kind": "video", "mode": "text", "prompt": "Un robot", "repeat": 1, "accountPref": "auto", "clientRequestId": "req-video-1", "durationS": 8, "resolution": "1080p", "aspectRatio": "9:16"})).unwrap();
+        let id = ids[0].as_str().unwrap();
+        let j = db.jobs.iter().find(|j| j.id == id).unwrap();
+        assert_eq!(j.video_duration_s, Some(8));
+        assert_eq!(j.video_resolution.as_deref(), Some("1080p"));
+        assert_eq!(j.video_aspect.as_deref(), Some("9:16"));
+    }
+}

@@ -50,15 +50,11 @@ export function TitleBar() {
 export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const r = useRoute();
   const counts = useUi((s) => s.snap?.counts);
-  const accounts = useUi((s) => s.snap?.accounts ?? []);
   const engine = useUi((s) => s.snap?.engine);
   const connected = useUi((s) => s.connected);
-  const [hover, setHover] = useState<string | null>(null);
   const updateDot = useUpdateDot();
   // An employee that has work waiting but no account to do it on is the one thing here that needs the person.
   const staffDot = useUi((s) => (s.snap?.employees ?? []).some((e) => e.openTasks > 0 && (e.status === "needs_account" || e.accountTrouble !== null)));
-  const shown = accounts.slice(0, 6);
-  const more = accounts.length - shown.length;
   const active = (route: string) => r.path === route || r.path.startsWith(route.replace("/general", "") + "/") || (route === "/settings/general" && r.path.startsWith("/settings"));
   return (
     <nav aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col rounded-lg pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
@@ -103,51 +99,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         })}
       </ul>
       <div className={cx("mt-5 h-px bg-line", collapsed ? "mx-3 w-10" : "mx-5")} />
-      <div className={cx("scroll-area mt-4 min-h-0 flex-1 overflow-x-hidden", collapsed ? "px-2" : "px-3")}>
-        {!collapsed && <div className="mb-2 px-2 text-sm font-medium text-ink-2">{tc("nav", "Tài khoản")}</div>}
-        {accounts.length === 0 && !collapsed && (
-          <button type="button" onClick={() => navigate("/accounts")} className="w-full rounded-[14px] px-2 py-2 text-left text-sm text-ink-2 hover:bg-surface/60">
-            {t("Chưa có tài khoản — bấm để thêm")}
-          </button>
-        )}
-        <ul className={cx("flex flex-col", collapsed ? "items-center gap-2" : "gap-0.5")}>
-          {shown.map((a) => {
-            const st = accountStatus(a);
-            return (
-              <li key={a.id} className="relative w-full" onMouseEnter={() => setHover(a.id)} onMouseLeave={() => setHover(null)}>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/accounts?focus=${a.id}`)}
-                  className={cx("flex w-full items-center gap-3 rounded-[14px] py-1.5 text-left hover:bg-surface/60", collapsed ? "justify-center px-0" : "px-2")}
-                  aria-label={`${a.alias} — ${st.label}`}
-                >
-                  <span className="relative shrink-0">
-                    <Avatar account={a} size={collapsed ? 40 : 44} />
-                  </span>
-                  {!collapsed && (
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-base font-medium text-ink">{a.alias}</span>
-                      <span className="block truncate text-sm text-ink-2">{a.state === "busy" && a.currentJobId ? t("Đang tạo") : st.label}</span>
-                    </span>
-                  )}
-                </button>
-                {hover === a.id && (a.stateNote || collapsed) && (
-                  <div role="tooltip" className="glass-strong pointer-events-none absolute left-full top-1 z-50 ml-2 w-56 rounded-md px-3 py-2 text-sm text-ink">
-                    <div className="font-medium">{a.alias}</div>
-                    <div className="text-ink-2">{st.label}</div>
-                    {a.stateNote && <div className="mt-1 text-ink-2">{t(a.stateNote)}</div>}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-        {more > 0 && (
-          <button type="button" onClick={() => navigate("/accounts")} className={cx("mt-1 rounded-[14px] py-1.5 text-sm font-medium text-ink-2 hover:bg-surface/60", collapsed ? "w-11" : "w-full px-2 text-left")}>
-            +{more}
-          </button>
-        )}
-      </div>
+      <div className="min-h-0 flex-1" />
       {(!connected || engine?.diskState !== "ok") && (
         <div className={cx("m-3 rounded-md bg-attention-soft p-2.5 text-sm text-ink", collapsed && "p-2")} role="status">
           {!connected ? (

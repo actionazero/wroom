@@ -23,7 +23,6 @@ import { Settings } from "./screens/Settings";
 import { Studio } from "./screens/Studio";
 import { Guide } from "./screens/Guide";
 import { Employees } from "./screens/Employees";
-import { BridgeBanner } from "./screens/Execution";
 import { t } from "@shared/i18n";
 
 // Root: boot from the main-process snapshot, apply batched events, route, global shortcuts and display mode.
@@ -203,7 +202,6 @@ export function App() {
       {!onboarding && <Sidebar collapsed={width < 1280} />}
       <main className="relative z-10 flex min-w-0 flex-1 flex-col pt-11" id="main">
         <SystemBanners />
-        {!onboarding && <BridgeBanner />}
         {/* Lost engine: data stays visible but dimmed and inert, so no write can be attempted (spec §2.6, AC-APP-05). */}
         <div className={cx("min-h-0 flex-1", !connected && "pointer-events-none opacity-60")} inert={!connected} aria-busy={!connected}>
           {view}

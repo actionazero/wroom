@@ -1,10 +1,10 @@
-import { AlertTriangle, CheckCircle2, Cpu, KeyRound, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Cpu, Download, KeyRound, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { AVATARS } from "../lib/ui";
 import { useState } from "react";
 import type { ProviderView } from "@shared/types";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
-import { pushToast, useUi } from "../lib/store";
+import { pushToast, useUi, type PullProgress } from "../lib/store";
 import { cx } from "../lib/ui";
 import { Button, Field, Pill, SectionTitle, Switch, TextInput } from "../components/ui";
 import { Confirm, Dialog } from "../components/Overlay";
@@ -184,12 +184,94 @@ function ProviderForm({ initial, onClose }: { initial: ProviderView | "new"; onC
   );
 }
 
+function PullDialog({ provider, onClose }: { provider: ProviderView; onClose: () => void }) {
+  const progress = useUi((s) => s.pulls[provider.id]) as PullProgress | undefined;
+  const [model, setModel] = useState(provider.chatModel || "gemma4:e2b");
+  const [starting, setStarting] = useState(false);
+  const active = !!progress && !progress.done;
+  const start = async () => {
+    if (!model.trim() || starting || active) return;
+    setStarting(true);
+    try {
+      await call("provider.pullModel", { id: provider.id, model: model.trim() });
+    } catch {
+      /* toast shown */
+    } finally {
+      setStarting(false);
+    }
+  };
+  const percent = progress && progress.total > 0 ? Math.min(100, Math.round((progress.completed / progress.total) * 100)) : null;
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t("Télécharger un modèle Ollama")}
+      width={540}
+      footer={
+        progress?.done && !progress.error ? (
+          <Button variant="primary" onClick={onClose}>
+            {t("Fermer")}
+          </Button>
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              {t("Fermer")}
+            </Button>
+            <Button variant="primary" icon={<Download className="size-4" />} loading={starting || active} disabled={!model.trim() || active} onClick={() => void start()}>
+              {t("Télécharger")}
+            </Button>
+          </>
+        )
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <p className="text-sm text-ink-2">{t("Le modèle sera installé dans Ollama (service local) et défini comme modèle de chat de ce fournisseur.")}</p>
+        <Field label={t("Nom du modèle (ex. gemma4:e2b)")} htmlFor="pull-model">
+          <TextInput id="pull-model" value={model} onChange={(e) => setModel(e.target.value)} list="ollama-models" disabled={active} autoComplete="off" spellCheck={false} />
+          <datalist id="ollama-models">
+            {["gemma4:e2b", "gemma3:4b", "qwen3:4b", "mistral:7b", "llama3.2:3b"].map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+        </Field>
+        <p className="text-xs text-ink-3">{t("Modèles suggérés : gemma4:e2b (rapide, français), gemma3:4b, qwen3:4b, mistral:7b.")}</p>
+        {progress && (
+          <div className="rounded-[12px] bg-surface/70 p-3 ring-1 ring-line">
+            {progress.error ? (
+              <p className="text-sm text-danger-ink">
+                {t("Échec du téléchargement")} : {progress.error}
+              </p>
+            ) : progress.done ? (
+              <p className="flex items-center gap-2 text-sm font-medium text-ok-ink">
+                <CheckCircle2 className="size-4" aria-hidden />
+                {t("Modèle téléchargé : {model}", { model: progress.model })}
+              </p>
+            ) : (
+              <>
+                <p className="text-sm text-ink">
+                  {percent !== null ? t("Téléchargement… {percent} %", { percent }) : t("Téléchargement… {status}", { status: progress.status })}
+                </p>
+                {percent !== null && (
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-ink/10" aria-hidden>
+                    <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 export function Accounts() {
   const providers = useUi((s) => s.snap?.providers ?? []);
   const [editing, setEditing] = useState<ProviderView | "new" | null>(null);
   const [deleting, setDeleting] = useState<ProviderView | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [pulling, setPulling] = useState<ProviderView | null>(null);
 
   const test = async (p: ProviderView) => {
     setTesting(p.id);
@@ -260,6 +342,11 @@ export function Accounts() {
                     <div className="mt-1 truncate font-mono text-xs text-ink-3">{p.baseUrl}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {p.kind === "ollama" && (
+                      <Button size="sm" icon={<Download className="size-4" />} onClick={() => setPulling(p)}>
+                        {t("Télécharger un modèle")}
+                      </Button>
+                    )}
                     <Button size="sm" icon={<RefreshCw className={cx("size-4", testing === p.id && "animate-spin")} />} loading={testing === p.id} disabled={!p.enabled} onClick={() => void test(p)}>
                       {t("Tester")}
                     </Button>
@@ -321,6 +408,7 @@ export function Accounts() {
       </p>
 
       {editing && <ProviderForm initial={editing} onClose={() => setEditing(null)} />}
+      {pulling && <PullDialog provider={pulling} onClose={() => setPulling(null)} />}
       <Confirm
         open={!!deleting}
         title={t("Supprimer ce fournisseur ?")}
