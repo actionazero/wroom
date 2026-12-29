@@ -18,7 +18,7 @@ import { useHotkey, useNow } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { pushToast } from "../lib/store";
 import { cx } from "../lib/ui";
-import { AssignTaskDialog, EditEmployeeDialog, RemoveEmployeeDialog, swapCounts, SwapDialog } from "./EmployeeDialogs";
+import { AssignTaskDialog, EditEmployeeDialog, RemoveEmployeeDialog, swapCounts } from "./EmployeeDialogs";
 import { showTasksOf } from "./EmployeeHome";
 import { FileDrawer } from "./FileDrawer";
 import { TASK_ROW_H, TaskRow } from "./TaskRow";
@@ -42,10 +42,8 @@ export function EmployeeDetail({ id }: { id: string }) {
   const [assigning, setAssigning] = useState(false);
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [swap, setSwap] = useState<{ preselect?: string | null; resume?: Swap | null } | null>(null);
   const [file, setFile] = useState<{ path: string; edit: boolean } | null>(null);
-  const [busy, setBusy] = useState<"sync" | "export" | "detach" | "restore" | null>(null);
-  const [detaching, setDetaching] = useState(false);
+  const [busy, setBusy] = useState<"sync" | "export" | "restore" | null>(null);
   const [restoring, setRestoring] = useState<SnapshotInfo | null>(null);
 
   // S3 — “N” gives this employee a task, unless something is open or the person is typing.
@@ -110,14 +108,6 @@ export function EmployeeDetail({ id }: { id: string }) {
       6000,
     );
   };
-  const detach = async () => {
-    if (busy) return;
-    setBusy("detach");
-    const ok = (await act("employee.detach", { id })) !== undefined;
-    setBusy(null);
-    setDetaching(false);
-    if (ok) pushToast({ tone: "ok", title: t("Đã gỡ tài khoản khỏi {name}", { name: e.name }) }, 3500);
-  };
   const restore = async () => {
     if (!restoring || busy) return;
     setBusy("restore");
@@ -152,8 +142,8 @@ export function EmployeeDetail({ id }: { id: string }) {
           </div>
         </div>
 
-        <Header employee={e} now={now} onSwap={() => setSwap({})} />
-        <Notices employee={e} busy={busy === "sync"} onSwap={(preselect) => setSwap({ preselect })} onSync={() => void syncNow()} />
+        <Header employee={e} now={now} />
+        <Notices employee={e} busy={busy === "sync"} onSync={() => void syncNow()} />
 
         {error && !detail ? (
           <Band
@@ -191,7 +181,6 @@ export function EmployeeDetail({ id }: { id: string }) {
             </div>
             <Skills detail={detail} onOpen={(path) => setFile({ path, edit: false })} />
             <RecentTasks employee={e} now={now} narrow={!wide} onAssign={() => setAssigning(true)} />
-            <SwapHistory swaps={detail.swaps} onResume={(s) => setSwap({ resume: s })} />
             <Disclosure title={t("Tất cả tệp")} count={formatNumber(detail.files.length)}>
               <Files files={detail.files} employee={e} onOpen={(path) => setFile({ path, edit: false })} />
             </Disclosure>
@@ -199,7 +188,7 @@ export function EmployeeDetail({ id }: { id: string }) {
               <Snapshots snapshots={detail.snapshots} now={now} disabled={held || busy !== null} onExport={(s) => void exportZip(s.id)} onRestore={setRestoring} />
             </Disclosure>
             <Disclosure title={tc("section", "Thiết lập")}>
-              <Settings employee={e} onDetach={() => setDetaching(true)} onRemove={() => setRemoving(true)} />
+              <Settings employee={e} onRemove={() => setRemoving(true)} />
             </Disclosure>
           </>
         )}
@@ -208,27 +197,11 @@ export function EmployeeDetail({ id }: { id: string }) {
       <AssignTaskDialog open={assigning} employeeId={id} onClose={() => setAssigning(false)} />
       {editing && <EditEmployeeDialog employee={e} onClose={() => setEditing(false)} />}
       {removing && <RemoveEmployeeDialog employee={e} onClose={() => setRemoving(false)} onRemoved={() => navigate("/employees")} />}
-      {swap && <SwapDialog employee={e} preselect={swap.preselect} resume={swap.resume} onClose={() => setSwap(null)} />}
       <FileDrawer employeeId={id} path={file?.path ?? null} sha={openSha} hasAccount={hasAccount} edit={file?.edit} onClose={() => setFile(null)} />
-      <Confirm
-        open={detaching}
-        title={t("Gỡ tài khoản khỏi {name}?", { name: e.name })}
-        body={t("App sao lưu lần cuối nếu còn nối được. Tài khoản {alias} thành tài khoản rời, tệp trên Muse không bị đụng. Hồ sơ ở máy còn nguyên; {name} cần một tài khoản khác để làm việc tiếp.", { alias: e.accountAlias ?? "", name: e.name })}
-        confirmLabel={t("Gỡ tài khoản")}
-        danger
-        safeFocus
-        busy={busy === "detach"}
-        onCancel={() => setDetaching(false)}
-        onConfirm={() => void detach()}
-      />
       <Confirm
         open={restoring !== null}
         title={t("Khôi phục bản sao lưu {when}?", { when: restoring ? formatDateTime(restoring.createdAt) : "" })}
-        body={
-          hasAccount
-            ? t("App sao lưu hiện trạng trước, rồi làm cho hồ sơ trên Muse đúng bằng bản này: ghi các tệp khác đi và xoá tệp thừa trong bộ nhớ và skill riêng. Tệp thiết lập không bị đụng.")
-            : t("App chụp lại hiện trạng trước, rồi đưa hồ sơ ở máy về đúng bản này. Hồ sơ được nạp lên Muse khi bạn gắn tài khoản.")
-        }
+        body={t("App enregistre une sauvegarde de l'état actuel, puis remet les fichiers du profil dans l'état de cette sauvegarde. Les fichiers de configuration ne sont pas modifiés.")}
         confirmLabel={t("Khôi phục")}
         danger
         safeFocus
@@ -251,7 +224,7 @@ function BackLink() {
 
 // ---------------------------------------------------------------- who it is, what holds it now
 
-function Header({ employee: e, now, onSwap }: { employee: EmployeeView; now: number; onSwap: () => void }) {
+function Header({ employee: e, now }: { employee: EmployeeView; now: number }) {
   const status = employeeStatusLabel(e.status);
   return (
     <section className="glass-card flex flex-wrap items-start gap-x-8 gap-y-4 rounded-lg p-5" aria-label={e.name}>
@@ -289,7 +262,7 @@ function Header({ employee: e, now, onSwap }: { employee: EmployeeView; now: num
 }
 
 /** What needs a look right now, most pressing first, each with the one thing to do about it. */
-function Notices({ employee: e, busy, onSwap, onSync }: { employee: EmployeeView; busy: boolean; onSwap: (preselect?: string | null) => void; onSync: () => void }) {
+function Notices({ employee: e, busy, onSync }: { employee: EmployeeView; busy: boolean; onSync: () => void }) {
   const p = e.progress;
   const out: React.ReactNode[] = [];
   if (p)
@@ -614,58 +587,11 @@ function Snapshots({ snapshots, now, disabled, onExport, onRestore }: { snapshot
 
 // ---------------------------------------------------------------- settings
 
-function Settings({ employee: e, onDetach, onRemove }: { employee: EmployeeView; onDetach: () => void; onRemove: () => void }) {
-  const [saving, setSaving] = useState(false);
-  // The switch answers at once and falls back to what main says if the change is refused.
-  const [auto, setAuto] = useState(e.autoSwap);
-  useEffect(() => setAuto(e.autoSwap), [e.autoSwap]);
-  const update = async (patch: { autoSwap?: boolean; swapMode?: ApplyMode }) => {
-    setSaving(true);
-    const ok = (await act("employee.update", { id: e.id, ...patch })) !== undefined;
-    setSaving(false);
-    if (!ok && patch.autoSwap !== undefined) setAuto(e.autoSwap);
-  };
+function Settings({ employee: e, onRemove }: { employee: EmployeeView; onRemove: () => void }) {
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
-        <div className="min-w-0 flex-1 basis-[320px]">
-          <p className="text-sm font-medium text-ink">{t("Tự thay tài khoản")}</p>
-          <p className="text-sm leading-relaxed text-ink-2">{t("Khi tài khoản phải đăng nhập lại hoặc hết lượt, app tự chọn một tài khoản rời (sẵn sàng, chưa gắn ai, còn lượt) và nạp hồ sơ sang. Tài khoản bị kiểm tra bảo mật hay bị khoá thì không bao giờ tự thay.")}</p>
-        </div>
-        <Switch
-          label={t("Tự thay tài khoản")}
-          checked={auto}
-          disabled={saving}
-          onChange={(v) => {
-            setAuto(v);
-            void update({ autoSwap: v });
-          }}
-        />
-      </div>
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
-        <div className="min-w-0 flex-1 basis-[320px]">
-          <p className="text-sm font-medium text-ink">{t("Cách nạp khi đổi tài khoản")}</p>
-          <p className="text-sm leading-relaxed text-ink-2">
-            {e.swapMode === "clean" ? t("Làm sạch rồi nạp: xoá tệp bộ nhớ và skill riêng sẵn có trên tài khoản đích trước khi nạp. App luôn sao lưu tài khoản đích trước.") : t("Nạp thêm: ghi hồ sơ lên tài khoản đích, giữ lại tệp sẵn có không trùng tên.")}
-          </p>
-        </div>
-        <Segmented<ApplyMode>
-          label={t("Cách nạp khi đổi tài khoản")}
-          size="sm"
-          value={e.swapMode}
-          onChange={(v) => void update({ swapMode: v })}
-          options={[
-            { value: "merge", label: t(APPLY_MODE_LABEL.merge), disabled: saving },
-            { value: "clean", label: t(APPLY_MODE_LABEL.clean), disabled: saving },
-          ]}
-        />
-      </div>
+      <p className="text-sm leading-relaxed text-ink-2">{t("Supprime le profil de l'employé et son historique local. Les tâches déjà terminées restent visibles dans l'historique.")}</p>
       <div className="flex flex-wrap gap-2 border-t border-line pt-4">
-        {e.accountId && (
-          <Button icon={<Unlink className="size-4" />} disabled={e.status === "swapping" || e.status === "syncing"} onClick={onDetach}>
-            {t("Gỡ tài khoản")}
-          </Button>
-        )}
         <Button variant="danger" icon={<Trash2 className="size-4" />} onClick={onRemove}>
           {t("Xoá nhân viên")}
         </Button>

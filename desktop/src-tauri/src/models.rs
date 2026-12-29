@@ -54,7 +54,7 @@ impl Settings {
             risk_accepted: false,
             library_dir,
             per_account_concurrency: 1,
-            global_concurrency: 40,
+            global_concurrency: 4,
             pre_submit_retries: 2,
             notifications: true,
             launch_at_login: false,

@@ -80,7 +80,7 @@ export function JobDrawer() {
   // Build 4.0 AC-TSK-06 — a turn of an employee's task: nothing here sends it again; the task does (“Chạy lại”).
   const taskOf = job ? taskCodeOfTurnRequest(job.clientRequestId) : null;
   const actions = job ? allowedActions(job.state, { errorClass: job.errorClass, remoteRef: job.remoteRef, taskTurn: isTaskTurnRequest(job.clientRequestId) }).filter((a) => job.operation !== "extend" || !EXTEND_HIDDEN.includes(a)) : [];
-  const siteName = job?.site === "vibes" ? "Vibes" : "Muse";
+  const siteName = "Wroom";
 
   const run = async (a: JobAction) => {
     if (!job) return;

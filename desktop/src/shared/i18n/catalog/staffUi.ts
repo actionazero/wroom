@@ -24,7 +24,7 @@ const staffUi: Catalog = {
   // ---------------------------------------------------------------- navigation, time
   "Nhân viên": "Employees",
   "Nhân viên@@field": "Employee",
-  "Có nhân viên đang chờ tài khoản": "An employee is waiting for an account",
+  "Có nhân viên đang chờ tài khoản": "An employee is waiting",
   "vừa xong": "just now",
   "{m} phút trước": "{m} {m|minute|minutes} ago",
   "{h} giờ trước": "{h} {h|hour|hours} ago",
@@ -33,14 +33,14 @@ const staffUi: Catalog = {
   "{d} ngày": "{d} {d|day|days}",
 
   // ---------------------------------------------------------------- S1 list
-  "{count} nhân viên · {working} đang làm việc": "{count} {count|employee|employees} · {working} working",
+  "{count} nhân viên · {working} đang làm việc": "{count} {count|employee|employees} · {working} at work",
   "Nhập ZIP": "Import ZIP",
   "Xem theo": "View by",
   "Đội": "Team",
   "Tất cả việc": "All tasks",
   "Chưa có nhân viên": "No employees yet",
   "Nhân viên là một hồ sơ riêng — tính cách, bộ nhớ, skill — làm việc trên một tài khoản Muse và mang hồ sơ theo khi đổi tài khoản.":
-    "An employee is a profile of its own — character, memory, skills — that works on one provider account and takes the profile along when the account changes.",
+    "An employee is a local profile — identity, memory, skills — that answers your tasks with the active chat provider.",
   "Tạo nhân viên đầu tiên": "Create the first employee",
   "Tìm nhân viên": "Search employees",
   "{n} kết quả": "{n} {n|result|results}",

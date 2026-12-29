@@ -294,27 +294,47 @@ pub async fn generate_video(p: &Provider, req: &VideoRequest<'_>) -> Result<(Vec
     if let Some(prev) = req.previous_job_id {
         body["previous_job_id"] = json!(prev);
     }
+    let mut ref_data_url: Option<String> = None;
     if req.task.is_none() {
         body["resolution"] = json!(req.resolution);
         body["aspect_ratio"] = json!(req.aspect);
         if let Some((mime, bytes)) = req.refs.first() {
             let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let url = format!("data:{};base64,{}", mime, b64);
+            ref_data_url = Some(url.clone());
             body["frame_images"] = json!([{
                 "type": "image_url",
-                "image_url": {"url": format!("data:{};base64,{}", mime, b64)},
+                "image_url": {"url": url},
                 "frame_type": "first_frame"
             }]);
         }
     }
-    let submit = http_timeout(60)
+    let mut submit = http_timeout(60)
         .post(format!("{}/videos", base))
         .bearer_auth(&p.api_key)
         .json(&body)
         .send()
         .await
         .map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 160)))?;
-    let st = submit.status();
-    let text = submit.text().await.unwrap_or_default();
+    let mut st = submit.status();
+    let mut text = submit.text().await.unwrap_or_default();
+    if !(st.is_success()) && req.task.is_none() && ref_data_url.is_some() {
+        // Some models (e.g. meta/muse-video-2) do not accept frame_images: retry as a reference-to-video request.
+        if let Some(url) = ref_data_url.clone() {
+            let mut body2 = body.clone();
+            if let Some(o) = body2.as_object_mut() {
+                o.remove("frame_images");
+                o.insert("input_references".into(), json!([{"type": "image_url", "image_url": {"url": url}}]));
+            }
+            if let Ok(r2) = http_timeout(60).post(format!("{}/videos", base)).bearer_auth(&p.api_key).json(&body2).send().await {
+                if r2.status().is_success() {
+                    submit = r2;
+                    st = submit.status();
+                    text = submit.text().await.unwrap_or_default();
+                }
+            }
+        }
+    }
     if !(st.is_success()) {
         let msg = serde_json::from_str::<Value>(&text).map(|v| err_text(&v)).unwrap_or_else(|_| short(&text, 200));
         return Err(format!("{} ({}) : {}", p.label, st.as_u16(), msg));
@@ -442,6 +462,21 @@ fn finish_task(db: &mut Db, job: &Job, ok: bool, error: Option<&str>, events: &m
     emit(db, events, "task", serde_json::to_value(&task).unwrap_or(json!({})));
 }
 
+
+fn desktop_notify(enabled: bool, lang: &str, kind: &str, detail: &str) {
+    if !enabled {
+        return;
+    }
+    let (title, body) = if lang == "fr" {
+        (if kind == "error" { "Wroom — échec d'une tâche".to_string() } else { "Wroom — tâche terminée".to_string() }, short(detail, 120))
+    } else {
+        (if kind == "error" { "Wroom — job failed".to_string() } else { "Wroom — job finished".to_string() }, short(detail, 120))
+    };
+    std::thread::spawn(move || {
+        let _ = notify_rust::Notification::new().summary(&title).body(&body).timeout(notify_rust::Timeout::Milliseconds(6000)).show();
+    });
+}
+
 fn emit_counts(db: &mut Db, events: &mut Vec<EventItem>) {
     let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count() as i64;
     let review = db.jobs.iter().filter(|j| j.state == "needs_review").count() as i64;
@@ -461,7 +496,8 @@ pub fn spawn_worker(app: AppHandle) {
             {
                 let mut db = state.db.lock().await;
                 let running = db.jobs.iter().filter(|j| is_job_running(&j.state)).count();
-                if running < 4 {
+                let max_conc = db.settings.global_concurrency.clamp(1, 8) as usize;
+                if running < max_conc {
                     let mut best: Option<(i64, i64, usize)> = None;
                     for (i, j) in db.jobs.iter().enumerate() {
                         if j.state == "queued" {
@@ -663,6 +699,9 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
         let Some(idx) = db.jobs.iter().position(|j| j.id == job.id) else {
             return;
         };
+        if db.jobs[idx].state == "cancelled" {
+            return;
+        }
         match result {
             Ok(ProcessOutcome::Chat(text)) => {
                 db.jobs[idx].state = "completed".into();
@@ -676,6 +715,8 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                 emit(&mut db, &mut events, "job", serde_json::to_value(&jc).unwrap_or(json!({})));
                 finish_task(&mut db, &jc, true, None, &mut events);
                 emit_counts(&mut db, &mut events);
+                let detail = jc.result_text.clone().unwrap_or_else(|| jc.prompt.clone());
+                desktop_notify(db.settings.notifications, &db.settings.language, "done", &detail);
             }
             Ok(ProcessOutcome::Image(bytes)) => match save_media(&mut db, &paths, &job, &bytes, "image") {
                 Ok(asset) => {
@@ -689,6 +730,7 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                     emit(&mut db, &mut events, "job", serde_json::to_value(&jc).unwrap_or(json!({})));
                     emit(&mut db, &mut events, "asset", av);
                     emit_counts(&mut db, &mut events);
+                    desktop_notify(db.settings.notifications, &db.settings.language, "done", &jc.prompt);
                 }
                 Err(e) => fail_job(&mut db, idx, &e, &mut events),
             },
@@ -709,6 +751,7 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                     if jc.operation == "extend" && jc.chain_id.is_some() {
                         advance_chain(&mut db, &paths, &jc, &asset, &mut events);
                     }
+                    desktop_notify(db.settings.notifications, &db.settings.language, "done", &jc.prompt);
                 }
                 Err(e) => fail_job(&mut db, idx, &e, &mut events),
             },
@@ -855,6 +898,7 @@ fn fail_job(db: &mut Db, idx: usize, message: &str, events: &mut Vec<EventItem>)
         }
     }
     emit_counts(db, events);
+    desktop_notify(db.settings.notifications, &db.settings.language, "error", message);
 }
 
 fn probe_dimensions(path: &Path) -> (i64, i64) {

@@ -10,7 +10,7 @@ import type { SecretStore } from "@shared/platform";
 import { Avatar } from "../components/Avatar";
 import { Band } from "../components/EmployeeBits";
 import { Confirm, Menu } from "../components/Overlay";
-import { Button, Empty, IconButton, Pill, SectionTitle, Segmented, Spinner, Switch } from "../components/ui";
+import { Button, Empty, IconButton, Pill, SectionTitle, Segmented, Spinner, Stepper, Switch } from "../components/ui";
 import { act, call } from "../lib/api";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "../lib/platform";
 import { navigate, useRoute } from "../lib/router";
@@ -151,14 +151,9 @@ function QueueSettings() {
   const s = useUi((x) => x.snap?.settings);
   if (!s) return null;
   return (
-    <Card title={t("Hàng chờ")} sub={t("Số việc chạy cùng lúc nằm ở Cài đặt › Chạy việc và trong thẻ từng tài khoản.")}>
-      <Row label={t("Số việc cùng lúc")} hint={t("Mỗi tài khoản đặt riêng (1–20); trần toàn app 1–100")}>
-        <Button size="sm" onClick={() => navigate("/settings/run")}>
-          {t("Mở Chạy việc")}
-        </Button>
-      </Row>
-      <Row label={t("Tự thử lại khi lỗi trước lúc gửi")} hint={t("Chỉ thử lại khi chắc chắn Muse chưa nhận lượt — không bao giờ gửi lại mù sau khi đã gửi.")}>
-        <Segmented label={t("Số lần thử lại")} value={String(s.preSubmitRetries)} onChange={(v) => void setSetting("preSubmitRetries", Number(v))} options={[{ value: "0", label: t("Không") }, { value: "1", label: t("1 lần") }, { value: "2", label: t("2 lần") }]} />
+    <Card title={t("Tâches simultanées")} sub={t("Les tâches sont exécutées en arrière-plan par le moteur Wroom ; les résultats arrivent dans la File d'attente et la Bibliothèque.")}>
+      <Row label={t("Tâches simultanées")} hint={t("Nombre maximum de générations exécutées en même temps (1–8).")}>
+        <Stepper label={t("Tâches simultanées")} value={Math.min(8, Math.max(1, s.globalConcurrency))} onChange={(v) => void setSetting("globalConcurrency", v)} min={1} max={8} step={1} />
       </Row>
     </Card>
   );
@@ -168,7 +163,7 @@ function NotifySettings() {
   const s = useUi((x) => x.snap?.settings);
   if (!s) return null;
   return (
-    <Card title={IS_WINDOWS ? t("Thông báo Windows") : t("Thông báo của máy")} sub={t("Lô xong, tài khoản cần đăng nhập lại hoặc xác minh, lượt cần anh xem, ổ đĩa sắp đầy.")}>
+    <Card title={IS_WINDOWS ? t("Thông báo Windows") : t("Thông báo của máy")} sub={t("Soyez prévenu à la fin d'une génération ou en cas d'échec.")}>
       <Row label={IS_WINDOWS ? t("Hiện thông báo Windows") : t("Hiện thông báo của máy")} hint={t("Khi tắt, thông báo vẫn hiện trong app.")}>
         <Switch label={IS_WINDOWS ? t("Thông báo Windows") : t("Thông báo của máy")} checked={s.notifications} onChange={(v) => void setSetting("notifications", v)} />
       </Row>
@@ -180,25 +175,23 @@ const KEY_STORE_NAME: Record<string, string> = { gnome_libsecret: "GNOME Keyring
 
 /** One line for the list: what protects the saved secrets on this machine. */
 function secretLine(store: SecretStore | undefined): string {
-  if (IS_WINDOWS) return t("Mật khẩu proxy được mã hoá bằng Windows (DPAPI), chỉ tài khoản Windows này đọc được.");
-  if (store?.level === "os") return t("Mật khẩu proxy, token đường hầm và khoá ký được mã hoá bằng kho khoá của máy ({backend}); chỉ tài khoản máy này mở được.", { backend: KEY_STORE_NAME[store.backend] ?? store.backend });
-  return t("Mật khẩu proxy, token đường hầm và khoá ký được lưu không mã hoá vì máy không có kho khoá; tệp chỉ tài khoản máy này đọc được.");
+  if (store?.level === "os") return t("Les clés API sont conservées dans le trousseau système de votre session ({backend}) ; seul ce compte utilisateur peut les lire.", { backend: KEY_STORE_NAME[store.backend] ?? store.backend });
+  return t("Les clés API sont enregistrées dans un fichier local lisible uniquement par ce compte utilisateur (trousseau système indisponible).");
 }
 
-/** AC-LNX-03: said plainly when this machine cannot encrypt secrets, or cannot open the ones it saved. */
+/** Said plainly when this machine has no keyring, or cannot open the secrets it saved. */
 function SecretStoreNotice({ store }: { store: SecretStore | undefined }) {
   if (!store || (store.level === "os" && !store.unreadable)) return null;
   return (
     <div className="mb-4 flex flex-col gap-3" data-testid="secret-store-notice">
       {store.level === "plain" && (
         <Band tone="attention" icon={<AlertTriangle className="size-4 text-attention-ink" aria-hidden />}>
-          <span className="font-semibold">{t("Máy này không có kho khoá nên bí mật được lưu không mã hoá.")}</span>{" "}
-          {t("Mật khẩu proxy, token đường hầm và khoá ký nằm trong một tệp chỉ tài khoản máy này đọc được. Cài và mở khoá GNOME Keyring hoặc KWallet rồi mở lại Wroom: app tự mã hoá những gì đã lưu.")}
+          <span className="font-semibold">{t("Le trousseau système est indisponible : les clés API sont enregistrées dans un fichier local lisible uniquement par ce compte utilisateur.")}</span>
         </Band>
       )}
       {store.unreadable > 0 && (
         <Band tone="danger" icon={<AlertTriangle className="size-4 text-danger-ink" aria-hidden />}>
-          {t("Có {n} bí mật đã lưu không mở được trong phiên này: kho khoá của máy đang khoá, hoặc không phải kho đã dùng lúc lưu. App giữ nguyên chúng, không ghi đè. Mở khoá kho khoá rồi mở lại Wroom; nếu không còn mở được thì nhập lại proxy và token đường hầm.", { n: store.unreadable })}
+          {t("Certaines clés enregistrées n'ont pas pu être relues dans cette session. Rouvrez votre session ou ressaisissez les clés API dans Fournisseurs.")}
         </Band>
       )}
     </div>
@@ -213,20 +206,17 @@ function SecuritySettings() {
       <Card title={t("Dữ liệu nằm trên máy này")} sub={t("Không có máy chủ hay tài khoản Wroom nào cả.")}>
         <ul className="list-disc space-y-1.5 pl-5 text-sm text-ink-2">
           <li>{secretLine(store)}</li>
-          <li>{t("Phiên đăng nhập Muse nằm trong hồ sơ trình duyệt riêng của từng tài khoản; em không lưu mật khẩu hay mã xác nhận.")}</li>
-          <li>{t("Mỗi tài khoản luôn đi qua proxy của nó. Proxy lỗi thì tài khoản dừng, không bao giờ tự đi mạng trực tiếp.")}</li>
-          <li>{t("Nhật ký và gói chẩn đoán đã che IP, email, mật khẩu và cookie.")}</li>
-          <li>{t("Khoá API cho agent chỉ được lưu dạng băm (không xem lại được) và thu hồi có hiệu lực ngay ở lần gọi kế tiếp.")}</li>
-          <li>{t("Khi chia sẻ API qua Cloudflare, lời gọi và tệp tải về đi qua máy chủ Cloudflare; tắt API là dừng chia sẻ.")}</li>
+          <li>{t("Toutes vos données restent sur cet ordinateur : Wroom n'a pas de compte en ligne.")}</li>
+          <li>{t("Les clés API des fournisseurs sont conservées dans le trousseau système de votre session.")}</li>
+          <li>{t("Les clés API créées pour les agents sont stockées uniquement sous forme de hachage et révocables à tout moment.")}</li>
+          <li>{t("Les échanges avec les fournisseurs passent par votre connexion réseau ; Wroom n'envoie rien d'autre.")}</li>
+          <li>{t("Les diagnostics exportés ne contiennent pas vos clés API.")}</li>
         </ul>
         <div>
           <Button size="sm" icon={<FolderOpen className="size-4" />} onClick={() => void act("settings.openDataDir")}>
             {t("Mở thư mục dữ liệu")}
           </Button>
         </div>
-      </Card>
-      <Card title={t("Lưu ý khi dùng Muse qua app")}>
-        <p className="text-sm leading-relaxed text-ink-2">{t("Wroom điều khiển trang web Muse thay anh — đây không phải cách kết nối chính thức. Muse có thể giới hạn hoặc khoá tài khoản; em dừng ngay khi gặp hạn mức, yêu cầu xác minh hoặc vùng không hỗ trợ và không tìm cách vượt. Nên dùng tài khoản phụ.")}</p>
       </Card>
     </>
   );
@@ -237,7 +227,7 @@ function Diagnostics() {
   const [busy, setBusy] = useState(false);
   return (
     <>
-      <Card title={t("Gói chẩn đoán")} sub={t("Gồm nhật ký gần đây và tình trạng tài khoản/proxy, đã che thông tin nhạy cảm. Gửi cho người hỗ trợ khi cần.")}>
+      <Card title={t("Gói chẩn đoán")} sub={t("Génère un fichier ZIP avec l'état de Wroom et les journaux, sans les clés API.")}>
         <div>
           <Button
             icon={<FileArchive className="size-4" />}
@@ -264,8 +254,6 @@ function Diagnostics() {
             <dd className="text-ink">{engine.osTransparency ? t("Bật") : t("Tắt")}</dd>
             <dt className="text-ink-2">{t("Ổ đĩa thư viện")}</dt>
             <dd className="text-ink">{engine.diskFreeBytes !== null ? t("Còn {diskFreeBytes}", { diskFreeBytes: formatBytes(engine.diskFreeBytes) }) : t("Không đọc được")}</dd>
-            <dt className="text-ink-2">{t("Muse đổi giao diện")}</dt>
-            <dd className="text-ink">{engine.uiChangedKinds.length ? engine.uiChangedKinds.join(", ") : t("Không")}</dd>
           </dl>
         </Card>
       )}
@@ -325,47 +313,12 @@ function LinuxManualUpdate() {
 
 function About() {
   const engine = useUi((x) => x.snap?.engine);
-  const cmd = `powershell -ExecutionPolicy Bypass -File .\\install.ps1`;
   return (
     <>
       <Card title={BRAND.name} sub={IS_LINUX ? t("Phiên bản {version} · bản Linux thử nghiệm", { version: engine?.version ?? "" }) : IS_MAC ? t("Phiên bản {version} · bản macOS thử nghiệm, chưa ký số", { version: engine?.version ?? "" }) : t("Phiên bản {version} · bản cài thử nghiệm, chưa ký số", { version: engine?.version ?? "" })}>
         <p className="text-sm font-medium text-ink-2">{t("Passerelle IA locale — Ollama, OpenRouter, DeepSeek, NVIDIA")}</p>
         <p className="text-sm leading-relaxed text-ink-2">{t("Générez des images et des vidéos, discutez avec vos IA et faites travailler des employés IA — avec vos propres fournisseurs, sans compte externe imposé.")}</p>
       </Card>
-      {/* Updates sit right under the version so a waiting update is seen without scrolling. */}
-      <UpdateCard>
-        {IS_LINUX ? <LinuxManualUpdate /> : IS_MAC ? <MacManualUpdate /> : (
-        <details className="group border-t border-line pt-4">
-          <summary className="cursor-pointer select-none text-base text-ink marker:text-ink-3">{t("Cài thủ công (EXE hoặc ZIP)")}</summary>
-          <div className="mt-3 flex flex-col gap-3">
-        <p className="text-sm leading-relaxed text-ink-2">
-          {t("Cách dễ nhất: chạy tệp Wroom-…-Setup-win-x64.exe mới và chọn English, Tiếng Việt, 简体中文 hoặc 日本語 — bộ cài tự đóng Wroom nếu app đang mở. Bộ cài EXE dùng chung trình cài với gói ZIP nên cũng giữ dữ liệu và tự quay lại bản cũ nếu lỗi.")}
-        </p>
-        <p className="text-sm font-medium text-ink">{t("Hoặc cài từ gói ZIP:")}</p>
-        <ol className="list-decimal space-y-1.5 pl-5 text-sm text-ink-2">
-          <li>{t("Tải tệp Wroom-…-win-x64.zip mới và giải nén.")}</li>
-          <li>{t("Thoát Wroom (chuột phải biểu tượng dưới khay → Thoát).")}</li>
-          <li>{t("Mở PowerShell trong thư mục vừa giải nén và chạy lệnh dưới. Trình cài kiểm mã SHA-256 trước khi chép và tự quay lại bản cũ nếu lỗi.")}</li>
-        </ol>
-        <div className="flex items-center gap-2">
-          <code className="min-w-0 flex-1 truncate rounded-[10px] bg-ink/5 px-3 py-2 font-mono text-xs text-ink" data-selectable>
-            {cmd}
-          </code>
-          <IconButton
-            label={t("Chép lệnh")}
-            size="sm"
-            onClick={() => {
-              void navigator.clipboard.writeText(cmd);
-              pushToast({ tone: "ok", title: t("Đã chép lệnh") }, 2500);
-            }}
-          >
-            <Copy className="size-4" />
-          </IconButton>
-        </div>
-          </div>
-        </details>
-        )}
-      </UpdateCard>
       <MakerCard />
       <Card title={t("Logiciels libres et crédits")} sub={t("Wroom est construit avec des composants open source.")}>
         <ul className="space-y-1.5 text-sm text-ink-2">

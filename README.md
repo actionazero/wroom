@@ -1,4 +1,4 @@
-# Wroom 0.2.1
+# Wroom 0.2.2
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -21,11 +21,15 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - **Options vidéo** : durée (4, 5, 6, 8 ou 10 s), résolution (480p / 720p / 1080p) et format (16:9, 9:16, 1:1) réglables dans le Studio.
 - **Extension de vidéo (« Prolonger »)** : chaînes d'étapes (par nombre d'étapes ou durée cible, jusqu'à 6 par défaut) avec assemblage automatique source + segment via ffmpeg ; disponible pour les vidéos générées via OpenRouter.
 - **Employés IA** : profils en fichiers Markdown (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`, `memory/`, …), éditeur de fichiers, sauvegardes/restauration, export/import ZIP, tâches assignées et réponses générées via le fournisseur de chat actif.
-- **File d'attente et lots** : suivi des tâches, lots de prompts, export CSV.
+- **File d'attente et lots** : suivi des tâches, lots de prompts, export CSV, nombre de générations simultanées réglable (1–8) dans Réglages › File d'attente.
 - **API locale REST + MCP** (axum) : `/v1/status`, `/v1/jobs`, `/v1/jobs/{id}`, `/v1/jobs/{id}/cancel`, `/v1/chat`, `/v1/employees`, `/v1/tasks`, `/mcp` (outils `wroom_status`, `wroom_generate`, `wroom_chat`, `wroom_get_job`, `wroom_list_jobs`, `wroom_cancel_job`, `wroom_list_employees`, `wroom_assign_task`), clés `wsk_…` hachées SHA-256.
 - **Skill agent Wroom** : installation dans `~/.claude/skills/wroom` et export ZIP.
 - **Guide intégré** en français/anglais.
 - **Clés API sécurisées** : stockées dans le trousseau système (GNOME Keyring / Secret Service), jamais dans `state.json` ; repli fichier `secrets.json` (permissions 600) si le trousseau est indisponible.
+- **API locale simplifiée** : accès « Ce PC uniquement » ou « Réseau local » (les options Cloudflare/tunnel/domaine non prises en charge ont été retirées de l'interface).
+- **Annulation fiable** : une tâche annulée pendant sa génération n'est plus écrasée par le résultat tardif du fournisseur.
+- **Notifications système** : à la fin d'une génération ou en cas d'échec (désactivables dans Réglages › Notifications).
+- **Réglages nettoyés** : onglets Sécurité/Diagnostic/À propos/File d'attente/API & agent sans restes de l'ancienne version, suppression des options Cloudflare/domaine non prises en charge, page Employés simplifiée (plus de gestion de comptes).
 
 ## Prérequis (Arch Linux / Mainstream OS)
 
@@ -45,8 +49,8 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.2.1_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.2.1-1.x86_64.rpm`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.2.2_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.2.2-1.x86_64.rpm`
 
 ## Structure
 

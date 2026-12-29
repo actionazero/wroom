@@ -11,7 +11,7 @@ import { act, call } from "../lib/api";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "../lib/platform";
 import { pushToast, useUi } from "../lib/store";
 import { cx } from "../lib/ui";
-import { AddressPicker, DOMAIN_MSG, DomainCard, UNREACHABLE_NOTE } from "./SettingsDomain";
+import { AddressPicker, UNREACHABLE_NOTE } from "./SettingsDomain";
 import { t } from "@shared/i18n";
 
 // S09d Cài đặt › API & agent and S09e Tạo khoá (screens §10, spec F12 / §4.8).
@@ -19,8 +19,6 @@ import { t } from "@shared/i18n";
 const ACCESS_OPTIONS: { value: ApiAccess; label: string }[] = [
   { value: "local", label: "Chỉ máy này" },
   { value: "lan", label: "Mạng riêng" },
-  { value: "cloudflare_quick", label: "Đường hầm tạm thời" },
-  { value: "cloudflare_named", label: "Đường hầm có tên" },
 ];
 
 const SCOPE_LABEL = API_SCOPE_LABEL;
@@ -67,15 +65,9 @@ function CodeLine({ text, label, autoFocus }: { text: string; label: string; aut
 
 export function ApiSettings() {
   const api = useUi((s) => s.snap?.api);
-  const [confirmAccess, setConfirmAccess] = useState<ApiAccess | null>(null);
   const [busy, setBusy] = useState(false);
   if (!api) return <Spinner label={t("Đang tải")} />;
-
-  const pickAccess = (v: ApiAccess) => {
-    if (v === api.access) return;
-    if (v === "cloudflare_quick" || v === "cloudflare_named") setConfirmAccess(v);
-    else void act("api.setAccess", { access: v });
-  };
+  const access: ApiAccess = api.access === "lan" ? "lan" : "local";
 
   return (
     <>
@@ -83,34 +75,15 @@ export function ApiSettings() {
       {api.enabled && (
         <Card title={t("Cho máy khác gọi tới")} sub={t("Mặc định chỉ chương trình trên chính máy này gọi được. Khoá API vẫn luôn bắt buộc.")}>
           <div className="max-w-full overflow-x-auto">
-            <Segmented label={t("Cho máy khác gọi tới")} value={api.access} onChange={pickAccess} options={ACCESS_OPTIONS.map((o) => ({ ...o, label: t(o.label) }))} />
+            <Segmented label={t("Cho máy khác gọi tới")} value={access} onChange={(v) => v !== api.access && void act("api.setAccess", { access: v })} options={ACCESS_OPTIONS.map((o) => ({ ...o, label: t(o.label) }))} />
           </div>
-          <AccessDetail api={api} />
+          <AccessDetail api={{ ...api, access }} />
         </Card>
       )}
-      {api.enabled && <DomainCard api={api} />}
       <KeysCard api={api} />
       {api.enabled && <AppsCard api={api} />}
       {api.enabled && <AgentCard api={api} />}
       {api.enabled && <LogCard />}
-      <Confirm
-        open={!!confirmAccess}
-        title={t("Mở API ra Internet?")}
-        body={
-          <div className="space-y-2">
-            <p>{t("Ai có khoá API đều tạo được ảnh/video bằng hạn mức Muse của anh, từ bất cứ đâu.")}</p>
-            <p>{t("Lời gọi đi qua máy chủ Cloudflare. App tải bộ kết nối cloudflared (≈ 55 MB, kiểm mã SHA-256) ở lần đầu và chạy ẩn; tắt API hoặc thoát app là dừng chia sẻ.")}</p>
-          </div>
-        }
-        confirmLabel={t("Mở ra Internet")}
-        cancelLabel={t("Thôi")}
-        onCancel={() => setConfirmAccess(null)}
-        onConfirm={() => {
-          const v = confirmAccess;
-          setConfirmAccess(null);
-          if (v) void act("api.setAccess", { access: v, confirmInternet: true });
-        }}
-      />
     </>
   );
 }
@@ -166,12 +139,6 @@ function EnableCard({ api, busy, setBusy }: { api: ApiStatus; busy: boolean; set
         )}
       </div>
       {!api.enabled && <p className="text-sm text-ink-2">{t("Khi tắt, app không mở cổng mạng nào cho agent. Bật lên thì app chỉ nghe trên chính máy này cho tới khi anh chọn cho máy khác gọi tới.")}</p>}
-      {!api.enabled && api.domain.enabled && api.domain.proxy === "external" && (
-        <p className="flex items-start gap-2 text-sm text-attention-ink">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-          {t(DOMAIN_MSG.external502)}
-        </p>
-      )}
       {api.enabled && (
         <div>
           <button type="button" onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced} className="inline-flex items-center gap-1 rounded-md text-sm font-medium text-ink-2 hover:text-ink">
@@ -270,18 +237,7 @@ function AccessDetail({ api }: { api: ApiStatus }) {
       </div>
     );
   }
-  return (
-    <div className="flex flex-col gap-3">
-      {api.access === "cloudflare_named" && <NamedTunnelForm api={api} />}
-      {(api.access === "cloudflare_quick" || (api.namedHost && api.tunnel.hasToken)) && <TunnelState api={api} />}
-      {api.access === "cloudflare_quick" && (
-        <p className="flex items-start gap-2 text-sm text-attention-ink">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-          {t("Địa chỉ tạm thời đổi mỗi lần mở app và không cam kết chạy liên tục — khi chạy thật dùng Tên miền trỏ về máy (thẻ dưới) hoặc đường hầm có tên.")}
-        </p>
-      )}
-    </div>
-  );
+  return <p className="text-sm text-ink-2">{t("Chỉ chương trình chạy trên máy này gọi được.")}</p>;
 }
 
 function NamedTunnelForm({ api }: { api: ApiStatus }) {

@@ -219,7 +219,7 @@ export function Accounts() {
   };
 
   return (
-    <div className="scroll-area h-full overflow-y-auto px-8 pb-10 pt-4">
+    <div className="scroll-area h-full min-w-0 max-w-full overflow-y-auto overflow-x-hidden px-6 pb-10 pt-4">
       <SectionTitle
         actions={
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing("new")}>

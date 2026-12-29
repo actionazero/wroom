@@ -110,6 +110,12 @@ impl AppState {
         if !matches!(db.settings.language.as_str(), "fr" | "en") {
             db.settings.language = "fr".into();
         }
+        if db.settings.global_concurrency > 8 {
+            db.settings.global_concurrency = 8;
+        }
+        if db.settings.global_concurrency < 1 {
+            db.settings.global_concurrency = 1;
+        }
         if seed_providers(&mut db) {
             save_db(&paths, &db);
         }
