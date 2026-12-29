@@ -1,7 +1,7 @@
 import { ArrowDown, Coffee, Film, Mountain, Waves } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatDate } from "@shared/format";
-import type { Account, ExtendChain } from "@shared/types";
+import type { ExtendChain } from "@shared/types";
 import { Spinner } from "../components/ui";
 import { focusComposer, getDraft, setDraft, useDraft } from "../lib/composer";
 import { useJobList } from "../lib/jobs";
@@ -23,8 +23,8 @@ const SUGGESTIONS = [
 ];
 
 export function Studio() {
-  const accounts = useUi((s) => s.snap?.accounts ?? []);
-  const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a] as [string, Account])), [accounts]);
+  const providers = useUi((s) => s.snap?.providers ?? []);
+  const readyProviders = providers.filter((p) => p.enabled && p.state !== "error").length;
   const chains = useUi((s) => s.snap?.chains);
   const chainById = useMemo(() => new Map((chains ?? []).map((c) => [c.id, c] as [string, ExtendChain])), [chains]);
   const list = useJobList({ standaloneOnly: true, order: "desc" }, { key: "studio", matches: (j) => j.batchId === null, pageSize: 30 });
@@ -106,9 +106,9 @@ export function Studio() {
         <div className="flex w-full max-w-[760px] flex-col items-center">
           <h1 className="text-center text-2xl font-semibold tracking-tight text-ink">{t("Hôm nay anh muốn tạo gì?")}</h1>
           <p className="mt-3 text-center text-md text-ink-2">
-            {accounts.filter((a) => a.state === "ready" || a.state === "busy").length > 0
-              ? t("{itemsCount} tài khoản sẵn sàng · ảnh ~25 giây, video ~1 phút", { itemsCount: accounts.filter((a) => a.state === "ready" || a.state === "busy").length })
-              : t("Thêm tài khoản Muse để bắt đầu — lượt gửi trước vẫn được giữ trong hàng chờ")}
+            {readyProviders > 0
+              ? t("Fournisseurs prêts : {count} · images ~15 s, vidéos ~1 min", { count: readyProviders })
+              : t("Configurez un fournisseur pour commencer à générer")}
           </p>
           <div className="mt-8 w-full">
             <Composer centered />
@@ -173,7 +173,7 @@ export function Studio() {
                     <span className="h-px flex-1 bg-line" />
                   </div>
                 )}
-                {chain ? <ChainCard chain={chain} /> : <JobCard job={j} account={j.accountId ? accById.get(j.accountId) ?? null : null} />}
+                {chain ? <ChainCard chain={chain} /> : <JobCard job={j} account={null} />}
               </div>
             );
           })}

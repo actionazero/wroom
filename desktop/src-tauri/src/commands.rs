@@ -1,6 +1,5 @@
 use crate::api_server;
 use crate::jobs::*;
-use crate::login;
 use crate::models::*;
 use crate::staff;
 use crate::store::*;
@@ -46,6 +45,7 @@ fn is_known_command(c: &str) -> bool {
             | "library.query" | "library.facets" | "library.reveal" | "library.open" | "library.copyFile" | "library.trash" | "library.favorite" | "library.rescan" | "library.get"
             | "settings.set" | "settings.pickLibraryDir" | "settings.openDataDir" | "diagnostics.export" | "engine.clearUiChanged"
             | "update.status" | "update.check" | "update.download" | "update.cancel" | "update.install" | "update.rollback" | "update.dismissJustUpdated" | "update.openPage"
+            | "provider.list" | "provider.save" | "provider.remove" | "provider.test"
             | "api.status" | "api.setEnabled" | "api.setPort" | "api.setAccess" | "api.setNamedTunnel" | "api.clearTunnelToken" | "api.retryTunnel" | "api.setDomain" | "api.domainRetry" | "api.domainCheck" | "api.createKey" | "api.revokeKey" | "api.revokeClient" | "api.dismissConsent" | "api.requestLog" | "api.openDocs"
             | "skill.info" | "skill.install" | "skill.saveZip"
             | "employee.detail" | "employee.create" | "employee.importZip" | "employee.update" | "employee.remove" | "employee.detach" | "employee.sync" | "employee.readFile" | "employee.writeFile" | "employee.restore" | "employee.exportZip" | "employee.previewSwap" | "employee.swap" | "employee.retrySwap" | "employee.undoSwap"
@@ -79,7 +79,15 @@ fn find_account_view(db: &Db, id: &str) -> Result<Value, CmdError> {
 
 async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<EventItem>, command: &str, input: &Value) -> Result<Value, CmdError> {
     let paths = &state.paths;
+    if command.starts_with("account.") {
+        return Err(CmdError::new("Les comptes Muse ne sont plus gérés par Wroom — configurez un fournisseur dans Fournisseurs.", "unavailable"));
+    }
     match command {
+        // ------------------------------------------------------------ providers
+        "provider.list" => Ok(json!(providers_view(db))),
+        "provider.save" => cmd_provider_save(db, events, input),
+        "provider.remove" => cmd_provider_remove(db, events, input),
+        "provider.test" => cmd_provider_test(db, events, input).await,
         // ------------------------------------------------------------ app / window
         "app.snapshot" => {
             let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
@@ -336,216 +344,6 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
         "library.rescan" => cmd_library_rescan(db, events),
         "library.get" => cmd_library_get(db, input),
 
-        // ------------------------------------------------------------ accounts
-        "account.add" => cmd_account_add(db, events, input),
-        "account.setMediaWhenStaffed" => {
-            let id = get_s(input, "id");
-            let on = get_b(input, "on");
-            update_account(db, events, &id, |a| a.media_when_staffed = on)
-        }
-        "account.rename" => {
-            let id = get_s(input, "id");
-            let alias = get_s(input, "alias").trim().to_string();
-            if alias.is_empty() || alias.chars().count() > 32 {
-                return Err(CmdError::validation("Tên tài khoản cần 1–32 ký tự"));
-            }
-            if db.accounts.iter().any(|a| a.id != id && a.alias.to_lowercase() == alias.to_lowercase()) {
-                return Err(CmdError::validation("Tên tài khoản đã có"));
-            }
-            let avatar = input.get("avatar").and_then(|x| x.as_i64()).map(|v| v.clamp(0, 7));
-            update_account(db, events, &id, |a| {
-                a.alias = alias;
-                if let Some(av) = avatar {
-                    a.avatar = av;
-                }
-            })
-        }
-        "account.remove" => {
-            let id = get_s(input, "id");
-            if !db.accounts.iter().any(|a| a.id == id) {
-                return Err(CmdError::not_found("Không còn tài khoản này"));
-            }
-            // Detach employees bound to it.
-            let emp_ids: Vec<String> = db.employees.iter().filter(|e| e.account_id.as_deref() == Some(id.as_str())).map(|e| e.id.clone()).collect();
-            for eid in emp_ids {
-                if let Some(idx) = db.employees.iter().position(|e| e.id == eid) {
-                    db.employees[idx].account_id = None;
-                    db.employees[idx].updated_at = now_ms();
-                    let rev = db.rev + 1;
-                    db.employees[idx].rev = rev;
-                    let ev = employee_view(db, paths, &db.employees[idx]);
-                    emit(db, events, "employee", ev);
-                }
-            }
-            db.accounts.retain(|a| a.id != id);
-            emit(db, events, "account.deleted", json!({"id": id}));
-            let caps = enabled_capabilities(&db.accounts);
-            emit(db, events, "snapshotCaps", caps);
-            Ok(Value::Null)
-        }
-        "account.pause" => {
-            let id = get_s(input, "id");
-            update_account(db, events, &id, |a| a.state = "paused".into())
-        }
-        "account.resume" => {
-            let id = get_s(input, "id");
-            update_account(db, events, &id, |a| {
-                if a.state == "paused" {
-                    a.state = "new".into();
-                }
-            })
-        }
-        "account.setProxy" => {
-            let id = get_s(input, "id");
-            let proxy_id = get_s(input, "proxyId");
-            if !db.proxies.iter().any(|p| p.id == proxy_id) {
-                return Err(CmdError::not_found("Không còn proxy này"));
-            }
-            if let Some(idx) = db.accounts.iter().position(|a| a.id == id) {
-                db.accounts[idx].proxy_id = Some(proxy_id);
-                let rev = db.rev + 1;
-                db.accounts[idx].rev = rev;
-                let v = account_view(db, &db.accounts[idx]);
-                emit(db, events, "account", v);
-                Ok(json!({"changed": true}))
-            } else {
-                Err(CmdError::not_found("Không còn tài khoản này"))
-            }
-        }
-        "account.cancelProxyChange" => Ok(Value::Null),
-        "account.openLogin" => {
-            let id = get_s(input, "id");
-            let acc = db.accounts.iter().find(|a| a.id == id).cloned().ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
-            if acc.proxy_id.is_none() {
-                return Err(CmdError::validation("Gán proxy trước"));
-            }
-            update_account(db, events, &id, |a| {
-                a.state = "logging_in".into();
-                a.state_note = None;
-            })?;
-            let progress = json!({
-                "accountId": id,
-                "steps": [{"site": "muse", "state": "active"}, {"site": "vibes", "state": "skipped"}],
-                "active": "muse",
-                "done": false
-            });
-            emit(db, events, "login", progress);
-            login::start_login_progress(state, &id).await;
-            login::open_login_window(app, state, &id, &acc.alias).await?;
-            Ok(json!(true))
-        }
-        "account.cancelLogin" => {
-            let id = get_s(input, "id");
-            login::close_login_window(app, &id).await;
-            let _ = update_account(db, events, &id, |a| {
-                if a.state == "logging_in" {
-                    a.state = "new".into();
-                }
-            });
-            emit(db, events, "login", json!({"accountId": id, "steps": [{"site": "muse", "state": "cancelled"}, {"site": "vibes", "state": "skipped"}], "active": null, "done": true}));
-            Ok(Value::Null)
-        }
-        "account.skipLoginStep" => Ok(Value::Null),
-        "account.loginCheckNow" => {
-            let id = get_s(input, "id");
-            if let Some(win) = app.get_webview_window(&login::login_label(&id)) {
-                let js = "fetch('/api/session',{credentials:'include',redirect:'manual'}).then(function(r){return r.status===200?r.json():null;}).then(function(j){if(j&&j.status==='assigned'){document.title='WROOM_SESSION_OK';}}).catch(function(){});";
-                let _ = win.eval(js);
-            }
-            Ok(Value::Null)
-        }
-        "account.loginState" => {
-            let id = get_s(input, "id");
-            match login::login_progress_state(state, &id).await {
-                Some(v) => Ok(v),
-                None => Ok(Value::Null),
-            }
-        }
-        "account.showWindow" => {
-            let id = get_s(input, "id");
-            if let Some(win) = app.get_webview_window(&login::login_label(&id)) {
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
-            Ok(Value::Null)
-        }
-        "account.checkSession" => {
-            let id = get_s(input, "id");
-            find_account_view(db, &id)
-        }
-        "account.previewStart" | "account.previewStop" => Ok(Value::Null),
-        "account.takeoverStart" => {
-            let id = get_s(input, "id");
-            update_account(db, events, &id, |a| a.state = "takeover".into())
-        }
-        "account.takeoverEnd" => {
-            let id = get_s(input, "id");
-            update_account(db, events, &id, |a| a.state = "ready".into())
-        }
-        "account.readQuota" => Err(CmdError::new("Chưa đọc được hạn mức từ Muse", "unavailable")),
-        "account.exitIp" => {
-            let id = get_s(input, "id");
-            let a = db.accounts.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
-            let proxy = a.proxy_id.as_ref().and_then(|pid| db.proxies.iter().find(|p| &p.id == pid));
-            match proxy {
-                Some(p) if p.scheme == "direct" => Ok(json!({"ip": "direct", "country": null})),
-                Some(p) => {
-                    if p.health == "healthy" {
-                        Ok(json!({"ip": p.exit_ip_masked, "country": p.country}))
-                    } else {
-                        Err(CmdError::new("Proxy chưa được kiểm tra hoặc đang lỗi", "unavailable"))
-                    }
-                }
-                None => Err(CmdError::not_found("Tài khoản chưa có proxy")),
-            }
-        }
-        "account.suggestProxy" => {
-            let used: Vec<&str> = db.accounts.iter().filter_map(|a| a.proxy_id.as_deref()).collect();
-            let free = db.proxies.iter().find(|p| p.health == "healthy" && p.scheme != "direct" && !used.contains(&p.id.as_str()));
-            Ok(json!({"proxyId": free.map(|p| p.id.clone())}))
-        }
-        "account.checkVibes" => {
-            let id = get_s(input, "id");
-            find_account_view(db, &id)
-        }
-        "account.setVibesEnabled" => {
-            let id = get_s(input, "id");
-            let enabled = get_b(input, "enabled");
-            update_account(db, events, &id, |a| {
-                let mut vibes = a.vibes.clone().unwrap_or_else(default_vibes);
-                if let Some(o) = vibes.as_object_mut() {
-                    o.insert("enabled".into(), json!(enabled));
-                    o.insert("status".into(), json!(if enabled { "logged_out" } else { "off" }));
-                }
-                a.vibes = Some(vibes);
-            })
-        }
-        "account.acceptVibesIdentity" => Ok(Value::Null),
-        "account.setExecution" => {
-            let id = get_s(input, "id");
-            let mode = get_s(input, "mode");
-            if !matches!(mode.as_str(), "auto" | "http" | "ui") {
-                return Err(CmdError::validation("Chế độ chạy không hợp lệ"));
-            }
-            let max_c = get_i(input, "maxConcurrent").clamp(1, 20);
-            let ui_max = get_i(input, "uiMaxConcurrent").clamp(1, 5);
-            update_account(db, events, &id, |a| {
-                a.exec_mode = mode;
-                a.max_concurrent = max_c;
-                a.ui_max_concurrent = ui_max;
-            })
-        }
-        "account.probeHttp" => {
-            let id = get_s(input, "id");
-            find_account_view(db, &id)
-        }
-        "bridge.checkNow" => {
-            let st = engine_status(db);
-            let bridge = st.get("bridge").cloned().unwrap_or(json!({}));
-            emit(db, events, "engine", st);
-            Ok(bridge)
-        }
-
         // ------------------------------------------------------------ proxies
         "proxy.import" => cmd_proxy_import(db, events, &get_s(input, "text")),
         "proxy.pickFile" => {
@@ -770,14 +568,100 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
         "employee.undoSwap" => staff::cmd_employee_undo_swap(db, events, input),
         "task.list" => staff::cmd_task_list(db, input),
         "task.detail" => staff::cmd_task_detail(db, input),
-        "task.assign" => staff::cmd_task_assign(db, events, input),
-        "task.reply" => staff::cmd_task_reply(db, events, input),
-        "task.rerun" => staff::cmd_task_rerun(db, events, input),
+        "task.assign" => staff::cmd_task_assign(db, events, paths, input),
+        "task.reply" => staff::cmd_task_reply(db, events, paths, input),
+        "task.rerun" => staff::cmd_task_rerun(db, events, paths, input),
         "task.cancel" => staff::cmd_task_cancel(db, events, input),
         "task.remove" => staff::cmd_task_remove(db, events, input),
 
         _ => Err(CmdError::new("Lệnh không hợp lệ", "unknown_command")),
     }
+}
+
+fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let kind = get_s(input, "kind");
+    if !matches!(kind.as_str(), "ollama" | "openrouter" | "openai") {
+        return Err(CmdError::validation("Type de fournisseur invalide"));
+    }
+    let label = get_s(input, "label").trim().to_string();
+    if label.is_empty() {
+        return Err(CmdError::validation("Nom du fournisseur requis"));
+    }
+    let base_url = get_s(input, "baseUrl").trim().trim_end_matches('/').to_string();
+    if base_url.is_empty() {
+        return Err(CmdError::validation("URL de base requise"));
+    }
+    let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let chat_model = input.get("chatModel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let image_model = input.get("imageModel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let video_model = input.get("videoModel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let new_key = input.get("apiKey").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let clear_key = get_b(input, "clearKey");
+    let id_opt = get_opt_s(input, "id");
+    let rev = db.rev + 1;
+    let provider = if let Some(id) = id_opt {
+        let p = db.providers.iter_mut().find(|p| p.id == id).ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+        p.kind = kind;
+        p.label = label;
+        p.base_url = base_url;
+        p.chat_model = chat_model;
+        p.image_model = image_model;
+        p.video_model = video_model;
+        p.enabled = enabled;
+        if let Some(k) = new_key {
+            p.api_key = k;
+        }
+        if clear_key {
+            p.api_key.clear();
+        }
+        p.state = "unknown".into();
+        p.last_error = None;
+        p.last_check_at = None;
+        p.latency_ms = None;
+        p.rev = rev;
+        p.clone()
+    } else {
+        let mut id = if kind == "ollama" { "ollama".to_string() } else { new_id("prv_", 10) };
+        while db.providers.iter().any(|p| p.id == id) {
+            id = new_id("prv_", 10);
+        }
+        let mut p = Provider::new(&id, &kind, &label, &base_url, &chat_model, &image_model, &video_model);
+        p.api_key = new_key.unwrap_or_default();
+        p.enabled = enabled;
+        p.rev = rev;
+        db.providers.push(p.clone());
+        p
+    };
+    emit(db, events, "providers", json!(providers_view(db)));
+    emit(db, events, "snapshotCaps", enabled_capabilities(db));
+    Ok(provider_view(&provider))
+}
+
+fn cmd_provider_remove(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    db.providers.retain(|p| p.id != id);
+    emit(db, events, "providers", json!(providers_view(db)));
+    emit(db, events, "snapshotCaps", enabled_capabilities(db));
+    Ok(Value::Null)
+}
+
+async fn cmd_provider_test(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let p = db.providers.iter().find(|p| p.id == id).cloned().ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+    let (ok, latency, err) = crate::engine::test_provider(&p).await;
+    let rev = db.rev + 1;
+    let view = if let Some(slot) = db.providers.iter_mut().find(|x| x.id == id) {
+        slot.state = if ok { "ready".into() } else { "error".into() };
+        slot.last_check_at = Some(now_ms());
+        slot.last_error = err;
+        slot.latency_ms = latency;
+        slot.rev = rev;
+        provider_view(slot)
+    } else {
+        return Err(CmdError::not_found("Fournisseur introuvable"));
+    };
+    emit(db, events, "providers", json!(providers_view(db)));
+    Ok(view)
 }
 
 fn cmd_account_add(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
@@ -802,7 +686,7 @@ fn cmd_account_add(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> R
     db.accounts.push(acc.clone());
     let v = account_view(db, &acc);
     emit(db, events, "account", v.clone());
-    emit(db, events, "snapshotCaps", enabled_capabilities(&db.accounts));
+    emit(db, events, "snapshotCaps", enabled_capabilities(db));
     Ok(v)
 }
 

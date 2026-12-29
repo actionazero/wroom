@@ -22,7 +22,7 @@ export const NAV = [
   { route: "/queue", label: "Hàng chờ", key: "2" },
   { route: "/batch", label: "Hàng loạt", key: "3" },
   { route: "/library", label: "Thư viện", key: "4" },
-  { route: "/accounts", label: "Tài khoản", key: "5" },
+  { route: "/accounts", label: "Fournisseurs", key: "5" },
   // Build 4.0: employees sit next to the accounts they work on; the shortcut is a new one so Ctrl+1…7 keep their places.
   { route: "/employees", label: "Nhân viên", key: "8" },
   { route: "/settings/general", label: "Cài đặt", key: "6" },

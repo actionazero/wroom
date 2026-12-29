@@ -12,8 +12,7 @@ export default defineConfig({
   base: "./",
   publicDir: path.join(here, "public"),
   plugins: [react(), tailwindcss()],
-  // `@content` = the repository's shared guide/skill content (guide screen, agent prompt, skill files).
-  resolve: { alias: { "@shared": path.join(here, "src/shared"), "@content": path.join(here, "../content") } },
+  resolve: { alias: { "@shared": path.join(here, "src/shared") } },
   build: {
     outDir: path.join(here, "dist/renderer"),
     emptyOutDir: true,

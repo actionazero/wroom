@@ -131,7 +131,7 @@ function ChatFileChip({ file, index, onRemove }: { file: RefView; index: number;
 export function Composer({ centered = false }: { centered?: boolean }) {
   const d = useDraft();
   const caps = useUi((s) => s.snap?.capabilities);
-  const accounts = useUi((s) => s.snap?.accounts ?? []);
+  const providers = useUi((s) => s.snap?.providers ?? []);
   const [sending, setSending] = useState(false);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const ta = useRef<HTMLTextAreaElement | null>(null);
@@ -164,7 +164,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const site: Site = "muse";
   const key = capKey(d.kind, d.mode, site);
   const supported = caps ? caps[key] : true;
-  const ready = hasWorkingAccount(accounts);
+  const ready = providers.some((p) => p.enabled && p.state !== "error");
   const conv = chat ? d.conversation : null;
   const convBusy = useUi((s) => !!conv && !!s.snap?.busyConversations?.[conv.id]);
 
@@ -255,7 +255,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const setMode = (mode: JobMode) => setDraft({ mode, referenceMedia: "image", references: mode === "text" ? [] : d.references.filter((r) => !r.mime?.startsWith("video/")) });
   const capHint = (k: CapabilityKey) => (caps && !caps[k] ? t("Chưa hỗ trợ trên phiên bản Muse hiện tại") : undefined);
   const modeKey = (m: JobMode) => capKey(d.kind, m, site);
-  const prefAccount = accounts.find((a) => a.id === (conv ? conv.accountId : d.accountPref));
+  const prefAccount = undefined as undefined | { alias: string };
   const len = d.prompt.length;
   const max = chat ? CHAT_PROMPT_MAX : PROMPT_MAX;
   const counterFrom = chat ? CHAT_COUNTER_FROM : PROMPT_COUNTER_FROM;
@@ -264,13 +264,9 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     <div ref={root} className={cx("w-full", centered ? "max-w-[760px]" : "")}>
       {!ready && (
         <div className="mb-2 flex items-center justify-between gap-3 rounded-md bg-attention-soft px-4 py-2 text-sm text-ink" role="status">
-          <span>
-            {!accounts.length
-              ? t("Chưa có tài khoản nào — thêm tài khoản để bắt đầu tạo")
-              : t("Chưa có tài khoản sẵn sàng — lượt sẽ chờ trong hàng")}
-          </span>
+          <span>{t("Aucun fournisseur prêt — configurez Ollama ou une clé API")}</span>
           <button type="button" className="font-semibold text-accent-ink hover:underline" onClick={() => navigate("/accounts")}>
-            {t("Mở Tài khoản")}
+            {t("Fournisseurs")}
           </button>
         </div>
       )}
@@ -279,7 +275,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           <div className="mb-2 flex items-center gap-2 px-1">
             <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-accent-soft py-1 pl-3 pr-1 text-sm font-medium text-accent-ink">
               <MessageSquare className="size-3.5 shrink-0" aria-hidden />
-              <span className="truncate">{t("Tiếp hội thoại{value}", { value: conv.alias ? ` · ${conv.alias}` : "" })}</span>
+              <span className="truncate">{t("Suite de la conversation")}</span>
               <button type="button" aria-label={t("Bỏ tiếp hội thoại, hỏi trong hội thoại mới")} title={t("Hỏi trong hội thoại mới")} onClick={() => setDraft({ conversation: null })} className="flex size-6 items-center justify-center rounded-full hover:bg-accent/15">
                 <X className="size-3.5" />
               </button>
@@ -399,34 +395,6 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               trigger={(p) => (
                 <button type="button" {...p} title={t("Số lượt tạo với cùng prompt")} className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8">
                   <Layers className="size-4" aria-hidden />{t("×{repeat}", { repeat: d.repeat })}
-                </button>
-              )}
-            />
-          )}
-          {conv ? (
-            // R85 — a continued conversation stays on the account that owns it.
-            <span className="inline-flex h-10 max-w-[200px] items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink" title={t("Hội thoại chỉ chạy trên tài khoản đã tạo ra nó")}>
-              {prefAccount ? <Avatar account={prefAccount} size={20} showStatus={false} /> : <Users className="size-4" aria-hidden />}
-              <span className="truncate">{prefAccount?.alias ?? conv.alias ?? t("Tài khoản của hội thoại")}</span>
-            </span>
-          ) : (
-            <Menu
-              label={t("Tài khoản")}
-              width={340}
-              items={[
-                { label: t("Tự động"), detail: t("Ưu tiên tài khoản còn hạn mức, chia đều"), icon: <Users className="size-4" />, checked: d.accountPref === "auto", onSelect: () => setDraft({ accountPref: "auto" }) },
-                ...(accounts.length ? [{ label: "", separator: true } as const] : []),
-                ...accounts.map((a) => {
-                  // The status that matters is the one of the site the job goes to (R40).
-                  const label = museAccountLine(a);
-                  const off = !acceptsWork(a.state) && a.state !== "busy";
-                  return { label: a.alias, detail: label, icon: <Avatar account={a} size={18} showStatus={false} />, checked: d.accountPref === a.id, onSelect: () => setDraft({ accountPref: a.id }), hint: off ? t("{label} — lượt sẽ chờ tài khoản này", { label }) : undefined };
-                }),
-              ]}
-              trigger={(p) => (
-                <button type="button" {...p} className="inline-flex h-10 max-w-[200px] items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8">
-                  {prefAccount ? <Avatar account={prefAccount} size={20} showStatus={false} /> : <Users className="size-4" aria-hidden />}
-                  <span className="truncate">{prefAccount ? prefAccount.alias : t("Tự động")}</span>
                 </button>
               )}
             />

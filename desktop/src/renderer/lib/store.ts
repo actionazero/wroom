@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { enabledCapabilities, isVibesCapability } from "@shared/capabilities";
 import { mergeResync, upsertByRev } from "@shared/resync";
 import { nextBusyConversations } from "@shared/chat";
-import type { Account, ApiStatus, Asset, Batch, CapabilityKey, EngineStatus, ExtendChain, Job, Proxy, Settings, Snapshot } from "@shared/types";
+import type { Account, ApiStatus, Asset, Batch, CapabilityKey, EngineStatus, ExtendChain, Job, ProviderView, Proxy, Settings, Snapshot } from "@shared/types";
 import type { UpdateStatus } from "@shared/updates";
 import type { EmployeeProgress, EmployeeView } from "@shared/employee/types";
 import { t } from "@shared/i18n";
@@ -188,6 +188,9 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
       }
       case "snapshotCaps":
         patchSnap((s) => ({ ...s, capabilities: p as Record<CapabilityKey, boolean> }));
+        break;
+      case "providers":
+        patchSnap((s) => ({ ...s, providers: p as ProviderView[] }));
         break;
       case "login": {
         const lp = p as LoginProgressView;

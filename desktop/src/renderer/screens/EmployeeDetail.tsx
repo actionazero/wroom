@@ -84,7 +84,7 @@ export function EmployeeDetail({ id }: { id: string }) {
       </div>
     );
 
-  const hasAccount = e.accountId !== null;
+  const hasAccount = true;
   const held = e.status === "syncing" || e.status === "swapping";
   const wide = width === 0 || width >= 860;
 
@@ -277,13 +277,6 @@ function Header({ employee: e, now, onSwap }: { employee: EmployeeView; now: num
           <LiveNote>{status}</LiveNote>
           {e.openTasks > 0 && <span className="text-ink-2">{t("{n} việc đang mở · {r} đang chạy", { n: formatNumber(e.openTasks), r: formatNumber(e.runningTasks) })}</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <dt className="text-ink-2">{t("Tài khoản")}</dt>
-          <dd className={cx("font-medium", e.accountAlias ? "text-ink" : "text-attention-ink")}>{e.accountAlias ?? t("Chưa gắn")}</dd>
-          <Button size="sm" icon={<ArrowRightLeft className="size-4" />} disabled={e.status === "swapping" || e.status === "syncing"} onClick={onSwap}>
-            {e.accountId ? t("Đổi tài khoản") : t("Gắn tài khoản")}
-          </Button>
-        </div>
         <div className="flex flex-wrap items-center gap-x-3">
           <dt className="text-ink-2">{t("Sao lưu")}</dt>
           <dd className="text-ink">
@@ -310,41 +303,6 @@ function Notices({ employee: e, busy, onSwap, onSync }: { employee: EmployeeView
               : t("Đang sao lưu · đang xem tài khoản có gì")}
         </span>
         <ProgressBar done={p.done} total={p.total} label={p.kind === "swap" ? t("Tiến độ đổi tài khoản") : t("Tiến độ sao lưu")} />
-      </Band>,
-    );
-  if (!e.accountId && e.status !== "swapping")
-    out.push(
-      <Band
-        key="needs"
-        tone="attention"
-        actions={
-          <Button size="sm" variant="primary" onClick={() => onSwap(e.suggestion?.accountId)}>
-            {t("Gắn tài khoản")}
-          </Button>
-        }
-      >
-        {e.openTasks > 0 ? t("{name} chưa có tài khoản — {n} việc đang chờ.", { name: e.name, n: formatNumber(e.openTasks) }) : t("{name} chưa có tài khoản. Hồ sơ ở máy còn nguyên; gắn một tài khoản rời để làm việc.", { name: e.name })}
-      </Band>,
-    );
-  else if (e.accountTrouble && e.status !== "swapping")
-    out.push(
-      <Band
-        key="trouble"
-        tone="attention"
-        actions={
-          e.suggestion ? (
-            <Button size="sm" variant="primary" icon={<ArrowRightLeft className="size-4" />} onClick={() => onSwap(e.suggestion?.accountId)}>
-              {t("Đổi sang {alias}", { alias: e.suggestion.alias })}
-            </Button>
-          ) : (
-            <Button size="sm" onClick={() => navigate("/accounts")}>
-              {t("Mở trang Tài khoản")}
-            </Button>
-          )
-        }
-      >
-        <span className="font-medium">{e.accountTrouble === "needs_login" ? t("Tài khoản {alias} cần đăng nhập lại.", { alias: e.accountAlias ?? "" }) : t("Tài khoản {alias} đã hết lượt.", { alias: e.accountAlias ?? "" })}</span>{" "}
-        {e.suggestion ? t("Có thể chuyển {name} sang một tài khoản rời để làm tiếp.", { name: e.name }) : t("Không có tài khoản rời nào dùng được ngay — thêm hoặc đăng nhập một tài khoản khác.")}
       </Band>,
     );
   if (e.syncError)

@@ -259,6 +259,8 @@ pub struct Job {
     pub result_text_truncated: bool,
     pub outputs_truncated: bool,
     pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub started_at: Option<i64>,
@@ -306,6 +308,7 @@ impl Job {
             result_text_truncated: false,
             outputs_truncated: false,
             conversation_id: if kind == "chat" { Some(format!("mc_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])) } else { None },
+            system_prompt: None,
             created_at: now,
             updated_at: now,
             started_at: None,
@@ -392,6 +395,61 @@ pub struct ExtendChain {
     pub created_at: i64,
     pub updated_at: i64,
     pub rev: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Provider {
+    pub id: String,
+    /// "ollama" (local), "openrouter" (chat + images + vidéos), "openai" (chat compatible OpenAI).
+    pub kind: String,
+    pub label: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub chat_model: String,
+    #[serde(default)]
+    pub image_model: String,
+    #[serde(default)]
+    pub video_model: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// "unknown" | "ready" | "error" | "off"
+    #[serde(default = "default_unknown")]
+    pub state: String,
+    #[serde(default)]
+    pub last_check_at: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub latency_ms: Option<i64>,
+    #[serde(default)]
+    pub rev: i64,
+}
+
+fn default_true() -> bool { true }
+fn default_unknown() -> String { "unknown".into() }
+
+impl Provider {
+    pub fn new(id: &str, kind: &str, label: &str, base_url: &str, chat_model: &str, image_model: &str, video_model: &str) -> Self {
+        Provider {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            label: label.to_string(),
+            base_url: base_url.to_string(),
+            api_key: String::new(),
+            chat_model: chat_model.to_string(),
+            image_model: image_model.to_string(),
+            video_model: video_model.to_string(),
+            enabled: true,
+            state: "unknown".into(),
+            last_check_at: None,
+            last_error: None,
+            latency_ms: None,
+            rev: 0,
+        }
+    }
 }
 
 // ---------------------------------------------------------------- employees / tasks
@@ -609,6 +667,10 @@ pub struct Db {
     pub next_api_log_seq: i64,
     #[serde(default)]
     pub ui_changed_kinds: Vec<String>,
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+    #[serde(default)]
+    pub providers_seeded: bool,
 }
 
 impl Db {

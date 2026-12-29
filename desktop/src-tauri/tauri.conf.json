@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Wroom",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "app.wroom.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -30,7 +30,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "rpm"],
+    "targets": [
+      "deb",
+      "rpm"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -39,7 +42,7 @@
       "icons/icon.ico"
     ],
     "category": "Productivity",
-    "shortDescription": "Wroom — AI agent bridge that works with Muse",
-    "longDescription": "Wroom is a local-first desktop app (Tauri 2 + Rust + React) that gives AI agents a bridge to Muse: accounts, employees, tasks, queue, library and a local REST/MCP API. Made by Action Azero."
+    "shortDescription": "Wroom — génération IA locale et multi-fournisseurs (Ollama, OpenRouter, DeepSeek, NVIDIA)",
+    "longDescription": "Wroom is a local-first desktop app (Tauri 2 + Rust + React) that generates images and videos, chats with AI and runs AI employees using the user's own providers (Ollama local, OpenRouter, DeepSeek, NVIDIA or any OpenAI-compatible API). No external account required. Made by Action Azero."
   }
 }

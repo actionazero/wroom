@@ -21,15 +21,12 @@ import { UpdateCard, useUpdateDot } from "./SettingsUpdate";
 import { RunSettings } from "./Execution";
 import { LanguageSwitch } from "../components/LanguageSwitch";
 import { MakerCard } from "../components/MakerCredit";
-import { getLocale, t, contentLocale } from "@shared/i18n";
-import { CREDITS, pick } from "@content/index";
+import { t } from "@shared/i18n";
 
 // S08 proxy pool · S09 other settings (general, queue, notifications, security, diagnostics, about).
 
 const TABS = [
   { key: "general", label: "Chung", icon: SlidersHorizontal },
-  { key: "proxy", label: "Proxy", icon: Network },
-  { key: "run", label: "Chạy việc", icon: Cable },
   { key: "queue", label: "Hàng chờ", icon: ListOrdered },
   { key: "notifications", label: "Thông báo", icon: Bell },
   { key: "api", label: "API & agent", icon: Plug },
@@ -64,7 +61,7 @@ export function Settings() {
           </ul>
         </nav>
         <div className="scroll-area min-w-0 flex-1">
-          {tab === "proxy" ? <ProxySettings /> : tab === "run" ? <RunSettings /> : tab === "queue" ? <QueueSettings /> : tab === "notifications" ? <NotifySettings /> : tab === "api" ? <ApiSettings /> : tab === "security" ? <SecuritySettings /> : tab === "diagnostics" ? <Diagnostics /> : tab === "about" ? <About /> : <General />}
+          {tab === "queue" ? <QueueSettings /> : tab === "notifications" ? <NotifySettings /> : tab === "api" ? <ApiSettings /> : tab === "security" ? <SecuritySettings /> : tab === "diagnostics" ? <Diagnostics /> : tab === "about" ? <About /> : <General />}
         </div>
       </div>
     </div>
@@ -332,14 +329,8 @@ function About() {
   return (
     <>
       <Card title={BRAND.name} sub={IS_LINUX ? t("Phiên bản {version} · bản Linux thử nghiệm", { version: engine?.version ?? "" }) : IS_MAC ? t("Phiên bản {version} · bản macOS thử nghiệm, chưa ký số", { version: engine?.version ?? "" }) : t("Phiên bản {version} · bản cài thử nghiệm, chưa ký số", { version: engine?.version ?? "" })}>
-        <p className="text-sm font-medium text-ink-2">{t("Cầu nối AI agent — dùng được với Muse")}</p>
-        <p className="text-sm leading-relaxed text-ink-2">
-          {IS_LINUX
-            ? t("Tạo ảnh và video qua Muse trên Linux: nhiều tài khoản, mỗi tài khoản đi qua proxy của nó, hàng chờ bền vững và thư viện trên máy.")
-            : IS_MAC
-              ? t("Tạo ảnh và video qua Muse trên macOS: nhiều tài khoản, mỗi tài khoản đi qua proxy của nó, hàng chờ bền vững và thư viện trên máy.")
-              : t("Tạo ảnh và video qua Muse trên Windows: nhiều tài khoản, mỗi tài khoản đi qua proxy của nó, hàng chờ bền vững và thư viện trên máy.")}
-        </p>
+        <p className="text-sm font-medium text-ink-2">{t("Passerelle IA locale — Ollama, OpenRouter, DeepSeek, NVIDIA")}</p>
+        <p className="text-sm leading-relaxed text-ink-2">{t("Générez des images et des vidéos, discutez avec vos IA et faites travailler des employés IA — avec vos propres fournisseurs, sans compte externe imposé.")}</p>
       </Card>
       {/* Updates sit right under the version so a waiting update is seen without scrolling. */}
       <UpdateCard>
@@ -376,21 +367,25 @@ function About() {
         )}
       </UpdateCard>
       <MakerCard />
-      <Card title={t("Mã nguồn mở và ghi công")} sub={t("Danh sách đọc từ cùng nguồn với trang Mã mở trên website.")}>
-        {/* Build 3.0 AC-APP-OSS-01: every credit used in the app, from the shared registry (no second hand-written list). */}
+      <Card title={t("Logiciels libres et crédits")} sub={t("Wroom est construit avec des composants open source.")}>
         <ul className="space-y-1.5 text-sm text-ink-2">
-          {CREDITS.filter((c) => c.usedIn.includes("app")).map((c) => (
-            <li key={c.id}>
-              <span className="font-medium text-ink">{c.name}</span> — {pick(c.note, contentLocale(getLocale()))} <span className="font-mono text-xs text-ink-3">({c.license})</span>
+          {[
+            ["Tauri", "MIT / Apache-2.0"],
+            ["Rust", "MIT / Apache-2.0"],
+            ["React", "MIT"],
+            ["Tailwind CSS", "MIT"],
+            ["Lucide", "ISC"],
+            ["axum", "MIT"],
+            ["reqwest", "MIT / Apache-2.0"],
+            ["Ollama", "MIT"],
+            ["FFmpeg", "LGPL / GPL"],
+          ].map(([name, license]) => (
+            <li key={name}>
+              <span className="font-medium text-ink">{name}</span> <span className="font-mono text-xs text-ink-3">({license})</span>
             </li>
           ))}
         </ul>
-        <p className="text-sm text-ink-2">{t("Toàn văn giấy phép MIT của muse2api và VibesAI-api nằm trong thư mục resources của bản cài, và mở được ngay trong Hướng dẫn.")}</p>
-        <div>
-          <Button size="sm" variant="secondary" onClick={() => navigate("/guide/open-source")}>
-            {t("Mở chương Mã mở trong Hướng dẫn")}
-          </Button>
-        </div>
+        <p className="text-sm text-ink-2">{t("Licences : voir le fichier LICENSE du projet.")}</p>
       </Card>
     </>
   );

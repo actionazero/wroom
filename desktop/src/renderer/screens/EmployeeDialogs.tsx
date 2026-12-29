@@ -111,7 +111,6 @@ export function CreateEmployeeDialog({ open, source: initial, onClose }: { open:
                 setError(null);
               }}
               options={[
-                { value: "account", label: t("Tài khoản rời") },
                 { value: "zip", label: t("Tệp ZIP") },
                 { value: "none", label: t("Chưa gắn") },
               ]}

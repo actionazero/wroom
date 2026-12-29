@@ -60,7 +60,7 @@ export function EmployeeHome({ tab }: { tab: "team" | "tasks" }) {
             <Button icon={<FileArchive className="size-4" />} onClick={() => setCreating("zip")}>
               {t("Nhập ZIP")}
             </Button>
-            <Button variant="primary" icon={<UserPlus className="size-4" />} onClick={() => setCreating("account")}>
+            <Button variant="primary" icon={<UserPlus className="size-4" />} onClick={() => setCreating("none")}>
               {t("Tạo nhân viên")}
             </Button>
           </>
@@ -79,8 +79,8 @@ export function EmployeeHome({ tab }: { tab: "team" | "tasks" }) {
           ]}
         />
       </div>
-      {tab === "team" ? <Team employees={employees} onCreate={() => setCreating("account")} /> : <AllTasks employees={employees} onAssign={() => setAssigning(true)} />}
-      <CreateEmployeeDialog open={creating !== null} source={creating ?? "account"} onClose={() => setCreating(null)} />
+      {tab === "team" ? <Team employees={employees} onCreate={() => setCreating("none")} /> : <AllTasks employees={employees} onAssign={() => setAssigning(true)} />}
+      <CreateEmployeeDialog open={creating !== null} source={creating ?? "none"} onClose={() => setCreating(null)} />
       <AssignTaskDialog open={assigning} onClose={() => setAssigning(false)} />
     </div>
   );
@@ -186,16 +186,6 @@ const EmployeeCard = memo(function EmployeeCard({ employee: e, now }: { employee
           <Pill tone={EMPLOYEE_TONE[e.status]}>{status}</Pill>
         </span>
         <span className="flex min-w-0 flex-col gap-1 text-sm">
-          <Line label={t("Tài khoản")}>
-            {e.accountAlias ? (
-              <span className={cx(e.accountTrouble && "text-attention-ink")}>
-                {e.accountAlias}
-                {e.accountTrouble === "needs_login" ? ` · ${t("cần đăng nhập lại")}` : e.accountTrouble === "limit_reached" ? ` · ${t("hết lượt")}` : ""}
-              </span>
-            ) : (
-              <span className="text-attention-ink">{t("Chưa gắn")}</span>
-            )}
-          </Line>
           <Line label={t("Việc")}>
             {e.currentTask ? (
               <>

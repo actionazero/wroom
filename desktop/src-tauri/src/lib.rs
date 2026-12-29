@@ -1,7 +1,7 @@
 mod api_server;
 mod commands;
 mod jobs;
-mod login;
+mod engine;
 mod models;
 mod staff;
 mod store;
@@ -115,6 +115,7 @@ pub fn run() {
             let paths = AppPaths::detect();
             let state = AppState::load(paths);
             app.manage(state);
+            engine::spawn_worker(app.handle().clone());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();

@@ -379,7 +379,7 @@ async fn assign_task(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(bo
     let input = json!({"employee": employee, "prompt": prompt, "title": title, "clientRequestId": request_id});
     let mut db = ctx.db.lock().await;
     let mut events = Vec::new();
-    match crate::staff::cmd_task_assign(&mut db, &mut events, &input) {
+    match crate::staff::cmd_task_assign(&mut db, &mut events, &ctx.paths, &input) {
         Ok(t) => {
             save_db(&ctx.paths, &db);
             drop(db);
@@ -526,7 +526,7 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                     let input = json!({"employee": employee, "prompt": prompt, "title": title, "clientRequestId": request_id});
                     let mut db = ctx.db.lock().await;
                     let mut events = Vec::new();
-                    match crate::staff::cmd_task_assign(&mut db, &mut events, &input) {
+                    match crate::staff::cmd_task_assign(&mut db, &mut events, &ctx.paths, &input) {
                         Ok(t) => {
                             save_db(&ctx.paths, &db);
                             drop(db);

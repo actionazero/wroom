@@ -334,16 +334,17 @@ pub fn cmd_employee_detach(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
 pub fn cmd_employee_sync(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?.clone();
-    let Some(aid) = e.account_id.clone() else {
-        return Err(CmdError::new("Nhân viên chưa gắn tài khoản", "validation"));
-    };
-    let acc = db.accounts.iter().find(|a| a.id == aid).ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
-    if !matches!(acc.state.as_str(), "ready" | "busy") {
-        return Err(CmdError::new("Tài khoản cần đăng nhập lại trước khi sao lưu", "unavailable"));
-    }
-    // Reading the profile on Muse is not wired in this Rust port yet: report it honestly.
-    let _ = (events, paths);
-    Err(CmdError::new("Chưa kết nối được Muse để sao lưu hồ sơ", "unavailable"))
+    let account_alias = e.account_id.as_ref().and_then(|a| db.accounts.iter().find(|x| &x.id == a)).map(|a| a.alias.clone());
+    make_employee_snapshot(db, paths, &id, "profile", "Sao lưu", e.account_id.clone(), account_alias, None);
+    let idx = db.employees.iter().position(|x| x.id == id).unwrap();
+    db.employees[idx].synced_at = Some(now_ms());
+    db.employees[idx].updated_at = now_ms();
+    db.employees[idx].sync_error = None;
+    let rev = db.rev + 1;
+    db.employees[idx].rev = rev;
+    let e2 = db.employees[idx].clone();
+    emit_employee(db, events, paths, &e2);
+    Ok(json!({"changed": 0}))
 }
 
 pub fn cmd_employee_read_file(db: &Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
@@ -707,17 +708,63 @@ fn add_task_event(db: &mut Db, task_seq: i64, kind: &str, data: Value) -> TaskEv
     ev
 }
 
-fn task_state_for_employee(db: &Db, emp: &EmployeeRec) -> (String, Option<String>) {
-    match &emp.account_id {
-        None => ("waiting_account".into(), Some("Chưa gắn tài khoản".into())),
-        Some(aid) => match db.accounts.iter().find(|a| &a.id == aid) {
-            Some(a) if matches!(a.state.as_str(), "ready" | "busy") => ("queued".into(), None),
-            _ => ("waiting_account".into(), Some("Tài khoản cần đăng nhập".into())),
-        },
+fn employee_system_prompt(paths: &AppPaths, emp: &EmployeeRec) -> String {
+    let mut parts = vec![format!(
+        "Tu es {}, un employé IA qui travaille dans Wroom. Ton identifiant public est @{}. Réponds toujours dans la langue de la demande, avec un résultat utile et concret.",
+        emp.name, emp.handle
+    )];
+    if !emp.description.trim().is_empty() {
+        parts.push(format!("Description : {}", emp.description));
     }
+    for f in HOME_FILES {
+        if let Ok(bytes) = read_employee_file(paths, &emp.id, f) {
+            if let Some(txt) = profile_text(&bytes) {
+                if !txt.trim().is_empty() {
+                    parts.push(format!("--- {} ---\n{}", f, txt));
+                }
+            }
+        }
+    }
+    for f in list_employee_files(paths, &emp.id) {
+        if f.path.starts_with("memory/") || f.path.starts_with("workspace/custom-skills/") {
+            if let Ok(bytes) = read_employee_file(paths, &emp.id, &f.path) {
+                if let Some(txt) = profile_text(&bytes) {
+                    if !txt.trim().is_empty() && txt.len() < 20000 {
+                        parts.push(format!("--- {} ---\n{}", f.path, txt));
+                    }
+                }
+            }
+        }
+    }
+    parts.join("\n\n")
 }
 
-pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+fn make_task_job(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, emp: Option<&EmployeeRec>, prompt: &str, conversation_id: &str, tag: &str) -> Job {
+    db.next_job_seq += 1;
+    let seq = db.next_job_seq;
+    let mut j = Job::new(
+        seq,
+        "chat",
+        "text",
+        prompt,
+        "auto",
+        vec![],
+        Some(format!("staff-turn:{}-{}", seq, tag)),
+        None,
+        None,
+    );
+    j.conversation_id = Some(conversation_id.to_string());
+    if let Some(e) = emp {
+        j.system_prompt = Some(employee_system_prompt(paths, e));
+    }
+    let rev = db.bump();
+    j.rev = rev;
+    db.jobs.push(j.clone());
+    emit(db, events, "job", serde_json::to_value(&j).unwrap_or(json!({})));
+    j
+}
+
+pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
     let client_request_id = get_s(input, "clientRequestId");
     if !client_request_id.is_empty() {
         if let Some(code) = db.task_idem.get(&client_request_id) {
@@ -754,7 +801,8 @@ pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
     let seq = db.next_task_seq;
     let code = task_code(seq);
     let now = now_ms();
-    let (state, note) = task_state_for_employee(db, &emp);
+    let conv_id = format!("mc_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let job = make_task_job(db, events, paths, Some(&emp), &prompt, &conv_id, "1");
     let rev = db.rev + 1;
     let task = Task {
         seq,
@@ -764,17 +812,17 @@ pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
         employee_handle: emp.handle.clone(),
         title,
         prompt: prompt.clone(),
-        state,
+        state: "queued".into(),
         owner_id: None,
         owner_label: None,
         turn_count: 1,
         autonomous: get_b(input, "autonomous"),
         auto_reply_count: 0,
-        account_id: emp.account_id.clone(),
-        conversation_id: None,
-        job_id: None,
+        account_id: None,
+        conversation_id: Some(conv_id),
+        job_id: Some(job.id.clone()),
         error: None,
-        note,
+        note: None,
         created_at: now,
         updated_at: now,
         started_at: None,
@@ -782,14 +830,15 @@ pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
         rev,
     };
     db.tasks.push(task.clone());
-    let turn = TaskTurn { no: 1, origin: "user".into(), message: prompt, state: "queued".into(), job_id: None, account_id: emp.account_id.clone(), carried: false, error: None, created_at: now, started_at: None, ended_at: None };
+    let turn = TaskTurn { no: 1, origin: "user".into(), message: prompt, state: "queued".into(), job_id: Some(job.id.clone()), account_id: None, carried: false, error: None, created_at: now, started_at: None, ended_at: None };
     db.task_turns.insert(code.clone(), vec![turn]);
     add_task_event(db, seq, "assigned", json!({"by": null}));
     if !client_request_id.is_empty() {
         db.task_idem.insert(client_request_id, code);
     }
-    emit(db, events, "task", serde_json::to_value(&task).unwrap_or(json!({})));
-    Ok(serde_json::to_value(&task).unwrap_or(json!({})))
+    let task_json = serde_json::to_value(&task).unwrap_or(json!({}));
+    emit(db, events, "task", task_json.clone());
+    Ok(task_json)
 }
 
 pub fn cmd_task_list(db: &Db, input: &Value) -> Result<Value, CmdError> {
@@ -837,80 +886,102 @@ pub fn cmd_task_detail(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
     let t = db.tasks.iter().find(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
     let turns = db.task_turns.get(&t.code).cloned().unwrap_or_default();
+    let turns_val: Vec<Value> = turns
+        .iter()
+        .map(|tr| {
+            let job = tr.job_id.as_ref().and_then(|jid| db.jobs.iter().find(|j| &j.id == jid));
+            let answer = job.and_then(|j| {
+                j.result_text.as_ref().map(|txt| {
+                    json!({"text": txt, "truncated": j.result_text_truncated})
+                })
+            });
+            let job_state = job.map(|j| j.state.clone());
+            let mut v = serde_json::to_value(tr).unwrap_or(json!({}));
+            if let Some(o) = v.as_object_mut() {
+                o.insert("answer".into(), answer.unwrap_or(Value::Null));
+                o.insert("files".into(), json!([]));
+                o.insert("jobState".into(), json!(job_state));
+            }
+            v
+        })
+        .collect();
     let events: Vec<&TaskEventRec> = db.task_events.iter().filter(|e| e.task_seq == t.seq).collect();
-    Ok(json!({"task": t, "turns": turns, "events": events}))
+    Ok(json!({"task": t, "turns": turns_val, "events": events}))
 }
 
-pub fn cmd_task_reply(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+fn push_task_turn_job(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, code: &str, message: String) -> Result<Task, CmdError> {
+    let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
+    let emp = db.employees.iter().find(|e| e.id == db.tasks[idx].employee_id).cloned();
+    let conv_id = match db.tasks[idx].conversation_id.clone() {
+        Some(c) => c,
+        None => {
+            let c = format!("mc_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+            db.tasks[idx].conversation_id = Some(c.clone());
+            c
+        }
+    };
+    let seq = db.tasks[idx].seq;
+    let tc = db.tasks[idx].code.clone();
+    db.tasks[idx].turn_count += 1;
+    let turn_no = db.tasks[idx].turn_count;
+    let now = now_ms();
+    let job = make_task_job(db, events, paths, emp.as_ref(), &message, &conv_id, &format!("{}", turn_no));
+    db.tasks[idx].state = "queued".into();
+    db.tasks[idx].note = None;
+    db.tasks[idx].error = None;
+    db.tasks[idx].ended_at = None;
+    db.tasks[idx].updated_at = now;
+    db.tasks[idx].job_id = Some(job.id.clone());
+    let rev = db.rev + 1;
+    db.tasks[idx].rev = rev;
+    let task = db.tasks[idx].clone();
+    db.task_turns.entry(tc).or_default().push(TaskTurn {
+        no: turn_no,
+        origin: "user".into(),
+        message,
+        state: "queued".into(),
+        job_id: Some(job.id.clone()),
+        account_id: None,
+        carried: false,
+        error: None,
+        created_at: now,
+        started_at: None,
+        ended_at: None,
+    });
+    let _ = seq;
+    let task_json = serde_json::to_value(&task).unwrap_or(json!({}));
+    emit(db, events, "task", task_json.clone());
+    Ok(task)
+}
+
+pub fn cmd_task_reply(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
     let message = get_s(input, "message");
     if message.trim().is_empty() {
         return Err(CmdError::validation("Nhập nội dung cần nhắn"));
     }
     let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
-    let state = db.tasks[idx].state.clone();
-    if state != "done" {
+    if db.tasks[idx].state != "done" {
         return Err(CmdError::validation("Việc này chưa xong"));
     }
-    let emp_id = db.tasks[idx].employee_id.clone();
-    let emp = db.employees.iter().find(|e| e.id == emp_id).cloned();
-    let (new_state, note) = match &emp {
-        Some(e) => task_state_for_employee(db, e),
-        None => ("waiting_account".into(), Some("Nhân viên đã bị xoá".into())),
-    };
-    let acc_id = emp.as_ref().and_then(|e| e.account_id.clone());
-    let now = now_ms();
     let seq = db.tasks[idx].seq;
     let tc = db.tasks[idx].code.clone();
-    db.tasks[idx].state = new_state;
-    db.tasks[idx].note = note;
-    db.tasks[idx].account_id = acc_id.clone();
-    db.tasks[idx].updated_at = now;
-    db.tasks[idx].ended_at = None;
-    db.tasks[idx].turn_count += 1;
-    let turn_no = db.tasks[idx].turn_count;
-    let rev = db.rev + 1;
-    db.tasks[idx].rev = rev;
-    let task = db.tasks[idx].clone();
-    let turns = db.task_turns.entry(tc.clone()).or_default();
-    turns.push(TaskTurn { no: turn_no, origin: "user".into(), message, state: "queued".into(), job_id: None, account_id: acc_id, carried: false, error: None, created_at: now, started_at: None, ended_at: None });
+    let task = push_task_turn_job(db, events, paths, &tc, message)?;
     add_task_event(db, seq, "replied", json!({"by": null}));
-    emit(db, events, "task", serde_json::to_value(&task).unwrap_or(json!({})));
     Ok(serde_json::to_value(&task).unwrap_or(json!({})))
 }
 
-pub fn cmd_task_rerun(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_task_rerun(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
     let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
-    let state = db.tasks[idx].state.clone();
-    if !matches!(state.as_str(), "failed" | "cancelled") {
+    if !matches!(db.tasks[idx].state.as_str(), "failed" | "cancelled") {
         return Err(CmdError::validation("Chỉ chạy lại được việc đã lỗi hoặc đã huỷ"));
     }
-    let emp_id = db.tasks[idx].employee_id.clone();
-    let emp = db.employees.iter().find(|e| e.id == emp_id).cloned();
-    let (new_state, note) = match &emp {
-        Some(e) => task_state_for_employee(db, e),
-        None => ("waiting_account".into(), Some("Nhân viên đã bị xoá".into())),
-    };
-    let acc_id = emp.as_ref().and_then(|e| e.account_id.clone());
-    let now = now_ms();
     let seq = db.tasks[idx].seq;
     let tc = db.tasks[idx].code.clone();
     let last_msg = db.task_turns.get(&tc).and_then(|t| t.last()).map(|t| t.message.clone()).unwrap_or_else(|| db.tasks[idx].prompt.clone());
-    db.tasks[idx].state = new_state;
-    db.tasks[idx].note = note;
-    db.tasks[idx].error = None;
-    db.tasks[idx].account_id = acc_id.clone();
-    db.tasks[idx].updated_at = now;
-    db.tasks[idx].ended_at = None;
-    db.tasks[idx].turn_count += 1;
-    let turn_no = db.tasks[idx].turn_count;
-    let rev = db.rev + 1;
-    db.tasks[idx].rev = rev;
-    let task = db.tasks[idx].clone();
-    db.task_turns.entry(tc.clone()).or_default().push(TaskTurn { no: turn_no, origin: "user".into(), message: last_msg, state: "queued".into(), job_id: None, account_id: acc_id, carried: false, error: None, created_at: now, started_at: None, ended_at: None });
+    let task = push_task_turn_job(db, events, paths, &tc, last_msg)?;
     add_task_event(db, seq, "rerun", json!({"by": null}));
-    emit(db, events, "task", serde_json::to_value(&task).unwrap_or(json!({})));
     Ok(serde_json::to_value(&task).unwrap_or(json!({})))
 }
 

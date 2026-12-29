@@ -1,69 +1,37 @@
 ---
 name: wroom
-description: Create images, short videos and answers with Meta Muse through Wroom, a free app that runs on the user's own PC and Muse accounts, and give tasks to Muse employees (persistent identities with their own memory and skills). Use when the user asks to generate or edit an image or video, make B-roll, storyboards, product shots or lesson visuals, ask Muse a question, or hand work to a Muse employee by name, and a "wroom" MCP server (tools muse_status, muse_generate, muse_chat, muse_get_job, employee_list, task_create, task_wait) or the Wroom REST API is available.
+description: Generate images and short videos, ask questions and give tasks to AI employees with Wroom, a local-first desktop app that runs on the user's own PC with their own AI providers (Ollama local, OpenRouter, DeepSeek, NVIDIA or any OpenAI-compatible API). Use when the user asks to create or edit an image or video, ask an AI a question, or hand work to a Wroom employee by name, and the Wroom MCP server (tools wroom_status, wroom_generate, wroom_chat, wroom_get_job, wroom_list_jobs, wroom_cancel_job, wroom_list_employees, wroom_assign_task) or the Wroom REST API is available.
 ---
 
 # Wroom
 
-Wroom is a bridge: you (the agent) send a request, Wroom runs it in the user's own Muse account on their own PC, and you get the files back. It is a non-commercial, open-source research project and is not affiliated with Meta. Every generation uses the user's Muse usage limit, so be deliberate.
+Wroom is a local-first desktop app: you (the agent) send a request through its local API (REST or MCP), Wroom runs it with the user's configured AI providers on their own computer, and you get the files or the answer back.
 
 ## Before the first request
 
-1. Call `muse_status`. It tells you which kinds are enabled (image, image edit, video, video from image), how many accounts are ready, each account's usage limit, and your key's unfinished jobs.
-2. If no account is ready, stop and tell the user to open Wroom › Accounts. Do not retry in a loop.
-3. If the MCP tools are missing, the server is not connected: see `references/setup.md`.
+1. Call `wroom_status`. It tells you the configured providers, whether generation is available, and how many jobs are unfinished.
+2. If nothing is able to generate, stop and tell the user to open Wroom › Fournisseurs and configure Ollama or an API key.
+3. If the MCP tools are missing, see `references/setup.md`.
 
 ## Make an image or a video
 
-1. Write a clear prompt (subject, setting, light, style, aspect if it matters). Any language works.
-2. Call `muse_generate` with `kind` (`image` or `video`), `prompt` and a **unique `request_id`** (for example `img-2026-11-02-01`). Reusing the same `request_id` with the same input returns the same jobs instead of creating new ones — use that when you retry after a network error.
-3. Wait with `muse_get_job` and `wait_seconds` (up to 50) until `status` is `succeeded`, `failed`, `cancelled` or `needs_review`. Images take about 30–90 seconds; videos take several minutes.
-4. Give the user the `download_url` of each output (links stay valid for 60 minutes) and save files they asked for.
+1. Write a clear prompt (subject, setting, light, style). Any language works; French and English are recommended.
+2. Call `wroom_generate` with `kind` (`image` or `video`), `prompt` and a **unique `request_id`** (for example `img-2026-12-29-01`).
+3. Poll with `wroom_get_job` until the job is `completed`, `failed` or `cancelled`. Images usually take 5–30 s; videos 20 s to a few minutes.
+4. Give the user the output file path or prompt and use `wroom_list_jobs` to check status. Images are saved in the user's library folder (default `~/Pictures/Wroom`).
 
-Muse Video 2 and Muse Image 2 are available in Muse according to Meta's December 2026 announcement. Wroom uses the user's Muse session, not the separate Meta Model API, and does not select a model. Availability depends on the account and rollout. Meta announces individual clips up to 30 seconds with synchronized audio; this is not a Wroom duration guarantee. Earlier Wroom samples were 8–10 seconds. Request the desired length in plain words, then inspect the returned file's actual duration and sound. For longer work, plan several clips or use extension only when reported by `muse_status`. Never promise a long seamless video or perfect character consistency. Source: https://about.fb.com/news/2026/12/introducing-muse-image-2-muse-video-2-new-ai-features/
+## Ask a question
 
-## Use a reference image or video
+Call `wroom_chat` with `prompt` and a unique `request_id`, then read the answer from `wroom_get_job` (`resultText`).
 
-- Your own earlier output: `reference_asset_id`.
-- A file the user gives you: upload it with `POST /v1/references` (REST) and pass `reference_id`, or pass `reference_image_base64` (PNG/JPEG/WEBP ≤ 8 MB).
-- Several references together: `reference_ids` (one MP4 at most).
-- Video editing uses `kind: "video"` with an MP4 reference and an editing prompt; it can take up to 25 minutes.
+## Employees and tasks
 
-## Ask Muse a question or get files back
+- `wroom_list_employees` lists employees (name, handle, status).
+- `wroom_assign_task` gives a task to an employee (by handle or name) with `prompt`, optional `title` and a unique `request_id`. The employee answers with its identity and memory files using the active chat provider.
+- Wait for the task with `wroom_list_jobs` / `wroom_get_job` until it is completed.
 
-Call `muse_chat` with the `prompt` (sent verbatim), optional `attachments`, and a unique `request_id`. You get Muse's answer text exactly as Muse wrote it, any files it attached, and a `conversation_id` you can pass next time to continue the same conversation. Wroom does not check facts: verify important claims yourself. All jobs on one Muse account share that account's Muse memory.
+## REST API
 
-### Muse asks a follow-up (2.1.1-beta.2 and later)
-
-Read `result.choices` for verified option labels; do not infer buttons from prose or execute a widget payload. Within the user's delegated scope, send an offered label or your own answer with `muse_chat` and the same `conversation_id` (new request id for the new message). A media job can return text and choices in `needs_review`/`failed`, or alongside a succeeded video: continue its conversation rather than resubmitting the original generation. Internal widget markers are not public ids. If permissions, credentials, verification, region or quota block the next step, return that limit to the user.
-
-## Give a task to a Muse employee
-
-Wroom 2.1 and later can hold Muse employees: each is a persistent identity with its own memory, skills and files, working on one of the user's Muse accounts at a time. If `employee_list` is among your tools, the user has them.
-
-1. Call `employee_list` and choose the employee by its `description`. Address it by its `handle` (for example `scriptwriter`) — never by an account.
-2. Call `task_create` with `employee`, `prompt` and a **unique `request_id`**. You get a task code such as `V-0012` in `task.id`. If the call is cut off, send exactly the same call with the same `request_id`: you get the same task back and nothing is sent to Muse twice.
-3. Wait with `task_wait` and the task code (50 seconds by default, 120 at most) until `status` is `done`, `failed` or `cancelled`. `timed_out: true` is not an error: call `task_wait` again with the same code.
-4. Read `task.result.text` (Muse's answer exactly as written) and `task.result.files`. Continue a task that is done with `task_reply`.
-
-On 2.1.1-beta.2+, `task.result.choices` carries verified options. An agent may choose within the user's delegated scope and send the label or its own answer with `task_reply`. When the user explicitly delegates safe automatic continuation, `task_create` accepts `autonomous: true` (default false): Muse decides within the original task, at most six additional turns in the same conversation. The budget and each turn's `origin` survive restarting. This only reacts to structured option widgets, not every prose question. It does not grant permission to publish, pay, delete unrelated data, change accounts or bypass verification/limits. Do not create both an automatic continuation and your own reply to the same unfinished turn.
-
-
-Never create a second task because the first is slow, is `waiting_account` or failed, and never call `task_rerun` on your own: tell the user and ask first. After an employee changes account its earlier Muse conversation does not move with it; a follow-up then starts a new conversation with a short summary. Details, permissions and REST routes: `references/employees.md`.
-
-## Rules that protect the user
-
-- Never resubmit a job whose status is `needs_review` or `running`. `needs_review` means a person must look at it in Wroom.
-- Retry a `failed` job only when `error.code` is `PRE_SUBMIT_TRANSIENT` or `PROXY_FAILED`, or once after a few minutes for `PROVIDER_ERROR`.
-- Do not loop generations or create large batches without the user's go-ahead; check usage in `muse_status` first.
-- Use `muse_extend_video` only if `muse_status` lists the `muse.video.extend` capability, and explain that the length gained per step is not guaranteed.
-- Switching an employee to another account gives no extra usage beyond what Muse sets for each account. Work only on accounts that are the user's own and follow Muse's terms.
-- Never put the API key in a URL, a file you share, or your reply.
-
-## More detail
-
-- `references/setup.md` — connect Claude Code, Codex, Cursor and others; local vs public address.
-- `references/tools.md` — every image, video and chat tool and its fields.
-- `references/employees.md` — Muse employees and tasks: tools, REST routes, permissions, limits and examples.
-- `references/workflows.md` — ready recipes (affiliate clip, lesson visuals, B-roll for Remotion, product photos, storyboard).
-- `references/troubleshooting.md` — what each error means and what to do.
+- Base: `http://127.0.0.1:47821/v1` · MCP: `http://127.0.0.1:47821/mcp`
+- Auth: `Authorization: Bearer wsk_…` (create a key in Wroom › Réglages › API & agent).
+- Endpoints: `GET /v1/status`, `GET/POST /v1/jobs`, `GET /v1/jobs/{id}`, `POST /v1/jobs/{id}/cancel`, `POST /v1/chat`, `GET /v1/employees`, `GET/POST /v1/tasks`.

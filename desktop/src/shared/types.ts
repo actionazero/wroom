@@ -584,6 +584,24 @@ export interface ApiRequestLog {
   via: "local" | "lan" | "tunnel" | "domain";
 }
 
+export interface ProviderView {
+  id: string;
+  kind: string;
+  label: string;
+  baseUrl: string;
+  hasKey: boolean;
+  keyHint: string | null;
+  chatModel: string;
+  imageModel: string;
+  videoModel: string;
+  enabled: boolean;
+  state: string;
+  lastCheckAt: number | null;
+  lastError: string | null;
+  latencyMs: number | null;
+  rev: number;
+}
+
 export interface Snapshot {
   accounts: Account[];
   proxies: Proxy[];
@@ -602,6 +620,8 @@ export interface Snapshot {
   busyConversations?: Record<string, string>;
   /** Build 4.0 — every employee with its derived state (live updates arrive as `employee` events). */
   employees?: EmployeeView[];
+  /** Fournisseurs IA configurés (Ollama local, OpenRouter, compatible OpenAI). */
+  providers?: ProviderView[];
   rev: number;
 }
 

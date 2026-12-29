@@ -79,6 +79,9 @@ impl AppState {
         if !matches!(db.settings.language.as_str(), "fr" | "en") {
             db.settings.language = "fr".into();
         }
+        if seed_providers(&mut db) {
+            save_db(&paths, &db);
+        }
         let _ = fs::create_dir_all(&db.settings.library_dir);
         AppState {
             db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
@@ -189,19 +192,88 @@ pub fn batch_view(db: &Db, b: &Batch) -> Value {
     v
 }
 
-pub fn enabled_capabilities(accounts: &[Account]) -> Value {
-    let keys = ["image.text", "image.reference", "video.text", "video.reference", "chat.text", "muse.video.extend", "vibes.video.text", "vibes.video.reference", "vibes.video.extend"];
-    let mut m = Map::new();
-    for k in keys {
-        let verified = !k.starts_with("vibes.");
-        let any_account = k.starts_with("vibes.")
-            || accounts.is_empty()
-            || accounts.iter().any(|a| {
-                a.capabilities.get(k).and_then(|v| v.as_bool()).unwrap_or(true)
-            });
-        m.insert(k.into(), json!(verified && any_account));
+pub fn seed_providers(db: &mut Db) -> bool {
+    if db.providers_seeded {
+        return false;
     }
-    Value::Object(m)
+    db.providers_seeded = true;
+    if db.providers.is_empty() {
+        db.providers = vec![
+            Provider::new("ollama", "ollama", "Ollama (local)", "http://127.0.0.1:11434", "gemma4:e2b", "", ""),
+            Provider::new(
+                "openrouter",
+                "openrouter",
+                "OpenRouter",
+                "https://openrouter.ai/api/v1",
+                "google/gemini-3.5-flash-lite",
+                "google/gemini-3.1-flash-image",
+                "x-ai/grok-imagine-video-1.5-lite",
+            ),
+            Provider::new("deepseek", "openai", "DeepSeek", "https://api.deepseek.com", "deepseek-flash", "", ""),
+            Provider::new("nvidia", "openai", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "minimaxai/minimax-m3.1-flash", "", ""),
+        ];
+    }
+    true
+}
+
+pub fn provider_view(p: &Provider) -> Value {
+    let key_hint = if p.api_key.is_empty() {
+        None
+    } else {
+        let chars: Vec<char> = p.api_key.chars().collect();
+        let tail: String = chars[chars.len().saturating_sub(4)..].iter().collect();
+        Some(format!("…{}", tail))
+    };
+    json!({
+        "id": p.id,
+        "kind": p.kind,
+        "label": p.label,
+        "baseUrl": p.base_url,
+        "hasKey": !p.api_key.is_empty(),
+        "keyHint": key_hint,
+        "chatModel": p.chat_model,
+        "imageModel": p.image_model,
+        "videoModel": p.video_model,
+        "enabled": p.enabled,
+        "state": p.state,
+        "lastCheckAt": p.last_check_at,
+        "lastError": p.last_error,
+        "latencyMs": p.latency_ms,
+        "rev": p.rev
+    })
+}
+
+pub fn providers_view(db: &Db) -> Vec<Value> {
+    db.providers.iter().map(provider_view).collect()
+}
+
+pub fn provider_can_chat(p: &Provider) -> bool {
+    p.enabled && !p.chat_model.is_empty() && (p.kind == "ollama" || !p.api_key.is_empty())
+}
+
+pub fn provider_can_image(p: &Provider) -> bool {
+    p.enabled && p.kind == "openrouter" && !p.api_key.is_empty() && !p.image_model.is_empty()
+}
+
+pub fn provider_can_video(p: &Provider) -> bool {
+    p.enabled && p.kind == "openrouter" && !p.api_key.is_empty() && !p.video_model.is_empty()
+}
+
+pub fn enabled_capabilities(db: &Db) -> Value {
+    let has_chat = db.providers.iter().any(provider_can_chat);
+    let has_image = db.providers.iter().any(provider_can_image);
+    let has_video = db.providers.iter().any(provider_can_video);
+    json!({
+        "image.text": has_image,
+        "image.reference": has_image,
+        "video.text": has_video,
+        "video.reference": has_video,
+        "chat.text": has_chat,
+        "muse.video.extend": false,
+        "vibes.video.text": false,
+        "vibes.video.reference": false,
+        "vibes.video.extend": false
+    })
 }
 
 pub fn job_public(j: &Job) -> Value {
@@ -265,13 +337,7 @@ pub fn employee_view(db: &Db, paths: &AppPaths, e: &EmployeeRec) -> Value {
     let open: Vec<&&Task> = tasks.iter().filter(|t| matches!(t.state.as_str(), "queued" | "running" | "waiting_account")).collect();
     let running = open.iter().filter(|t| t.state == "running").count() as i64;
     let current = open.first().map(|t| json!({"code": t.code, "title": t.title, "state": t.state}));
-    let status = if running > 0 {
-        "working"
-    } else if e.account_id.is_none() {
-        "needs_account"
-    } else {
-        "idle"
-    };
+    let status = if running > 0 { "working" } else { "idle" };
     let mut v = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
     if let Some(o) = v.as_object_mut() {
         o.insert("status".into(), json!(status));
@@ -376,6 +442,7 @@ pub fn engine_status(db: &Db) -> Value {
 pub fn build_snapshot(db: &Db, paths: &AppPaths, api_listening: bool, api_port: u16, api_error: Option<String>) -> Value {
     let accounts: Vec<Value> = db.accounts.iter().map(|a| account_view(db, a)).collect();
     let proxies: Vec<Value> = db.proxies.iter().map(|p| serde_json::to_value(p).unwrap_or(json!({}))).collect();
+    let providers = providers_view(db);
     let batches: Vec<Value> = db.batches.iter().map(|b| batch_view(db, b)).collect();
     let mut chains: Vec<&ExtendChain> = db.chains.iter().collect();
     chains.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -398,7 +465,8 @@ pub fn build_snapshot(db: &Db, paths: &AppPaths, api_listening: bool, api_port: 
         "batches": batches,
         "settings": db.settings,
         "engine": engine_status(db),
-        "capabilities": enabled_capabilities(&db.accounts),
+        "capabilities": enabled_capabilities(db),
+        "providers": providers,
         "counts": { "unfinished": unfinished, "review": review, "failedUnseen": failed_unseen },
         "chains": chains,
         "recovered": null,
