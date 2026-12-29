@@ -583,6 +583,19 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       setBusyBackup(null);
     }
   };
+  const runSelfTest = async () => {
+    setBusyBackup("selftest");
+    try {
+      const r = await call<{ ok: boolean; items: { name: string; ok: boolean; detail: string; critical?: boolean }[] }>("agent.selfTest", {});
+      const passed = r.items.filter((i) => i.ok).length;
+      const failed = r.items.filter((i) => !i.ok).map((i) => `${i.name}: ${i.detail}`).join(" · ");
+      pushToast({ tone: r.ok ? "ok" : "attention", title: t("Auto-test : {passed}/{total} contrôles OK", { passed, total: r.items.length }), body: failed || undefined }, 7000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyBackup(null);
+    }
+  };
   const restoreBackup = async (name: string) => {
     setRestoreTarget(null);
     setBusyBackup("restore");
@@ -858,6 +871,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Pill tone={draft?.backupHasPassphrase ? "ok" : "neutral"}>{draft?.backupHasPassphrase ? t("Chiffrement activé") : t("Sans chiffrement")}</Pill>
+            <Button size="sm" variant="secondary" icon={<CheckCircle2 className="size-3.5" />} loading={busyBackup === "selftest"} onClick={() => void runSelfTest()}>{t("Auto-test")}</Button>
             <Button size="sm" icon={<Download className="size-3.5" />} loading={busyBackup === "create"} onClick={() => void createBackup()}>{t("Sauvegarder maintenant")}</Button>
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
           </div>

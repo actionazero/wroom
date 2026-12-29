@@ -673,6 +673,37 @@ pub async fn screenshot(data_dir: &Path, requested: Option<&str>) -> Result<Valu
     )
 }
 
+/// Returns a compact accessibility tree snapshot (role + name) of the current page.
+pub async fn snapshot(data_dir: &Path) -> Result<Value, String> {
+    let port = ensure_started(data_dir).await?;
+    let res = cdp_call(port, "Accessibility.getFullAXTree", json!({}), 20).await?;
+    let mut nodes = Vec::new();
+    if let Some(arr) = res.get("nodes").and_then(|v| v.as_array()) {
+        for n in arr {
+            if n.get("ignored").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            let role = n
+                .pointer("/role/value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = n
+                .pointer("/name/value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if name.is_empty() || matches!(role, "none" | "generic" | "InlineTextBox") {
+                continue;
+            }
+            nodes.push(json!({"role": role, "name": crate::sandbox::truncate_chars(name, 180)}));
+            if nodes.len() >= 200 {
+                break;
+            }
+        }
+    }
+    Ok(json!({"nodes": nodes, "count": nodes.len()}))
+}
+
 /// Captures the current page as PNG only if our browser is already running (used by the PWA live view).
 pub async fn live_png(data_dir: &Path) -> Result<Vec<u8>, String> {
     let st = status(data_dir).await;

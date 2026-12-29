@@ -522,4 +522,6 @@ export default {
   "Collez l'URL d'un document OpenAPI JSON : Wroom remplit l'URL de base et les outils (jusqu'à 40 opérations).": "Collez l'URL d'un document OpenAPI JSON : Wroom remplit l'URL de base et les outils (jusqu'à 40 opérations).",
   "URL OpenAPI": "URL OpenAPI",
   "Importer OpenAPI": "Importer OpenAPI",
+  "Auto-test": "Auto-test",
+  "Auto-test : {passed}/{total} contrôles OK": "Auto-test : {passed}/{total} contrôles OK",
 } satisfies Catalog;

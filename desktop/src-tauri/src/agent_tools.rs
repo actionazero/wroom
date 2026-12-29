@@ -33,6 +33,7 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "browser_new_tab"
         | "browser_scroll"
         | "browser_wait"
+        | "browser_snapshot"
         | "create_document"
         | "ocr_image"
         | "memory_save"
@@ -127,6 +128,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("browser_scroll", "Défiler la page courante (dy en pixels, positif = bas).", json!({"dy": {"type": "number"}}), &["dy"]),
         spec("browser_wait", "Attendre qu'un sélecteur CSS ou un texte apparaisse dans la page.", json!({"selector": {"type": "string"}, "text": {"type": "string"}, "timeout_ms": {"type": "number"}}), &[]),
         spec("browser_select", "Choisir une valeur dans une liste déroulante (sélecteur CSS).", json!({"selector": {"type": "string"}, "value": {"type": "string"}}), &["selector", "value"]),
+        spec("browser_snapshot", "Obtenir un instantané de l'arbre d'accessibilité de la page (rôles et noms des éléments) pour cibler les interactions plus sûrement.", json!({}), &[]),
         spec("create_document", "Créer un document (md, html, pdf, docx, xlsx, pptx, txt) dans le dossier Documents de Wroom.", json!({"format": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}, "rows": {"type": "array"}}), &["format", "title"]),
         spec("ocr_image", "Extraire le texte d'une image du workspace avec tesseract.", json!({"path": {"type": "string"}, "lang": {"type": "string"}}), &["path"]),
         spec("voice_transcribe", "Transcrire un fichier audio/vidéo du workspace avec whisper.cpp (ou enregistrer quelques secondes si aucun chemin).", json!({"path": {"type": "string"}, "seconds": {"type": "number"}}), &[]),
@@ -957,6 +959,7 @@ pub fn execute<'a>(
                     crate::browser::new_tab(ctx.data_dir, url).await
                 }
             }
+            "browser_snapshot" => crate::browser::snapshot(ctx.data_dir).await,
             "browser_scroll" => {
                 let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(600);
                 crate::browser::scroll(ctx.data_dir, dy).await
