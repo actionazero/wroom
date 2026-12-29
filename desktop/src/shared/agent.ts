@@ -174,6 +174,8 @@ export interface AgentSettings {
   voiceModelPath: string;
   voicePiperModel: string;
   voiceLang: "fr" | "en" | string;
+  voiceRate: string;
+  voiceName: string;
   browserPort: number;
   allowUnsandboxed: boolean;
   allowPrivateNetwork: boolean;

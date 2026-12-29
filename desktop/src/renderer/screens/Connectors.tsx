@@ -912,6 +912,12 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Modèle Piper (chemin .onnx, optionnel)")} htmlFor="set-piper">
               <TextInput id="set-piper" value={draft.voicePiperModel} onChange={(e) => setDraft({ ...draft, voicePiperModel: e.target.value })} />
             </Field>
+            <Field label={t("Vitesse de la voix (0.5–2.0)")} htmlFor="set-rate">
+              <TextInput id="set-rate" type="number" min={0.5} max={2} step={0.05} value={draft.voiceRate ?? "1.0"} onChange={(e) => setDraft({ ...draft, voiceRate: e.target.value })} />
+            </Field>
+            <Field label={t("Voix espeak (optionnelle, ex. fr+f3)")} htmlFor="set-voice-name" hint={t("Laissez vide pour utiliser la langue ; Piper utilise son propre modèle.")}>
+              <TextInput id="set-voice-name" value={draft.voiceName ?? ""} onChange={(e) => setDraft({ ...draft, voiceName: e.target.value })} placeholder="fr+f3" />
+            </Field>
             <Field label={t("Port CDP du navigateur")} htmlFor="set-port">
               <TextInput id="set-port" type="number" min={1024} max={65535} value={draft.browserPort} onChange={(e) => setDraft({ ...draft, browserPort: Number(e.target.value) })} />
             </Field>

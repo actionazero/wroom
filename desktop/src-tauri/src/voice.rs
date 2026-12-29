@@ -324,12 +324,15 @@ pub async fn speak(
     lang: &str,
     piper_model: Option<&str>,
     data_dir: Option<&Path>,
+    rate: f64,
+    voice_name: Option<&str>,
 ) -> Result<String, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("Texte vide.".into());
     }
     let lang = if lang == "en" { "en" } else { "fr" };
+    let rate = rate.clamp(0.5, 2.0);
     let fallback_dir = PathBuf::from(".");
     let ddir = data_dir.unwrap_or(&fallback_dir);
     let piper = piper_model_path(ddir, piper_model);
@@ -341,11 +344,15 @@ pub async fn speak(
             if bin.to_string_lossy().ends_with("python") {
                 cmd.args(["-m", "piper_tts", "-m"])
                     .arg(&model)
+                    .arg("--length-scale")
+                    .arg(format!("{:.3}", 1.0 / rate))
                     .arg("-f")
                     .arg(&wav);
             } else {
                 cmd.args(["--model"])
                     .arg(&model)
+                    .arg("--length_scale")
+                    .arg(format!("{:.3}", 1.0 / rate))
                     .arg("--output_file")
                     .arg(&wav);
             }
@@ -391,7 +398,12 @@ pub async fn speak(
         return Err("Configurez un modèle Piper (Réglages voix) ou installez espeak-ng.".into());
     }
     let mut cmd = Command::new(bin);
-    cmd.args(["-v", lang, "-s", "165", text]);
+    let chosen_voice = voice_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(lang);
+    let speed = (165.0 * rate).round().clamp(80.0, 450.0) as i32;
+    cmd.args(["-v", chosen_voice, "-s", &speed.to_string(), text]);
     let out = run_player(cmd, 120).await?;
     if !out.status.success() {
         return Err(format!(

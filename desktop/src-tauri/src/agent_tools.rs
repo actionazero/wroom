@@ -1051,8 +1051,21 @@ pub fn execute<'a>(
                     .or_else(|| ctx.store.kv_get("voiceLang"))
                     .unwrap_or_else(|| "fr".into());
                 let piper = ctx.store.kv_get("voicePiperModel");
-                let msg =
-                    crate::voice::speak(text, &lang, piper.as_deref(), Some(ctx.data_dir)).await?;
+                let rate = ctx
+                    .store
+                    .kv_get("voiceRate")
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(1.0);
+                let voice_name = ctx.store.kv_get("voiceName");
+                let msg = crate::voice::speak(
+                    text,
+                    &lang,
+                    piper.as_deref(),
+                    Some(ctx.data_dir),
+                    rate,
+                    voice_name.as_deref(),
+                )
+                .await?;
                 Ok(json!({"message": msg}))
             }
             "memory_save" => {

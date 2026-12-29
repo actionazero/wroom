@@ -505,4 +505,7 @@ export default {
   "Utilisateur": "User",
   "Version restaurée": "Version restored",
   "Vous": "You",
+  "Vitesse de la voix (0.5–2.0)": "Voice speed (0.5–2.0)",
+  "Voix espeak (optionnelle, ex. fr+f3)": "espeak voice (optional, e.g. fr+f3)",
+  "Laissez vide pour utiliser la langue ; Piper utilise son propre modèle.": "Leave empty to use the language; Piper uses its own model.",
 } satisfies Catalog;

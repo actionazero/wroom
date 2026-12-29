@@ -75,6 +75,8 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "voiceModelPath": kv_str(store, "voiceModelPath", ""),
         "voicePiperModel": kv_str(store, "voicePiperModel", ""),
         "voiceLang": kv_str(store, "voiceLang", "fr"),
+        "voiceRate": kv_str(store, "voiceRate", "1.0"),
+        "voiceName": kv_str(store, "voiceName", ""),
         "browserPort": kv_i64(store, "browserPort", crate::browser::DEFAULT_PORT as i64),
         "allowUnsandboxed": kv_bool(store, "allowUnsandboxed", false),
         "allowPrivateNetwork": kv_bool(store, "allowPrivateNetwork", false),
@@ -3304,6 +3306,14 @@ pub async fn handle_command(
                     }
                     store.kv_set(key, &sval)?;
                 }
+                "voiceRate" => {
+                    let parsed: f64 = sval.trim().parse::<f64>().unwrap_or(1.0);
+                    let r = parsed.clamp(0.5f64, 2.0f64);
+                    store.kv_set(key, &format!("{r:.2}"))?;
+                }
+                "voiceName" => {
+                    store.kv_set(key, &crate::sandbox::truncate_chars(sval.trim(), 60))?;
+                }
                 "maxTokensPerRun" => {
                     let n = value
                         .as_i64()
@@ -4063,11 +4073,15 @@ pub async fn handle_command(
                 .or_else(|| store.kv_get("voiceLang"))
                 .unwrap_or_else(|| "fr".into());
             let piper = store.kv_get("voicePiperModel");
+            let rate = kv_str(&store, "voiceRate", "1.0").parse::<f64>().unwrap_or(1.0);
+            let voice_name = store.kv_get("voiceName");
             Some(ok(crate::voice::speak(
                 text,
                 &lang,
                 piper.as_deref(),
                 Some(&data_dir),
+                rate,
+                voice_name.as_deref(),
             )
             .await
             .map(|m| json!({"message": m}))))
