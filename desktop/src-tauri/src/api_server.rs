@@ -171,6 +171,8 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/app/manifest.webmanifest", get(pwa_manifest))
         .route("/app/sw.js", get(pwa_sw))
         .route("/app/icon.png", get(pwa_icon))
+        .route("/v1/browser/status", get(browser_status))
+        .route("/v1/browser/screenshot", get(browser_screenshot))
         .route("/v1/spaces/share/{token}", get(space_share_page))
         .route("/v1/push/key", get(push_key))
         .route("/v1/push/subscribe", post(push_subscribe))
@@ -314,6 +316,8 @@ async fn openapi() -> Json<Value> {
             "/v1/connectors/whatsapp/webhook": {"get": {"summary": "Meta WhatsApp webhook verification"}, "post": {"summary": "Incoming WhatsApp messages -> agent runs"}},
             "/app": {"get": {"summary": "Installable mobile PWA interface for the agent"}},
             "/v1/spaces/share/{token}": {"get": {"summary": "Public read-only shared Space (HTML)"}},
+            "/v1/browser/status": {"get": {"summary": "Status of the driven Chromium browser"}},
+            "/v1/browser/screenshot": {"get": {"summary": "Live PNG screenshot of the driven browser (staff)"}},
             "/v1/push/key": {"get": {"summary": "VAPID public key for Web Push subscriptions"}},
             "/v1/push/subscribe": {"post": {"summary": "Register a PWA Web Push subscription (staff)"}},
             "/v1/push/unsubscribe": {"post": {"summary": "Remove a PWA Web Push subscription (staff)"}},
@@ -1501,7 +1505,7 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 </style>
 </head>
 <body>
-<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><button class="ghost" id="notifBtn" title="Activer les notifications">🔕</button><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
+<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><button class="ghost" id="browserBtn" title="Voir le navigateur piloté">📺</button><button class="ghost" id="notifBtn" title="Activer les notifications">🔕</button><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
 <div id="auth">
   <strong>Connexion à Wroom</strong>
   <p class="hint">Entrez une clé API Wroom de portée <b>staff</b> (Réglages › API &amp; agent). Elle reste sur cet appareil.</p>
@@ -1510,6 +1514,10 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
   <p class="hint" id="authMsg"></p>
 </div>
 <div id="main">
+  <div id="browserView" style="display:none;padding:10px 12px 0;max-width:860px;width:100%;margin:0 auto;">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><strong style="font-size:13px">Navigateur piloté</strong><span class="hint" id="browserMsg"></span><button class="ghost" id="browserClose" style="margin-left:auto;padding:4px 8px;font-size:12px">Fermer</button></div>
+    <img id="browserShot" alt="Capture du navigateur" style="width:100%;border-radius:12px;border:1px solid var(--line);display:block">
+  </div>
   <div id="approvals"></div>
   <div id="log"></div>
   <div id="composer"><textarea id="prompt" rows="1" placeholder="Décrivez votre objectif…"></textarea><button id="sendBtn">Envoyer</button></div>
@@ -1628,6 +1636,24 @@ async function pollRuns() {
   } catch (e) {}
 }
 updateBell();
+let browserOpen = false, browserUrl = null, browserBusy = false;
+async function pollBrowser() {
+  if (!browserOpen || !key || browserBusy) return;
+  browserBusy = true;
+  try {
+    const r = await fetch('/v1/browser/screenshot', { headers: { 'Authorization': 'Bearer ' + key } });
+    if (!r.ok) { let m = {}; try { m = await r.json(); } catch (e) {} throw new Error(m.message || ('HTTP ' + r.status)); }
+    const blob = await r.blob();
+    if (browserUrl) URL.revokeObjectURL(browserUrl);
+    browserUrl = URL.createObjectURL(blob);
+    $('browserShot').src = browserUrl;
+    $('browserMsg').textContent = 'mise à jour ' + new Date().toLocaleTimeString();
+  } catch (e) { $('browserMsg').textContent = e.message || 'Navigateur indisponible'; }
+  browserBusy = false;
+}
+$('browserBtn').onclick = () => { browserOpen = !browserOpen; $('browserView').style.display = browserOpen ? 'block' : 'none'; if (browserOpen) pollBrowser(); };
+$('browserClose').onclick = () => { browserOpen = false; $('browserView').style.display = 'none'; };
+setInterval(pollBrowser, 3000);
 setInterval(pollRuns, 8000);
 setTimeout(pollRuns, 1000);
 const approvalEls = new Map();
@@ -1672,6 +1698,44 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/app/sw.js')
 </body>
 </html>
 "##;
+
+async fn browser_status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/browser/status", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let st = crate::browser::status(&ctx.paths.data_dir).await;
+    log_request(&ctx, Some(key), "GET", "/v1/browser/status", 200).await;
+    (StatusCode::OK, Json(st)).into_response()
+}
+
+async fn browser_screenshot(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/browser/screenshot", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    match crate::browser::live_png(&ctx.paths.data_dir).await {
+        Ok(png) => {
+            log_request(&ctx, Some(key), "GET", "/v1/browser/screenshot", 200).await;
+            (
+                [
+                    (reqwest::header::CONTENT_TYPE.as_str(), "image/png"),
+                    (reqwest::header::CACHE_CONTROL.as_str(), "no-store"),
+                ],
+                png,
+            )
+                .into_response()
+        }
+        Err(e) => {
+            log_request(&ctx, Some(key), "GET", "/v1/browser/screenshot", 409).await;
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error": "browser_unavailable", "message": e})),
+            )
+                .into_response()
+        }
+    }
+}
 
 async fn space_share_page(
     State(ctx): State<Arc<ApiCtx>>,

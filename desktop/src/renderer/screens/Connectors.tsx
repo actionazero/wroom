@@ -21,7 +21,30 @@ function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boo
   const [form, setForm] = useState<ConnectorForm>(initial);
   const [busy, setBusy] = useState(false);
   const [oauthBusy, setOauthBusy] = useState<"google" | "microsoft" | null>(null);
+  const [openapiUrl, setOpenapiUrl] = useState("");
+  const [importingSpec, setImportingSpec] = useState(false);
   const schema = kinds.find((k) => k.kind === form.kind);
+
+  const importOpenApi = async () => {
+    if (!openapiUrl.trim() || importingSpec) return;
+    setImportingSpec(true);
+    try {
+      const r = await call<{ baseUrl: string; toolsJson: string; count: number }>("connector.openApiImport", { url: openapiUrl.trim() });
+      setForm((cur) => ({
+        ...cur,
+        fields: {
+          ...cur.fields,
+          ...(r.baseUrl ? { baseUrl: r.baseUrl } : {}),
+          toolsJson: r.toolsJson,
+        },
+      }));
+      pushToast({ tone: "ok", title: t("OpenAPI importé"), body: t("{count} outil(s) généré(s)", { count: r.count }) }, 4000);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 7000);
+    } finally {
+      setImportingSpec(false);
+    }
+  };
 
   const oauth = async (provider: "google" | "microsoft") => {
     if (!form.id) return;
@@ -111,6 +134,15 @@ function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boo
                 <option value="true">{t("Oui")}</option>
                 <option value="false">{t("Non")}</option>
               </select>
+            ) : form.kind === "customHttp" && f.name === "toolsJson" ? (
+              <textarea
+                id={`con-${f.name}`}
+                rows={6}
+                value={form.fields[f.name] ?? ""}
+                onChange={(e) => setForm({ ...form, fields: { ...form.fields, [f.name]: e.target.value } })}
+                spellCheck={false}
+                className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
             ) : (
               <TextInput
                 id={`con-${f.name}`}
@@ -123,6 +155,16 @@ function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boo
             )}
           </Field>
         ))}
+        {form.kind === "customHttp" && (
+          <div className="rounded-[12px] bg-ink/5 p-3">
+            <div className="text-sm font-medium text-ink">{t("Importer une spécification OpenAPI")}</div>
+            <p className="mt-1 text-xs text-ink-2">{t("Collez l'URL d'un document OpenAPI JSON : Wroom remplit l'URL de base et les outils (jusqu'à 40 opérations).")}</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <TextInput value={openapiUrl} onChange={(e) => setOpenapiUrl(e.target.value)} placeholder="https://api.exemple.com/openapi.json" className="h-9 min-w-[220px] flex-1" aria-label={t("URL OpenAPI")} />
+              <Button size="sm" variant="secondary" loading={importingSpec} onClick={() => void importOpenApi()}>{t("Importer OpenAPI")}</Button>
+            </div>
+          </div>
+        )}
         {form.id && (form.kind === "email" || form.kind === "calendar") && (
           <div className="rounded-[12px] bg-ink/5 p-3 text-sm">
             <div className="font-medium text-ink">{t("Connexion OAuth2 (Google / Microsoft)")}</div>

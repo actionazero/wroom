@@ -673,6 +673,26 @@ pub async fn screenshot(data_dir: &Path, requested: Option<&str>) -> Result<Valu
     )
 }
 
+/// Captures the current page as PNG only if our browser is already running (used by the PWA live view).
+pub async fn live_png(data_dir: &Path) -> Result<Vec<u8>, String> {
+    let st = status(data_dir).await;
+    if st.get("running").and_then(|v| v.as_bool()) != Some(true) {
+        return Err("Navigateur non démarré.".into());
+    }
+    let port = st.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+    if port == 0 {
+        return Err("Port CDP indisponible.".into());
+    }
+    let res = cdp_call(port, "Page.captureScreenshot", json!({"format": "png"}), 15).await?;
+    let b64 = res
+        .get("data")
+        .and_then(|d| d.as_str())
+        .ok_or("Capture CDP vide")?;
+    base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("Décodage PNG : {e}"))
+}
+
 pub async fn scroll(data_dir: &Path, dy: i64) -> Result<Value, String> {
     let port = ensure_started(data_dir).await?;
     let expr = format!("(() => {{ window.scrollBy(0, {dy}); return {{ scrolled: true, y: Math.round(window.scrollY), height: document.body ? document.body.scrollHeight : 0 }}; }})()");

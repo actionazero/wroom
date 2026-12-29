@@ -929,6 +929,138 @@ fn custom_tools(row: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Converts a simplified OpenAPI 3 JSON document into (baseUrl, toolsJson, count) for the customHttp connector.
+pub fn openapi_to_custom_tools(spec: &Value) -> Result<(String, String, usize), String> {
+    let base = spec
+        .pointer("/servers/0/url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string();
+    let Some(paths) = spec.get("paths").and_then(|v| v.as_object()) else {
+        return Err("Spécification OpenAPI sans objet « paths ».".into());
+    };
+    let path_level_params = |item: &Value| -> Vec<Value> {
+        item.get("parameters")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut tools: Vec<Value> = Vec::new();
+    for (path, item) in paths {
+        let Some(item_obj) = item.as_object() else {
+            continue;
+        };
+        let shared_params = path_level_params(item);
+        for method in ["get", "post", "put", "patch", "delete"] {
+            let Some(op) = item_obj.get(method) else {
+                continue;
+            };
+            let op_id = op
+                .get("operationId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("{}_{}", method, custom_tool_slug(path)));
+            let desc = op
+                .get("summary")
+                .or_else(|| op.get("description"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Outil importé depuis OpenAPI")
+                .to_string();
+            let mut params = serde_json::Map::new();
+            let mut add_param = |p: &Value| {
+                let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let location = p.get("in").and_then(|v| v.as_str()).unwrap_or("query");
+                if name.is_empty() || location == "header" || location == "cookie" {
+                    return;
+                }
+                let ty = p
+                    .pointer("/schema/type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("string");
+                let mut def = serde_json::Map::new();
+                def.insert(
+                    "in".into(),
+                    json!(if location == "path" { "path" } else { "query" }),
+                );
+                def.insert("type".into(), json!(ty));
+                if let Some(d) = p.get("description").and_then(|v| v.as_str()) {
+                    def.insert("description".into(), json!(d));
+                }
+                if p.get("required").and_then(|v| v.as_bool()) == Some(true) || location == "path" {
+                    def.insert("required".into(), json!(true));
+                }
+                params.insert(name.to_string(), Value::Object(def));
+            };
+            for p in &shared_params {
+                add_param(p);
+            }
+            if let Some(arr) = op.get("parameters").and_then(|v| v.as_array()) {
+                for p in arr {
+                    add_param(p);
+                }
+            }
+            if let Some(props) = op
+                .pointer("/requestBody/content/application~1json/schema/properties")
+                .and_then(|v| v.as_object())
+            {
+                let required: Vec<String> = op
+                    .pointer("/requestBody/content/application~1json/schema/required")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (name, schema) in props {
+                    let ty = schema
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("string");
+                    let mut def = serde_json::Map::new();
+                    def.insert("in".into(), json!("body"));
+                    def.insert(
+                        "type".into(),
+                        json!(if ty == "array" || ty == "object" {
+                            ty
+                        } else {
+                            ty
+                        }),
+                    );
+                    if let Some(d) = schema.get("description").and_then(|v| v.as_str()) {
+                        def.insert("description".into(), json!(d));
+                    }
+                    if required.iter().any(|r| r == name) {
+                        def.insert("required".into(), json!(true));
+                    }
+                    params.insert(name.clone(), Value::Object(def));
+                }
+            }
+            tools.push(json!({
+                "name": op_id,
+                "description": desc,
+                "method": method.to_uppercase(),
+                "path": path,
+                "params": Value::Object(params)
+            }));
+            if tools.len() >= 40 {
+                break;
+            }
+        }
+        if tools.len() >= 40 {
+            break;
+        }
+    }
+    if tools.is_empty() {
+        return Err(
+            "Aucune opération HTTP exploitable trouvée dans la spécification OpenAPI.".into(),
+        );
+    }
+    let json = serde_json::to_string(&tools).map_err(|e| e.to_string())?;
+    Ok((base, json, tools.len()))
+}
+
 fn custom_tool_defs(row: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for tool in custom_tools(row) {
@@ -3573,6 +3705,47 @@ mod tests {
         let (normal, changed2) = filter_sensitive_email_body("Résumé de réunion : budget validé.");
         assert!(!changed2);
         assert_eq!(normal, "Résumé de réunion : budget validé.");
+    }
+
+    #[test]
+    fn imports_openapi_operations_to_custom_tools() {
+        let spec = json!({
+            "openapi": "3.0.0",
+            "servers": [{"url": "https://api.example.test/v1/"}],
+            "paths": {
+                "/tickets/{id}": {
+                    "get": {
+                        "operationId": "getTicket",
+                        "summary": "Lire un ticket",
+                        "parameters": [
+                            {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+                            {"name": "expand", "in": "query", "schema": {"type": "string"}}
+                        ]
+                    },
+                    "post": {
+                        "operationId": "updateTicket",
+                        "summary": "Mettre à jour un ticket",
+                        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+                        "requestBody": {"content": {"application/json": {"schema": {
+                            "type": "object",
+                            "required": ["status"],
+                            "properties": {"status": {"type": "string", "description": "nouveau statut"}}
+                        }}}}
+                    }
+                }
+            }
+        });
+        let (base, tools_json, count) = openapi_to_custom_tools(&spec).unwrap();
+        assert_eq!(base, "https://api.example.test/v1");
+        assert_eq!(count, 2);
+        let tools: Vec<Value> = serde_json::from_str(&tools_json).unwrap();
+        let get = tools.iter().find(|t| t["name"] == "getTicket").unwrap();
+        assert_eq!(get["method"], "GET");
+        assert_eq!(get["params"]["id"]["in"], "path");
+        assert_eq!(get["params"]["expand"]["in"], "query");
+        let post = tools.iter().find(|t| t["name"] == "updateTicket").unwrap();
+        assert_eq!(post["params"]["status"]["in"], "body");
+        assert_eq!(post["params"]["status"]["required"], true);
     }
 
     #[test]

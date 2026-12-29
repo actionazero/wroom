@@ -516,4 +516,10 @@ export default {
   "Seuil de compactage (tokens)": "Seuil de compactage (tokens)",
   "Modèle utilitaire (réflexion, idées, compactage)": "Modèle utilitaire (réflexion, idées, compactage)",
   "Automatique": "Automatique",
+  "OpenAPI importé": "OpenAPI importé",
+  "{count} outil(s) généré(s)": "{count} outil(s) généré(s)",
+  "Importer une spécification OpenAPI": "Importer une spécification OpenAPI",
+  "Collez l'URL d'un document OpenAPI JSON : Wroom remplit l'URL de base et les outils (jusqu'à 40 opérations).": "Collez l'URL d'un document OpenAPI JSON : Wroom remplit l'URL de base et les outils (jusqu'à 40 opérations).",
+  "URL OpenAPI": "URL OpenAPI",
+  "Importer OpenAPI": "Importer OpenAPI",
 } satisfies Catalog;

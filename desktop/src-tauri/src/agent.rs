@@ -3982,6 +3982,36 @@ pub async fn handle_command(
                 .to_string();
             Some(ok(oauth_google_flow(&store, &id).await))
         }
+        "connector.openApiImport" => Some(ok(async move {
+            let allow_private = crate::net_guard::allow_private(&store);
+            let (spec, source_url): (Value, Option<String>) = if let Some(spec) = input.get("spec").filter(|v| v.is_object()) {
+                (spec.clone(), None)
+            } else {
+                let url = input.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if url.is_empty() {
+                    return Err("URL ou contenu OpenAPI requis.".into());
+                }
+                let safe = crate::net_guard::check_url(url, allow_private).await?;
+                let http = crate::net_guard::client(25, allow_private);
+                let resp = http.get(safe).send().await.map_err(|e| format!("Téléchargement OpenAPI : {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("OpenAPI HTTP {}", resp.status().as_u16()));
+                }
+                let v: Value = resp.json().await.map_err(|e| format!("OpenAPI JSON invalide : {e}"))?;
+                (v, Some(url.to_string()))
+            };
+            let (base_url, tools_json, count) = crate::connectors::openapi_to_custom_tools(&spec)?;
+            let base_url = if base_url.is_empty() {
+                source_url
+                    .as_deref()
+                    .and_then(|u| u.split('/').next_back())
+                    .map(|_| String::new())
+                    .unwrap_or_default()
+            } else {
+                base_url
+            };
+            Ok(json!({"baseUrl": base_url, "toolsJson": tools_json, "count": count}))
+        }.await)),
         "connector.oauthMicrosoft" => {
             let id = input
                 .get("id")
