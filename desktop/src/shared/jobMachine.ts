@@ -118,7 +118,7 @@ export const ERROR_LABEL: Record<ErrorClass, string> = {
   CONTENT_REFUSED: "Muse từ chối nội dung",
   PROVIDER_ERROR: "Muse gặp lỗi kỹ thuật, chưa tạo được tệp",
   PROXY_FAILED: "Proxy không kết nối được",
-  UI_CHANGED: "Muse vừa đổi giao diện",
+  UI_CHANGED: "L'interface du fournisseur a changé",
   DOWNLOAD_FAILED: "Không tải được tệp kết quả",
   NOT_ACCEPTED: "Muse chưa nhận lượt này — gửi lại nếu cần",
   EMPTY_RESPONSE: "Muse không trả nội dung",

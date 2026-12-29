@@ -1,7 +1,7 @@
 [package]
 name = "wroom"
-version = "0.4.0"
-description = "Wroom — AI agent bridge that works with Muse"
+version = "0.4.1"
+description = "Wroom — studio IA local-first : images, vidéos, chat et employés IA"
 authors = ["actionazero"]
 edition = "2021"
 license = "MIT"

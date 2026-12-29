@@ -202,7 +202,7 @@ export default {
   "Hội thoại chưa được đối soát hoặc đang bận": "La conversation n'a pas été réconciliée ou est occupée",
   "Không còn chuỗi này": "Cette chaîne n'est plus disponible",
   "Muse báo hết hạn mức · đến {stateUntil}": "Le fournisseur ne signale aucun quota restant · jusqu'au {stateUntil}",
-  "Muse vừa đổi giao diện": "Wroom vient de changer son interface utilisateur",
+  "L'interface du fournisseur a changé": "L'interface du fournisseur a changé",
   "Tạm dừng các lượt {value} chờ bản cập nhật": "Les tâches {value} sont suspendues en attendant une mise à jour",
   "ảnh": "photo",
   "Vibes của tài khoản": "les Wroom du compte",

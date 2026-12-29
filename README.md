@@ -1,4 +1,4 @@
-# Wroom 0.4.0
+# Wroom 0.4.1
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -27,7 +27,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - **Skill agent Wroom** : installation dans `~/.claude/skills/wroom` et export ZIP.
 - **Téléchargement de modèles Ollama** depuis l'écran Fournisseurs (progression en direct, modèle défini automatiquement comme modèle de chat).
 - **Mode vidéo « à partir d'une image »** : image de référence envoyée en `input_references` (repli automatique si le modèle refuse `frame_images`), testé en réel avec `meta/muse-video-2`.
-- **Tests automatisés** : 22 tests Rust (`cargo test --lib`) + 19 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
+- **Tests automatisés** : 23 tests Rust (`cargo test --lib`) + 19 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
 - **Guide intégré** en français/anglais.
 - **Clés API sécurisées** : stockées dans le trousseau système (GNOME Keyring / Secret Service), jamais dans `state.json` ; repli fichier `secrets.json` (permissions 600) si le trousseau est indisponible.
 - **API locale simplifiée** : accès « Ce PC uniquement » ou « Réseau local » (les options Cloudflare/tunnel/domaine non prises en charge ont été retirées de l'interface).
@@ -41,7 +41,20 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - Rust (`rustc`/`cargo`), Node.js + npm.
 - Ollama (service `ollama.service`, modèle `gemma4:e2b` installé) pour le chat local ; clé OpenRouter pour les images et vidéos.
 - GStreamer (`gst-plugins-base/good/bad/ugly`, `gst-libav`) pour la lecture vidéo dans l'application.
-- Computer Use (optionnel, Wayland uniquement) : `grim` + `wtype` + `wlrctl` (Hyprland/wlroots) ou `spectacle` + `ydotool` (KDE Plasma). Voir `docs/COMPUTER_USE.md`.
+- Computer Use (optionnel, Wayland uniquement) : `grim` + `wtype` + `wlrctl` (Hyprland/wlroots, `wlrctl` est sur l'AUR) ou `spectacle` + `ydotool` (KDE Plasma). Wroom bascule automatiquement sur `ydotool` si `wlrctl` manque. Voir `docs/COMPUTER_USE.md`.
+
+## Installation native (Arch Linux / Mainstream OS)
+
+Le paquet Arch est construit à partir du binaire release et installé proprement par `pacman` (binaire `/usr/bin/wroom`, lanceur et icônes dans `/usr/share`, suivi des mises à jour et désinstallation via `pacman -R wroom`) :
+
+```bash
+./packaging/arch/build-pkg.sh --install   # compile, fabrique le paquet et l'installe via pkexec pacman -U
+pacman -Q wroom                           # vérifie l'installation
+wroom --version                           # affiche la version
+```
+
+- `packaging/arch/build-pkg.sh` utilise `makepkg` et écrit le paquet dans `desktop/src-tauri/target/release/bundle/arch/`.
+- Options de ligne de commande : `wroom --version`, `wroom --help`, `wroom --quit` (arrête l'instance en cours) ; une seconde instance sans option ramène simplement la fenêtre existante au premier plan.
 
 ## Tests
 
@@ -64,8 +77,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.4.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.4.0-1.x86_64.rpm`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.4.1_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.4.1-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.4.1-1-x86_64.pkg.tar.zst`
 
 ## Structure
 
@@ -73,6 +87,7 @@ Sorties :
 wroom/
 ├── agent-kit/wroom/        # skill agent (SKILL.md + références)
 ├── docs/COMPUTER_USE.md    # Computer Use Wayland (outils, prérequis, sécurité)
+├── packaging/arch/         # PKGBUILD, wroom.desktop et build-pkg.sh (paquet Arch/Mainstream OS)
 ├── desktop/
 │   ├── src/renderer/       # UI React (écrans : Studio, File d'attente, Bibliothèque, Employés, Fournisseurs, Réglages, Guide)
 │   ├── src/shared/         # types et règles partagés (TS) + i18n fr/en

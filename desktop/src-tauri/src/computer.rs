@@ -221,7 +221,34 @@ pub fn validate_screenshot_environment() -> Result<(), String> {
     }
 }
 
-fn build_wlroots_command(action: &ComputerAction) -> Result<(String, Vec<String>, Option<String>), String> {
+/// Parses `hyprctl cursorpos` output ("620, 761") into (x, y).
+pub fn parse_cursor_position(text: &str) -> Option<(f64, f64)> {
+    let (x, y) = text.trim().split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// Current pointer position on Hyprland (wlrctl only moves relatively, so absolute moves need the origin).
+fn current_cursor_position() -> Option<(f64, f64)> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() || !has_binary("hyprctl") {
+        return None;
+    }
+    let out = std::process::Command::new("hyprctl").arg("cursorpos").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_cursor_position(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn format_delta(value: f64) -> String {
+    let rounded = (value * 1000.0).round() / 1000.0;
+    if rounded.fract() == 0.0 {
+        format!("{}", rounded as i64)
+    } else {
+        format!("{rounded}")
+    }
+}
+
+fn build_wlroots_command(action: &ComputerAction, cursor_pos: Option<(f64, f64)>) -> Result<(String, Vec<String>, Option<String>), String> {
     match action {
         ComputerAction::TypeText { text } => {
             if text.is_empty() {
@@ -229,11 +256,13 @@ fn build_wlroots_command(action: &ComputerAction) -> Result<(String, Vec<String>
             }
             Ok(("wtype".to_string(), vec!["--".to_string(), text.clone()], None))
         }
-        ComputerAction::CursorMove { x, y } => Ok((
-            "wlrctl".to_string(),
-            vec!["pointer".into(), "move".into(), x.to_string(), y.to_string()],
-            None,
-        )),
+        ComputerAction::CursorMove { x, y } => {
+            // `wlrctl pointer move dx dy` is relative: compute the delta from the current pointer position.
+            let (cx, cy) = cursor_pos.ok_or_else(|| "Position actuelle du curseur indisponible pour wlrctl (Hyprland/hyprctl requis).".to_string())?;
+            let dx = format_delta(*x as f64 - cx);
+            let dy = format_delta(*y as f64 - cy);
+            Ok(("wlrctl".to_string(), vec!["pointer".into(), "move".into(), dx, dy], None))
+        }
         ComputerAction::Click { button } => {
             let button = match button.trim().to_ascii_lowercase().as_str() {
                 "right" => "right",
@@ -302,11 +331,15 @@ fn build_ydotool_command(action: &ComputerAction) -> Result<(String, Vec<String>
     }
 }
 
-pub fn build_command_for(action: &ComputerAction, backend: InputBackend) -> Result<(String, Vec<String>, Option<String>), String> {
+pub fn build_command_for_with_cursor(action: &ComputerAction, backend: InputBackend, cursor_pos: Option<(f64, f64)>) -> Result<(String, Vec<String>, Option<String>), String> {
     match backend {
-        InputBackend::Wlroots => build_wlroots_command(action),
+        InputBackend::Wlroots => build_wlroots_command(action, cursor_pos),
         InputBackend::Ydotool => build_ydotool_command(action),
     }
+}
+
+pub fn build_command_for(action: &ComputerAction, backend: InputBackend) -> Result<(String, Vec<String>, Option<String>), String> {
+    build_command_for_with_cursor(action, backend, None)
 }
 
 fn parse_combo(keys: &str) -> Result<(Vec<String>, String), String> {
@@ -468,8 +501,28 @@ fn ydotool_key(key: &str) -> Option<u32> {
 }
 
 pub async fn execute(action: ComputerAction) -> Result<String, String> {
-    let backend = input_backend()?;
-    let (program, args, stdin_text) = build_command_for(&action, backend)?;
+    let mut backend = input_backend()?;
+    let mut cursor_pos: Option<(f64, f64)> = None;
+    if let ComputerAction::CursorMove { x, y } = &action {
+        if backend == InputBackend::Wlroots {
+            match current_cursor_position() {
+                Some(pos) => {
+                    if (pos.0 - *x as f64).abs() < 0.5 && (pos.1 - *y as f64).abs() < 0.5 {
+                        return Ok(format!("Curseur déjà en ({x}, {y})."));
+                    }
+                    cursor_pos = Some(pos);
+                }
+                None if has_binary("ydotool") => {
+                    // wlrctl only moves relatively and no compositor query is available: ydotool handles absolute moves.
+                    backend = InputBackend::Ydotool;
+                }
+                None => {
+                    return Err("Déplacement absolu du curseur indisponible : hyprctl (Hyprland) ou ydotool requis.".into());
+                }
+            }
+        }
+    }
+    let (program, args, stdin_text) = build_command_for_with_cursor(&action, backend, cursor_pos)?;
     let mut process = tokio::process::Command::new(&program);
     process
         .args(&args)
@@ -627,7 +680,16 @@ pub async fn run_tool(
     }
     if let Prepared::Action(a) = &prepared {
         let backend = input_backend()?;
-        let _ = build_command_for(a, backend)?;
+        match (a, backend) {
+            (ComputerAction::CursorMove { .. }, InputBackend::Wlroots) => {
+                if current_cursor_position().is_none() && !has_binary("ydotool") {
+                    return Err("Déplacement absolu du curseur indisponible : hyprctl (Hyprland) ou ydotool requis.".into());
+                }
+            }
+            _ => {
+                let _ = build_command_for(a, backend)?;
+            }
+        }
     }
     if scope != "always" && !skip_approval {
         request_approval(app, approvals, tool, arguments).await?;
@@ -659,9 +721,12 @@ mod tests {
             vec!["--".to_string(), "-option".to_string()]
         );
         assert_eq!(
-            build_command_for(&ComputerAction::CursorMove { x: 120, y: 340 }, InputBackend::Wlroots).unwrap().1,
-            vec!["pointer", "move", "120", "340"]
+            build_command_for_with_cursor(&ComputerAction::CursorMove { x: 120, y: 340 }, InputBackend::Wlroots, Some((20.0, 40.0))).unwrap().1,
+            vec!["pointer", "move", "100", "300"]
         );
+        let (_, args, _) = build_command_for_with_cursor(&ComputerAction::CursorMove { x: 100, y: 300 }, InputBackend::Wlroots, Some((120.5, 299.75))).unwrap();
+        assert_eq!(args, vec!["pointer", "move", "-20.5", "0.25"]);
+        assert!(build_command_for(&ComputerAction::CursorMove { x: 120, y: 340 }, InputBackend::Wlroots).is_err());
         assert_eq!(
             build_command_for(&ComputerAction::Click { button: "right".into() }, InputBackend::Wlroots).unwrap().1,
             vec!["pointer", "click", "right"]
@@ -749,6 +814,14 @@ mod tests {
         let absolute_ok = dir.join("ok.png").to_string_lossy().to_string();
         assert_eq!(resolve_screenshot_path(&paths, Some(&absolute_ok)).unwrap(), dir.join("ok.png"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_hyprland_cursor_position() {
+        assert_eq!(parse_cursor_position("620, 761\n"), Some((620.0, 761.0)));
+        assert_eq!(parse_cursor_position("620.5, 761.25"), Some((620.5, 761.25)));
+        assert_eq!(parse_cursor_position("garbage"), None);
+        assert_eq!(parse_cursor_position("12"), None);
     }
 
     #[test]

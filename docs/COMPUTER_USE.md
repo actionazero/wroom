@@ -11,16 +11,19 @@ automatiquement (portée « Toujours autoriser (Computer Use) »).
 | Outil | Hyprland / wlroots (Omarchy) | KDE Plasma (KWin) | Paramètres |
 |---|---|---|---|
 | `screenshot` | `grim` (PNG) | `spectacle -b -n -f -o` (PNG) | `path` optionnel |
-| `cursor_move` | `wlrctl pointer move` | `ydotool mousemove --absolute` | `x`, `y` |
+| `cursor_move` | `wlrctl pointer move` (delta calculé via `hyprctl cursorpos`, repli `ydotool`) | `ydotool mousemove --absolute` | `x`, `y` |
 | `click` | `wlrctl pointer click` | `ydotool click 0xC0/0xC1/0xC2` | `button` (`left`/`right`/`middle`) |
 | `type_text` | `wtype -- <texte>` | `ydotool type -f -` (stdin) | `text` |
 | `press_key` | `wtype -M/-k/-m` | `ydotool key <code>:1/:0` | `key` (`enter`, `tab`, `ctrl+l`, `ctrl+shift+t`, `f5`…) |
 
 L'outil de capture est choisi automatiquement selon le bureau : `spectacle`
 sous KDE Plasma, `grim` sinon. Sous wlroots, Wroom utilise `wtype` + `wlrctl`
-et bascule sur `ydotool` si `wlrctl` n'est pas installé. Sous KDE Plasma, KWin
-n'implémentant pas les protocoles wlroots de `wtype`/`wlrctl`, Wroom utilise
-`ydotool`.
+et bascule sur `ydotool` si `wlrctl` n'est pas installé. `wlrctl pointer move`
+étant relatif, Wroom calcule le déplacement à partir de la position courante
+(`hyprctl cursorpos` sous Hyprland) pour respecter les coordonnées absolues
+`x`, `y` ; si cette position n'est pas disponible, il bascule sur `ydotool`
+pour ce déplacement. Sous KDE Plasma, KWin n'implémentant pas les protocoles
+wlroots de `wtype`/`wlrctl`, Wroom utilise `ydotool`.
 
 ## Expositions pour les agents
 

@@ -213,7 +213,7 @@ export default {
   "Hội thoại chưa được đối soát hoặc đang bận": "The conversation has not been reconciled or is busy",
   "Không còn chuỗi này": "This chain is no longer available",
   "Muse báo hết hạn mức · đến {stateUntil}": "the provider reports no quota remaining · until {stateUntil}",
-  "Muse vừa đổi giao diện": "the provider just changed its UI",
+  "L'interface du fournisseur a changé": "the provider just changed its UI",
   "Tạm dừng các lượt {value} chờ bản cập nhật": "{value} jobs are paused pending an update",
   "ảnh": "image",
   "Vibes của tài khoản": "the account’s Wroom",

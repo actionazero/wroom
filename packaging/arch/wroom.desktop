@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Wroom
+GenericName=Studio IA local
+Comment=Studio IA local-first : images, vidéos, chat et employés IA (Ollama, OpenRouter, DeepSeek, NVIDIA)
+Exec=wroom %U
+Icon=wroom
+Terminal=false
+Categories=Graphics;AudioVideo;Utility;
+Keywords=IA;AI;image;vidéo;Ollama;OpenRouter;
+StartupWMClass=wroom

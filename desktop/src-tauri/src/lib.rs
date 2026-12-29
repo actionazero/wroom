@@ -149,12 +149,113 @@ fn media_protocol<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: Requ
     }
 }
 
+fn print_help() {
+    println!(
+        "Wroom {} — studio IA local-first (Tauri 2 + Rust + React)\n\nUSAGE:\n    wroom [OPTIONS]\n\nOPTIONS:\n    -V, --version    Affiche la version et quitte\n    -h, --help       Affiche cette aide et quitte\n        --quit       Arrête l'instance Wroom en cours d'exécution\n\nSans option, lance Wroom ou ramène la fenêtre existante au premier plan.",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[cfg(unix)]
+fn ipc_socket_path() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let name = if cfg!(debug_assertions) {
+        format!("wroom-{}-dev.sock", std::env::var("USER").unwrap_or_else(|_| "user".into()))
+    } else {
+        "wroom.sock".to_string()
+    };
+    base.join(name)
+}
+
+#[cfg(unix)]
+fn ipc_send(message: &str) -> bool {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let Ok(mut stream) = UnixStream::connect(ipc_socket_path()) else {
+        return false;
+    };
+    if stream.write_all(message.as_bytes()).is_err() {
+        return false;
+    }
+    stream.write_all(b"\n").is_ok()
+}
+
+#[cfg(unix)]
+fn spawn_ipc_listener(handle: tauri::AppHandle) {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    let path = ipc_socket_path();
+    // A leftover file from an earlier crash is stale: we already know no live instance answered ipc_send().
+    let _ = std::fs::remove_file(&path);
+    let Ok(listener) = UnixListener::bind(&path) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let Ok(read_stream) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(read_stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            match line.trim() {
+                "quit" => {
+                    let _ = std::fs::remove_file(&path);
+                    handle.exit(0);
+                    break;
+                }
+                "show" => {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("Wroom {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_help();
+        return;
+    }
+    #[cfg(unix)]
+    {
+        if args.iter().any(|a| a == "--quit") {
+            if ipc_send("quit") {
+                println!("Wroom arrêté.");
+            } else {
+                println!("Wroom n'est pas en cours d'exécution.");
+            }
+            return;
+        }
+        // Single instance: a second launch brings the existing window to the front and exits.
+        if ipc_send("show") {
+            return;
+        }
+    }
+    #[cfg(not(unix))]
+    if args.iter().any(|a| a == "--quit") {
+        println!("L'option --quit est disponible uniquement sous Linux.");
+        return;
+    }
     tauri::Builder::default()
         .register_uri_scheme_protocol("wroom-media", media_protocol)
         .invoke_handler(tauri::generate_handler![muse_cmd])
         .setup(|app| {
+            #[cfg(unix)]
+            spawn_ipc_listener(app.handle().clone());
             let paths = AppPaths::detect();
             let state = AppState::load(paths);
             app.manage(state);

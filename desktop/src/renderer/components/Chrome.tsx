@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, Minus, Plug, RefreshCw, Settings as SettingsIcon, Square, Users, X, Wrench, type LucideIcon } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, Minus, Plug, RefreshCw, Settings as SettingsIcon, Square, Users, X, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
@@ -129,7 +129,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-/** S10 — system banners: lost engine connection, Muse UI changed, disk low. */
+/** S10 — system banners: lost engine connection, disk low, recovered jobs. */
 export function SystemBanners() {
   const engine = useUi((s) => s.snap?.engine);
   const connected = useUi((s) => s.connected);
@@ -141,14 +141,6 @@ export function SystemBanners() {
       <Banner key="conn" tone="danger" icon={<Plug className="size-4" />} title={t("Đang kết nối lại…")} body={t("Bộ máy chạy nền không trả lời. Các lượt vẫn được lưu an toàn trên máy; tạm khoá thao tác cho đến khi nối lại.")}>
         <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} onClick={() => location.reload()}>
           {t("Tải lại giao diện")}
-        </Button>
-      </Banner>,
-    );
-  if (engine?.uiChangedKinds.length)
-    items.push(
-      <Banner key="ui" tone="attention" icon={<Wrench className="size-4" />} title={t("Muse vừa đổi giao diện")} body={t("Em tạm dừng các lượt {value} để không gửi sai. Các lượt khác vẫn chạy.", { value: engine.uiChangedKinds.map((k) => (k === "image" ? t("ảnh") : "video")).join(t(" và ")) })}>
-        <Button size="sm" variant="secondary" onClick={() => void call("engine.clearUiChanged", { site: "muse" })}>
-          {t("Thử lại")}
         </Button>
       </Banner>,
     );

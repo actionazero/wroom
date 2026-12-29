@@ -1,0 +1,46 @@
+# Maintainer: Action Azero <actionazero@users.noreply.github.com>
+pkgname=wroom
+pkgver=0.4.1
+pkgrel=1
+pkgdesc="Studio IA local-first : images, vidéos, chat et employés IA (Ollama, OpenRouter, DeepSeek, NVIDIA)"
+arch=('x86_64')
+url="https://github.com/actionazero/wroom"
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'libsoup3'
+  'librsvg'
+  'openssl'
+  'hicolor-icon-theme'
+  'xdg-utils'
+  'ffmpeg'
+  'gstreamer'
+  'gst-plugins-base'
+  'gst-plugins-good'
+  'gst-plugins-bad'
+  'gst-plugins-ugly'
+  'gst-libav'
+)
+optdepends=(
+  'ollama: chat et employés IA en local'
+  'gnome-keyring: trousseau système (Secret Service) pour les clés API'
+  'grim: capture d’écran Computer Use (Hyprland/wlroots)'
+  'wtype: clavier Computer Use (Hyprland/wlroots)'
+  'wlrctl: pointeur Computer Use (Hyprland/wlroots, paquet AUR)'
+  'ydotool: clavier et pointeur Computer Use (KDE Plasma ou repli)'
+  'spectacle: capture d’écran Computer Use (KDE Plasma)'
+  'xdg-desktop-portal-hyprland: portails et dialogues de fichiers sous Hyprland'
+)
+source=("wroom-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  install -Dm755 "$srcdir/usr/bin/wroom" "$pkgdir/usr/bin/wroom"
+  install -Dm644 "$srcdir/usr/share/applications/wroom.desktop" "$pkgdir/usr/share/applications/wroom.desktop"
+  for size in 32x32 64x64 128x128 256x256 512x512; do
+    install -Dm644 "$srcdir/usr/share/icons/hicolor/$size/apps/wroom.png" "$pkgdir/usr/share/icons/hicolor/$size/apps/wroom.png"
+  done
+  install -Dm644 "$srcdir/usr/share/licenses/wroom/LICENSE" "$pkgdir/usr/share/licenses/wroom/LICENSE"
+  install -Dm644 "$srcdir/usr/share/doc/wroom/README.md" "$pkgdir/usr/share/doc/wroom/README.md"
+}
