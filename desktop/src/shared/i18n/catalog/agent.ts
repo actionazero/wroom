@@ -527,4 +527,12 @@ export default {
   "Copier un lien permettant à un tiers de modifier l'état de cet espace (édition collaborative).": "Copy a link allowing someone else to edit this space's state (collaborative editing).",
   "Partager en édition": "Share for editing",
   "Partagé (édition)": "Shared (editing)",
+  "Photo produit packshot": "Product packshot photo",
+  "Photo produit professionnelle en packshot : objet mis en valeur sur fond studio épuré, éclairage doux, ombre réaliste, haute définition, format e-commerce": "Professional product packshot photo: object highlighted on a clean studio background, soft lighting, realistic shadow, high definition, e-commerce format",
+  "Essai virtuel vêtement": "Virtual clothing try-on",
+  "Essai virtuel réaliste : la personne porte le vêtement de la photo de référence, même posture, même éclairage, plis et matière fidèles, fond neutre": "Realistic virtual try-on: the person wears the garment from the reference photo, same pose and lighting, faithful folds and fabric, neutral background",
+  "Portrait studio": "Studio portrait",
+  "Portrait studio réaliste, éclairage Rembrandt, fond gris dégradé, objectif 85 mm, détails de peau naturels, regard direct": "Realistic studio portrait, Rembrandt lighting, grey gradient background, 85 mm lens, natural skin details, direct gaze",
+  "Mini-film 3 scènes": "3-scene short film",
+  "Court métrage en 3 scènes cohérentes : plan large d'ouverture, scène d'action au centre, plan de clôture émotionnel ; même personnage, même style visuel, mouvements de caméra fluides, audio synchronisé si disponible": "Short film in 3 coherent scenes: wide opening shot, action scene in the middle, emotional closing shot; same character and visual style, smooth camera moves, synchronized audio if available",
 } satisfies Catalog;

@@ -1,4 +1,4 @@
-import { ArrowDown, Coffee, Film, Mountain, Waves } from "lucide-react";
+import { ArrowDown, Camera, Clapperboard, Coffee, Film, Mountain, Package, Shirt, Waves } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatDate } from "@shared/format";
 import type { ExtendChain } from "@shared/types";
@@ -21,6 +21,10 @@ const SUGGESTIONS = [
   { icon: Mountain, title: "Núi trong sương", prompt: "Dãy núi phủ sương lúc bình minh, ánh sáng hồng nhạt, phong cách tranh màu nước tối giản", kind: "image" as const },
   { icon: Waves, title: "Sóng biển buổi sớm", prompt: "Những con sóng nhỏ vỗ vào bờ cát lúc bình minh, máy quay đứng yên, chuyển động chậm", kind: "video" as const },
   { icon: Film, title: "Phố đêm sau mưa", prompt: "Con phố nhỏ sau cơn mưa ban đêm, đèn neon phản chiếu trên mặt đường ướt, máy quay lướt chậm về phía trước", kind: "video" as const },
+  { icon: Package, title: "Photo produit packshot", prompt: "Photo produit professionnelle en packshot : objet mis en valeur sur fond studio épuré, éclairage doux, ombre réaliste, haute définition, format e-commerce", kind: "image" as const },
+  { icon: Shirt, title: "Essai virtuel vêtement", prompt: "Essai virtuel réaliste : la personne porte le vêtement de la photo de référence, même posture, même éclairage, plis et matière fidèles, fond neutre", kind: "image" as const },
+  { icon: Camera, title: "Portrait studio", prompt: "Portrait studio réaliste, éclairage Rembrandt, fond gris dégradé, objectif 85 mm, détails de peau naturels, regard direct", kind: "image" as const },
+  { icon: Clapperboard, title: "Mini-film 3 scènes", prompt: "Court métrage en 3 scènes cohérentes : plan large d'ouverture, scène d'action au centre, plan de clôture émotionnel ; même personnage, même style visuel, mouvements de caméra fluides, audio synchronisé si disponible", kind: "video" as const },
 ];
 
 export function Studio({ agent = false }: { agent?: boolean } = {}) {
