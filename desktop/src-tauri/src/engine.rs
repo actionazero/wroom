@@ -463,7 +463,7 @@ fn finish_task(db: &mut Db, job: &Job, ok: bool, error: Option<&str>, events: &m
 }
 
 
-fn desktop_notify(enabled: bool, lang: &str, kind: &str, detail: &str) {
+pub fn desktop_notify(enabled: bool, lang: &str, kind: &str, detail: &str) {
     if !enabled {
         return;
     }

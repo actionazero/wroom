@@ -1,0 +1,202 @@
+// Shared types for the agent platform (agent runs, goals, workflows, connectors, MCP, audit).
+export interface AgentApproval {
+  id: string;
+  kind?: "computer" | "agent" | string;
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface AgentPlan {
+  steps: string[];
+  current?: number;
+  note?: string;
+}
+
+export interface AgentToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface AgentMessage {
+  id?: number;
+  sessionId?: string;
+  runId?: string | null;
+  role: "user" | "assistant" | "tool" | "system";
+  content: string;
+  toolCalls?: AgentToolCall[] | null;
+  toolCallId?: string | null;
+  toolName?: string | null;
+  createdAt?: number;
+}
+
+export interface AgentRun {
+  id: string;
+  sessionId: string;
+  goal: string;
+  status: "running" | "completed" | "failed" | "cancelled" | string;
+  source: string;
+  providerId?: string | null;
+  model?: string | null;
+  origin?: string | null;
+  plan?: AgentPlan | null;
+  result?: string | null;
+  error?: string | null;
+  steps: number;
+  createdAt: number;
+  endedAt?: number | null;
+}
+
+export interface AgentSession {
+  id: string;
+  title: string;
+  employeeId?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  messageCount?: number;
+}
+
+export interface AgentTool {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  policy?: "allow" | "ask" | "deny";
+  skillId?: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts: number;
+  runId?: string | null;
+  sessionId?: string | null;
+  kind: string;
+  tool?: string | null;
+  arguments?: unknown;
+  decision?: string | null;
+  status: string;
+  result?: string | null;
+  durationMs?: number | null;
+}
+
+export interface GoalMilestone {
+  text: string;
+  done?: boolean;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  description: string;
+  status: "active" | "paused" | "done" | "archived" | string;
+  progress: number;
+  milestones: GoalMilestone[];
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface Workflow {
+  id: string;
+  name: string;
+  enabled: boolean;
+  triggerKind: "manual" | "interval" | "daily" | "cron" | "rss" | "webhook" | string;
+  triggerConfig: Record<string, unknown>;
+  prompt: string;
+  sessionId?: string | null;
+  lastRunAt?: number | null;
+  lastStatus?: string | null;
+  lastError?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface ConnectorKindField {
+  name: string;
+  label: string;
+  secret?: boolean;
+  required?: boolean;
+  type?: string;
+}
+
+export interface ConnectorKind {
+  kind: string;
+  label: string;
+  description: string;
+  fields: ConnectorKindField[];
+}
+
+export interface Connector {
+  id: string;
+  kind: string;
+  label: string;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  secretsSet?: string[];
+  lastCheck?: number | null;
+  lastError?: string | null;
+}
+
+export interface McpServer {
+  id: string;
+  label: string;
+  transport: "http" | "stdio" | string;
+  url?: string | null;
+  command?: string | null;
+  args?: unknown;
+  env?: Record<string, unknown>;
+  hasHeaders?: boolean;
+  enabled: boolean;
+  status?: string | null;
+  lastError?: string | null;
+  toolCount?: number;
+}
+
+export interface SkillTool {
+  id: string;
+  name: string;
+  description: string;
+  language: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface AgentSettings {
+  maxSteps: number;
+  heartbeatEnabled: boolean;
+  heartbeatIntervalMin: number;
+  heartbeatQuietStart: string;
+  heartbeatQuietEnd: string;
+  searxUrl: string;
+  embeddingModel: string;
+  voiceModelPath: string;
+  voicePiperModel: string;
+  voiceLang: "fr" | "en" | string;
+  browserPort: number;
+  allowUnsandboxed: boolean;
+  inboundWebhookSecret: string;
+}
+
+export interface BrowserStatus {
+  running: boolean;
+  port: number;
+  browser?: string | null;
+  profileDir: string;
+  binary?: string | null;
+  title?: string;
+  url?: string;
+}
+
+export interface VoiceStatus {
+  whisperBinary: string | null;
+  ttsBinary: string | null;
+  recorderBinary: string | null;
+  modelPath: string | null;
+  defaultModelPath: string;
+  canTranscribe: boolean;
+  canRecord: boolean;
+  canSpeak: boolean;
+}
+
+export interface AgentEvent {
+  type: string;
+  payload: unknown;
+}

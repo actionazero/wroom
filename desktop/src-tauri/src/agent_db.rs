@@ -1,0 +1,722 @@
+//! SQLite store for the agent platform: sessions, messages, runs, audit log, goals,
+//! workflows, connectors, MCP servers, custom skills and long-term memories.
+//! One connection is opened per operation (WAL + busy timeout) so every task can access it safely.
+use crate::models::now_ms;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct AgentStore {
+    pub path: PathBuf,
+}
+
+fn s(v: Value) -> String {
+    serde_json::to_string(&v).unwrap_or_else(|_| "null".into())
+}
+
+fn sv(v: &Value) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "null".into())
+}
+
+fn parse(text: String) -> Value {
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+impl AgentStore {
+    pub fn new(data_dir: &Path) -> Self {
+        AgentStore { path: data_dir.join("agent.db") }
+    }
+
+    pub fn conn(&self) -> Result<Connection, String> {
+        let conn = Connection::open(&self.path).map_err(|e| format!("SQLite : {e}"))?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;").map_err(|e| format!("SQLite : {e}"))?;
+        Ok(conn)
+    }
+
+    pub fn init(&self) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = self.conn()?;
+        conn.execute_batch(
+            r#"
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, employee_id TEXT,
+  provider_id TEXT, model TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT,
+  role TEXT NOT NULL, content TEXT NOT NULL DEFAULT '',
+  tool_calls TEXT, tool_call_id TEXT, tool_name TEXT, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, goal TEXT NOT NULL,
+  status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'ui',
+  provider_id TEXT, model TEXT, reply_to TEXT, origin TEXT,
+  plan TEXT, result TEXT, error TEXT, steps INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, run_id TEXT, session_id TEXT,
+  kind TEXT NOT NULL, tool TEXT, arguments TEXT, decision TEXT, status TEXT NOT NULL,
+  result TEXT, duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts DESC);
+CREATE TABLE IF NOT EXISTS tool_policies (tool TEXT PRIMARY KEY, policy TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS connectors (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, config TEXT NOT NULL DEFAULT '{}',
+  enabled INTEGER NOT NULL DEFAULT 1, last_check INTEGER, last_error TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  id TEXT PRIMARY KEY, label TEXT NOT NULL, transport TEXT NOT NULL DEFAULT 'http',
+  url TEXT, command TEXT, args TEXT, env TEXT, headers_present INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1, status TEXT, last_error TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_tools (
+  server_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT, schema TEXT,
+  PRIMARY KEY (server_id, name)
+);
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL, language TEXT NOT NULL,
+  code TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goals (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active', progress INTEGER NOT NULL DEFAULT 0,
+  milestones TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+  trigger_kind TEXT NOT NULL, trigger_config TEXT NOT NULL DEFAULT '{}',
+  prompt TEXT NOT NULL, session_id TEXT, trigger_state TEXT,
+  last_run_at INTEGER, last_status TEXT, last_error TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, text TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '', embedding TEXT
+);
+"#,
+        )
+        .map_err(|e| format!("SQLite init : {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ kv
+    pub fn kv_get(&self, key: &str) -> Option<String> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT value FROM kv WHERE key = ?1", params![key], |r| r.get::<_, String>(0)).ok()
+    }
+
+    pub fn kv_set(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.conn()?;
+        conn.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ sessions & messages
+    pub fn session_create(&self, title: &str, employee_id: Option<&str>) -> Result<String, String> {
+        let id = format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let now = now_ms();
+        let conn = self.conn()?;
+        conn.execute("INSERT INTO sessions(id,title,employee_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)", params![id, title, employee_id, now]).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn session_touch(&self, id: &str, title: Option<&str>) -> Result<(), String> {
+        let conn = self.conn()?;
+        match title {
+            Some(t) if !t.trim().is_empty() => {
+                conn.execute("UPDATE sessions SET updated_at=?2, title=CASE WHEN title='' OR title='Nouvelle conversation' THEN ?3 ELSE title END WHERE id=?1", params![id, now_ms(), t]).map_err(|e| e.to_string())?;
+            }
+            _ => {
+                conn.execute("UPDATE sessions SET updated_at=?2 WHERE id=?1", params![id, now_ms()]).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn session_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,title,employee_id,provider_id,model,created_at,updated_at FROM sessions WHERE id=?1", params![id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
+                "employeeId": r.get::<_, Option<String>>(2)?, "providerId": r.get::<_, Option<String>>(3)?,
+                "model": r.get::<_, Option<String>>(4)?, "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?
+            }))
+        }).ok()
+    }
+
+    pub fn sessions_list(&self, limit: i64) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT s.id,s.title,s.employee_id,s.created_at,s.updated_at,(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n FROM sessions s ORDER BY s.updated_at DESC LIMIT ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 200)], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
+                    "employeeId": r.get::<_, Option<String>>(2)?, "createdAt": r.get::<_, i64>(3)?,
+                    "updatedAt": r.get::<_, i64>(4)?, "messageCount": r.get::<_, i64>(5)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|x| x.ok()).collect())
+    }
+
+    pub fn session_delete(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM messages WHERE session_id=?1", params![id]).map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM runs WHERE session_id=?1", params![id]).map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM sessions WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn message_add(&self, session_id: &str, run_id: Option<&str>, role: &str, content: &str, tool_calls: Option<&Value>, tool_call_id: Option<&str>, tool_name: Option<&str>) -> Result<i64, String> {
+        let conn = self.conn()?;
+        let tc = tool_calls.map(sv);
+        conn.execute(
+            "INSERT INTO messages(session_id,run_id,role,content,tool_calls,tool_call_id,tool_name,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![session_id, run_id, role, content, tc, tool_call_id, tool_name, now_ms()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn messages_list(&self, session_id: &str, run_id: Option<&str>) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
+            let tc: Option<String> = r.get(4)?;
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?, "sessionId": r.get::<_, String>(1)?, "runId": r.get::<_, Option<String>>(2)?,
+                "role": r.get::<_, String>(3)?, "content": r.get::<_, String>(5)?,
+                "toolCalls": tc.map(parse).unwrap_or(Value::Null), "toolCallId": r.get::<_, Option<String>>(6)?,
+                "toolName": r.get::<_, Option<String>>(7)?, "createdAt": r.get::<_, i64>(8)?
+            }))
+        };
+        let mut out = Vec::new();
+        if let Some(rid) = run_id {
+            let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,created_at FROM messages WHERE session_id=?1 AND (run_id=?2 OR run_id IS NULL) ORDER BY id ASC").map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![session_id, rid], map_row).map_err(|e| e.to_string())?;
+            for x in rows.flatten() {
+                out.push(x);
+            }
+        } else {
+            let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,created_at FROM messages WHERE session_id=?1 ORDER BY id ASC").map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![session_id], map_row).map_err(|e| e.to_string())?;
+            for x in rows.flatten() {
+                out.push(x);
+            }
+        }
+        Ok(out)
+    }
+
+    // ------------------------------------------------------------ runs
+    pub fn run_create(&self, session_id: &str, goal: &str, source: &str, provider_id: Option<&str>, model: Option<&str>, reply_to: Option<&Value>, origin: Option<&str>) -> Result<String, String> {
+        let id = format!("run_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO runs(id,session_id,goal,status,source,provider_id,model,reply_to,origin,created_at) VALUES(?1,?2,?3,'running',?4,?5,?6,?7,?8,?9)",
+            params![id, session_id, goal, source, provider_id, model, reply_to.map(sv), origin, now_ms()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn run_update(&self, id: &str, fields: &[(&str, Value)]) -> Result<(), String> {
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let allowed = ["status", "plan", "result", "error", "steps", "ended_at", "provider_id", "model"];
+        let mut sets = Vec::new();
+        let mut vals: Vec<rusqlite::types::Value> = Vec::new();
+        for (k, v) in fields {
+            if !allowed.contains(k) {
+                continue;
+            }
+            sets.push(format!("{k}=?"));
+            vals.push(match v {
+                Value::Null => rusqlite::types::Value::Null,
+                Value::Number(n) => rusqlite::types::Value::Integer(n.as_i64().unwrap_or(0)),
+                Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+                other => rusqlite::types::Value::Text(other.to_string()),
+            });
+        }
+        if sets.is_empty() {
+            return Ok(());
+        }
+        vals.push(rusqlite::types::Value::Text(id.to_string()));
+        let sql = format!("UPDATE runs SET {} WHERE id=?", sets.join(", "));
+        let conn = self.conn()?;
+        conn.execute(&sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn run_cancel(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn.execute("UPDATE runs SET status='cancelled', ended_at=?2 WHERE id=?1 AND status IN ('running','queued')", params![id, now_ms()]).map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    pub fn run_cancelled(&self, id: &str) -> bool {
+        let Ok(conn) = self.conn() else { return false };
+        let st: Option<String> = conn.query_row("SELECT status FROM runs WHERE id=?1", params![id], |r| r.get(0)).optional().ok().flatten();
+        st.as_deref() == Some("cancelled")
+    }
+
+    pub fn run_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,created_at,ended_at FROM runs WHERE id=?1", params![id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "sessionId": r.get::<_, String>(1)?, "goal": r.get::<_, String>(2)?,
+                "status": r.get::<_, String>(3)?, "source": r.get::<_, String>(4)?,
+                "providerId": r.get::<_, Option<String>>(5)?, "model": r.get::<_, Option<String>>(6)?,
+                "replyTo": r.get::<_, Option<String>>(7)?.map(parse).unwrap_or(Value::Null),
+                "origin": r.get::<_, Option<String>>(8)?, "plan": r.get::<_, Option<String>>(9)?.map(parse).unwrap_or(Value::Null),
+                "result": r.get::<_, Option<String>>(10)?, "error": r.get::<_, Option<String>>(11)?,
+                "steps": r.get::<_, i64>(12)?, "createdAt": r.get::<_, i64>(13)?, "endedAt": r.get::<_, Option<i64>>(14)?
+            }))
+        }).optional().ok().flatten()
+    }
+
+    pub fn runs_list(&self, session_id: Option<&str>, limit: i64, active_only: bool) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let limit = limit.clamp(1, 200);
+        let mut stmt = conn
+            .prepare("SELECT id,session_id,goal,status,source,provider_id,model,origin,plan,result,error,steps,created_at,ended_at FROM runs WHERE (?1 IS NULL OR session_id=?1) AND (?2=0 OR status='running') ORDER BY created_at DESC LIMIT ?3")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![session_id, if active_only { 1 } else { 0 }, limit], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "sessionId": r.get::<_, String>(1)?, "goal": r.get::<_, String>(2)?,
+                    "status": r.get::<_, String>(3)?, "source": r.get::<_, String>(4)?,
+                    "providerId": r.get::<_, Option<String>>(5)?, "model": r.get::<_, Option<String>>(6)?,
+                    "origin": r.get::<_, Option<String>>(7)?, "plan": r.get::<_, Option<String>>(8)?.map(parse).unwrap_or(Value::Null),
+                    "result": r.get::<_, Option<String>>(9)?, "error": r.get::<_, Option<String>>(10)?,
+                    "steps": r.get::<_, i64>(11)?, "createdAt": r.get::<_, i64>(12)?, "endedAt": r.get::<_, Option<i64>>(13)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|x| x.ok()).collect())
+    }
+
+    // ------------------------------------------------------------ audit
+    pub fn audit_add(&self, run_id: Option<&str>, session_id: Option<&str>, kind: &str, tool: Option<&str>, arguments: Option<&Value>, decision: Option<&str>, status: &str, result: Option<&str>, duration_ms: Option<i64>) {
+        if let Ok(conn) = self.conn() {
+            let _ = conn.execute(
+                "INSERT INTO audit(ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![now_ms(), run_id, session_id, kind, tool, arguments.map(sv), decision, status, result.map(|r| r.chars().take(4000).collect::<String>()), duration_ms],
+            );
+        }
+    }
+
+    pub fn audit_list(&self, limit: i64, tool: Option<&str>, status: Option<&str>) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT id,ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms FROM audit WHERE (?1 IS NULL OR tool=?1) AND (?2 IS NULL OR status=?2) ORDER BY id DESC LIMIT ?3")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![tool, status, limit.clamp(1, 1000)], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "runId": r.get::<_, Option<String>>(2)?,
+                    "sessionId": r.get::<_, Option<String>>(3)?, "kind": r.get::<_, String>(4)?,
+                    "tool": r.get::<_, Option<String>>(5)?, "arguments": r.get::<_, Option<String>>(6)?.map(parse).unwrap_or(Value::Null),
+                    "decision": r.get::<_, Option<String>>(7)?, "status": r.get::<_, String>(8)?,
+                    "result": r.get::<_, Option<String>>(9)?, "durationMs": r.get::<_, Option<i64>>(10)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|x| x.ok()).collect())
+    }
+
+    // ------------------------------------------------------------ policies
+    pub fn policies_all(&self) -> Vec<(String, String)> {
+        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT tool,policy FROM tool_policies") else { return Vec::new() };
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }
+
+    pub fn policy_get(&self, tool: &str) -> Option<String> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT policy FROM tool_policies WHERE tool=?1", params![tool], |r| r.get::<_, String>(0)).optional().ok().flatten()
+    }
+
+    pub fn policy_set(&self, tool: &str, policy: &str) -> Result<(), String> {
+        let conn = self.conn()?;
+        if policy == "default" {
+            conn.execute("DELETE FROM tool_policies WHERE tool=?1", params![tool]).map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("INSERT INTO tool_policies(tool,policy) VALUES(?1,?2) ON CONFLICT(tool) DO UPDATE SET policy=excluded.policy", params![tool, policy]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ connectors
+    pub fn connectors_list(&self, enabled_only: bool) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT id,kind,label,config,enabled,last_check,last_error,created_at,updated_at FROM connectors WHERE (?1=0 OR enabled=1) ORDER BY created_at ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![if enabled_only { 1 } else { 0 }], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?, "label": r.get::<_, String>(2)?,
+                    "config": parse(r.get::<_, String>(3)?), "enabled": r.get::<_, i64>(4)? != 0,
+                    "lastCheck": r.get::<_, Option<i64>>(5)?, "lastError": r.get::<_, Option<String>>(6)?,
+                    "createdAt": r.get::<_, i64>(7)?, "updatedAt": r.get::<_, i64>(8)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|x| x.ok()).collect())
+    }
+
+    pub fn connector_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,kind,label,config,enabled,last_check,last_error FROM connectors WHERE id=?1", params![id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?, "label": r.get::<_, String>(2)?,
+                "config": parse(r.get::<_, String>(3)?), "enabled": r.get::<_, i64>(4)? != 0,
+                "lastCheck": r.get::<_, Option<i64>>(5)?, "lastError": r.get::<_, Option<String>>(6)?
+            }))
+        }).optional().ok().flatten()
+    }
+
+    pub fn connector_save(&self, id: Option<&str>, kind: &str, label: &str, config: &Value, enabled: bool) -> Result<String, String> {
+        let conn = self.conn()?;
+        let now = now_ms();
+        let id = match id {
+            Some(x) if !x.is_empty() => x.to_string(),
+            _ => format!("con_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+        };
+        conn.execute(
+            "INSERT INTO connectors(id,kind,label,config,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)
+             ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,label=excluded.label,config=excluded.config,enabled=excluded.enabled,updated_at=excluded.updated_at",
+            params![id, kind, label, sv(config), if enabled { 1 } else { 0 }, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn connector_delete(&self, id: &str) -> Result<(), String> {
+        self.conn()?.execute("DELETE FROM connectors WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn connector_set_check(&self, id: &str, error: Option<&str>) {
+        if let Ok(conn) = self.conn() {
+            let _ = conn.execute("UPDATE connectors SET last_check=?2,last_error=?3 WHERE id=?1", params![id, now_ms(), error]);
+        }
+    }
+
+    // ------------------------------------------------------------ MCP servers
+    pub fn mcp_list(&self) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT id,label,transport,url,command,args,env,headers_present,enabled,status,last_error,created_at,updated_at FROM mcp_servers ORDER BY created_at ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "label": r.get::<_, String>(1)?, "transport": r.get::<_, String>(2)?,
+                    "url": r.get::<_, Option<String>>(3)?, "command": r.get::<_, Option<String>>(4)?,
+                    "args": r.get::<_, Option<String>>(5)?.map(parse).unwrap_or(json!([])),
+                    "env": r.get::<_, Option<String>>(6)?.map(parse).unwrap_or(json!({})),
+                    "hasHeaders": r.get::<_, i64>(7)? != 0, "enabled": r.get::<_, i64>(8)? != 0,
+                    "status": r.get::<_, Option<String>>(9)?, "lastError": r.get::<_, Option<String>>(10)?,
+                    "createdAt": r.get::<_, i64>(11)?, "updatedAt": r.get::<_, i64>(12)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|x| x.ok()).collect())
+    }
+
+    pub fn mcp_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,label,transport,url,command,args,env,headers_present,enabled FROM mcp_servers WHERE id=?1", params![id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "label": r.get::<_, String>(1)?, "transport": r.get::<_, String>(2)?,
+                "url": r.get::<_, Option<String>>(3)?, "command": r.get::<_, Option<String>>(4)?,
+                "args": r.get::<_, Option<String>>(5)?.map(parse).unwrap_or(json!([])),
+                "env": r.get::<_, Option<String>>(6)?.map(parse).unwrap_or(json!({})),
+                "hasHeaders": r.get::<_, i64>(7)? != 0, "enabled": r.get::<_, i64>(8)? != 0
+            }))
+        }).optional().ok().flatten()
+    }
+
+    pub fn mcp_save(&self, id: Option<&str>, label: &str, transport: &str, url: Option<&str>, command: Option<&str>, args: &Value, env: &Value, headers_present: bool, enabled: bool) -> Result<String, String> {
+        let conn = self.conn()?;
+        let now = now_ms();
+        let id = match id {
+            Some(x) if !x.is_empty() => x.to_string(),
+            _ => format!("mcp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+        };
+        conn.execute(
+            "INSERT INTO mcp_servers(id,label,transport,url,command,args,env,headers_present,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
+             ON CONFLICT(id) DO UPDATE SET label=excluded.label,transport=excluded.transport,url=excluded.url,command=excluded.command,args=excluded.args,env=excluded.env,headers_present=excluded.headers_present,enabled=excluded.enabled,updated_at=excluded.updated_at",
+            params![id, label, transport, url, command, sv(args), sv(env), if headers_present { 1 } else { 0 }, if enabled { 1 } else { 0 }, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn mcp_delete(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM mcp_tools WHERE server_id=?1", params![id]).map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM mcp_servers WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn mcp_set_status(&self, id: &str, status: &str, error: Option<&str>) {
+        if let Ok(conn) = self.conn() {
+            let _ = conn.execute("UPDATE mcp_servers SET status=?2,last_error=?3 WHERE id=?1", params![id, status, error]);
+        }
+    }
+
+    pub fn mcp_tools_replace(&self, server_id: &str, tools: &[(String, String, Value)]) -> Result<(), String> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM mcp_tools WHERE server_id=?1", params![server_id]).map_err(|e| e.to_string())?;
+        for (name, description, schema) in tools {
+            tx.execute("INSERT OR REPLACE INTO mcp_tools(server_id,name,description,schema) VALUES(?1,?2,?3,?4)", params![server_id, name, description, sv(schema)]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn mcp_tools_all(&self, server_id: &str) -> Vec<(String, String, Value)> {
+        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT name,COALESCE(description,''),COALESCE(schema,'{}') FROM mcp_tools WHERE server_id=?1") else { return Vec::new() };
+        let rows = stmt.query_map(params![server_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, parse(r.get::<_, String>(2)?)))).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }
+
+    // ------------------------------------------------------------ skills
+    pub fn skills_list(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT id,name,description,language,created_at,updated_at FROM skills ORDER BY name ASC") else { return Vec::new() };
+        let rows = stmt.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?, "language": r.get::<_, String>(3)?, "createdAt": r.get::<_, i64>(4)?, "updatedAt": r.get::<_, i64>(5)?}))).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }
+
+    pub fn skill_get(&self, name: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,name,description,language,code FROM skills WHERE name=?1", params![name], |r| {
+            Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?, "language": r.get::<_, String>(3)?, "code": r.get::<_, String>(4)?}))
+        }).optional().ok().flatten()
+    }
+
+    pub fn skill_save(&self, name: &str, description: &str, language: &str, code: &str) -> Result<String, String> {
+        let conn = self.conn()?;
+        let now = now_ms();
+        let existing_id: Option<String> = conn.query_row("SELECT id FROM skills WHERE name=?1", params![name], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+        let id = existing_id.clone().unwrap_or_else(|| format!("skl_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        conn.execute(
+            "INSERT INTO skills(id,name,description,language,code,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)
+             ON CONFLICT(name) DO UPDATE SET description=excluded.description,language=excluded.language,code=excluded.code,updated_at=excluded.updated_at",
+            params![id, name, description, language, code, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn skill_delete(&self, id: &str) -> Result<(), String> {
+        self.conn()?.execute("DELETE FROM skills WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ goals
+    pub fn goals_list(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT id,title,description,status,progress,milestones,created_at,updated_at FROM goals ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_at DESC") else { return Vec::new() };
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?,
+                "status": r.get::<_, String>(3)?, "progress": r.get::<_, i64>(4)?,
+                "milestones": parse(r.get::<_, String>(5)?), "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?
+            }))
+        }).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }
+
+    pub fn goal_get(&self, id: &str) -> Option<Value> {
+        self.goals_list().into_iter().find(|g| g["id"] == id)
+    }
+
+    pub fn goal_save(&self, id: Option<&str>, title: &str, description: &str, status: &str, progress: i64, milestones: &Value) -> Result<String, String> {
+        let conn = self.conn()?;
+        let now = now_ms();
+        let id = match id {
+            Some(x) if !x.is_empty() => x.to_string(),
+            _ => format!("goal_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+        };
+        conn.execute(
+            "INSERT INTO goals(id,title,description,status,progress,milestones,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title,description=excluded.description,status=excluded.status,progress=excluded.progress,milestones=excluded.milestones,updated_at=excluded.updated_at",
+            params![id, title, description, status, progress.clamp(0, 100), sv(milestones), now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn goal_delete(&self, id: &str) -> Result<(), String> {
+        self.conn()?.execute("DELETE FROM goals WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ workflows
+    pub fn workflows_list(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT id,name,enabled,trigger_kind,trigger_config,prompt,session_id,trigger_state,last_run_at,last_status,last_error,created_at,updated_at FROM workflows ORDER BY created_at ASC") else { return Vec::new() };
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "enabled": r.get::<_, i64>(2)? != 0,
+                "triggerKind": r.get::<_, String>(3)?, "triggerConfig": parse(r.get::<_, String>(4)?),
+                "prompt": r.get::<_, String>(5)?, "sessionId": r.get::<_, Option<String>>(6)?,
+                "lastRunAt": r.get::<_, Option<i64>>(8)?, "lastStatus": r.get::<_, Option<String>>(9)?, "lastError": r.get::<_, Option<String>>(10)?,
+                "createdAt": r.get::<_, i64>(11)?, "updatedAt": r.get::<_, i64>(12)?
+            }))
+        }).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }
+
+    pub fn workflow_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,name,enabled,trigger_kind,trigger_config,prompt,session_id,trigger_state,last_run_at,last_status,last_error FROM workflows WHERE id=?1", params![id], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "enabled": r.get::<_, i64>(2)? != 0,
+                "triggerKind": r.get::<_, String>(3)?, "triggerConfig": parse(r.get::<_, String>(4)?),
+                "prompt": r.get::<_, String>(5)?, "sessionId": r.get::<_, Option<String>>(6)?,
+                "triggerState": r.get::<_, Option<String>>(7)?.map(parse).unwrap_or(Value::Null),
+                "lastRunAt": r.get::<_, Option<i64>>(8)?, "lastStatus": r.get::<_, Option<String>>(9)?, "lastError": r.get::<_, Option<String>>(10)?
+            }))
+        }).optional().ok().flatten()
+    }
+
+    pub fn workflow_save(&self, id: Option<&str>, name: &str, enabled: bool, trigger_kind: &str, trigger_config: &Value, prompt: &str, session_id: Option<&str>) -> Result<String, String> {
+        let conn = self.conn()?;
+        let now = now_ms();
+        let id = match id {
+            Some(x) if !x.is_empty() => x.to_string(),
+            _ => format!("wf_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+        };
+        conn.execute(
+            "INSERT INTO workflows(id,name,enabled,trigger_kind,trigger_config,prompt,session_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,trigger_kind=excluded.trigger_kind,trigger_config=excluded.trigger_config,prompt=excluded.prompt,session_id=excluded.session_id,updated_at=excluded.updated_at",
+            params![id, name, if enabled { 1 } else { 0 }, trigger_kind, sv(trigger_config), prompt, session_id, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn workflow_delete(&self, id: &str) -> Result<(), String> {
+        self.conn()?.execute("DELETE FROM workflows WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn workflow_set_state(&self, id: &str, state: &Value) {
+        if let Ok(conn) = self.conn() {
+            let _ = conn.execute("UPDATE workflows SET trigger_state=?2 WHERE id=?1", params![id, s(state.clone())]);
+        }
+    }
+
+    pub fn workflow_mark_run(&self, id: &str, status: &str, error: Option<&str>, state: Option<&Value>) {
+        if let Ok(conn) = self.conn() {
+            if let Some(st) = state {
+                let _ = conn.execute("UPDATE workflows SET last_run_at=?2,last_status=?3,last_error=?4,trigger_state=?5 WHERE id=?1", params![id, now_ms(), status, error, s(st.clone())]);
+            } else {
+                let _ = conn.execute("UPDATE workflows SET last_run_at=?2,last_status=?3,last_error=?4 WHERE id=?1", params![id, now_ms(), status, error]);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ memories
+    pub fn memory_add(&self, text: &str, tags: &str, embedding: Option<&[f32]>) -> Result<i64, String> {
+        let conn = self.conn()?;
+        let emb: Option<String> = embedding.map(|e| serde_json::to_string(e).unwrap_or_default());
+        conn.execute("INSERT INTO memories(ts,text,tags,embedding) VALUES(?1,?2,?3,?4)", params![now_ms(), text, tags, emb]).map_err(|e| e.to_string())?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn memories_all(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT id,ts,text,tags,embedding FROM memories ORDER BY id DESC LIMIT 5000") else { return Vec::new() };
+        let rows = stmt.query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "text": r.get::<_, String>(2)?, "tags": r.get::<_, String>(3)?, "embedding": r.get::<_, Option<String>>(4)?.and_then(|s| serde_json::from_str::<Vec<f32>>(&s).ok())}))).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }
+
+    pub fn memory_delete(&self, id: i64) -> Result<(), String> {
+        self.conn()?.execute("DELETE FROM memories WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> AgentStore {
+        let base = std::env::temp_dir().join(format!("wroom-agentdb-{tag}-{}-{}", std::process::id(), now_ms()));
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        store
+    }
+
+    #[test]
+    fn sessions_runs_messages_audit_and_policies_roundtrip() {
+        let store = temp_store("crud");
+        let sid = store.session_create("Ma session", None).unwrap();
+        let rid = store.run_create(&sid, "Objectif", "ui", None, None, None, None).unwrap();
+        store.message_add(&sid, Some(&rid), "user", "bonjour", None, None, None).unwrap();
+        store.message_add(&sid, Some(&rid), "assistant", "", Some(&json!([{"id": "c1", "name": "t", "arguments": {}}])), None, None).unwrap();
+        store.message_add(&sid, Some(&rid), "tool", "ok", None, Some("c1"), Some("t")).unwrap();
+        let msgs = store.messages_list(&sid, Some(&rid)).unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[2]["toolName"], "t");
+        assert_eq!(store.run_cancelled(&rid), false);
+        store.run_update(&rid, &[("steps", json!(2)), ("status", json!("completed")), ("result", json!("fini"))]).unwrap();
+        let run = store.run_get(&rid).unwrap();
+        assert_eq!(run["status"], "completed");
+        assert_eq!(run["steps"], 2);
+        store.audit_add(Some(&rid), Some(&sid), "tool", Some("t"), Some(&json!({"a": 1})), Some("approved"), "ok", Some("résultat"), Some(12));
+        let audit = store.audit_list(10, Some("t"), Some("ok")).unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0]["tool"], "t");
+        store.policy_set("run_shell", "allow").unwrap();
+        assert_eq!(store.policy_get("run_shell").as_deref(), Some("allow"));
+        store.policy_set("run_shell", "default").unwrap();
+        assert!(store.policy_get("run_shell").is_none());
+        store.kv_set("maxSteps", "9").unwrap();
+        assert_eq!(store.kv_get("maxSteps").as_deref(), Some("9"));
+        assert!(store.run_cancel(&rid) == Ok(false));
+        store.session_delete(&sid).unwrap();
+        assert!(store.session_get(&sid).is_none());
+    }
+
+    #[test]
+    fn goals_workflows_skills_and_memories_roundtrip() {
+        let store = temp_store("gwsm");
+        let gid = store.goal_save(None, "Objectif test", "desc", "active", 25, &json!([{"text": "étape 1", "done": false}])).unwrap();
+        assert_eq!(store.goal_get(&gid).unwrap()["progress"], 25);
+        let wid = store.workflow_save(None, "Routine", true, "interval", &json!({"intervalMinutes": 15}), "Résume", None).unwrap();
+        assert_eq!(store.workflow_get(&wid).unwrap()["triggerKind"], "interval");
+        store.workflow_set_state(&wid, &json!({"seen": ["a"]}));
+        assert_eq!(store.workflow_get(&wid).unwrap()["triggerState"]["seen"][0], "a");
+        store.skill_save("mon_outil", "desc", "bash", "echo ok").unwrap();
+        assert_eq!(store.skill_get("mon_outil").unwrap()["language"], "bash");
+        store.skill_delete(&store.skill_get("mon_outil").unwrap()["id"].as_str().unwrap()).unwrap();
+        assert!(store.skill_get("mon_outil").is_none());
+        let mid = store.memory_add("Wroom est local-first", "notes", Some(&[1.0, 0.0])).unwrap();
+        assert!(mid > 0);
+        assert_eq!(store.memories_all().len(), 1);
+        store.memory_delete(mid).unwrap();
+        assert!(store.memories_all().is_empty());
+    }
+}

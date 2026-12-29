@@ -1,6 +1,6 @@
 # Maintainer: Action Azero <actionazero@users.noreply.github.com>
 pkgname=wroom
-pkgver=0.4.1
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Studio IA local-first : images, vidéos, chat et employés IA (Ollama, OpenRouter, DeepSeek, NVIDIA)"
 arch=('x86_64')
@@ -21,6 +21,8 @@ depends=(
   'gst-plugins-bad'
   'gst-plugins-ugly'
   'gst-libav'
+  'bubblewrap'
+  'python'
 )
 optdepends=(
   'ollama: chat et employés IA en local'
@@ -31,6 +33,10 @@ optdepends=(
   'ydotool: clavier et pointeur Computer Use (KDE Plasma ou repli)'
   'spectacle: capture d’écran Computer Use (KDE Plasma)'
   'xdg-desktop-portal-hyprland: portails et dialogues de fichiers sous Hyprland'
+  'chromium: navigateur piloté par l’agent (CDP)'
+  'tesseract: OCR des images'
+  'whisper-cpp: transcription vocale locale (modèle ggml-base.bin)'
+  'espeak-ng: synthèse vocale locale'
 )
 source=("wroom-$pkgver.tar.gz")
 sha256sums=('SKIP')

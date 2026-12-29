@@ -15,7 +15,12 @@ export type RouteMatch =
   | { name: "settings"; tab: string }
   | { name: "guide"; slug?: string }
   /** Build 4.0 — /employees · /employees/tasks[/:code] (every task) · /employees/:id[/tasks/:code]. */
-  | { name: "employees"; id?: string; tab?: "tasks"; taskCode?: string };
+  | { name: "employees"; id?: string; tab?: "tasks"; taskCode?: string }
+  | { name: "agent" }
+  | { name: "goals" }
+  | { name: "automations" }
+  | { name: "connectors" }
+  | { name: "activity" };
 
 export const NAV = [
   { route: "/studio", label: "Studio", key: "1" },
@@ -25,6 +30,11 @@ export const NAV = [
   { route: "/accounts", label: "Fournisseurs", key: "5" },
   // Build 4.0: employees sit next to the accounts they work on; the shortcut is a new one so Ctrl+1…7 keep their places.
   { route: "/employees", label: "Nhân viên", key: "8" },
+  { route: "/agent", label: "Agent", key: "9" },
+  { route: "/goals", label: "Objectifs", key: "0" },
+  { route: "/automations", label: "Automatisations", key: "" },
+  { route: "/connectors", label: "Connecteurs", key: "" },
+  { route: "/activity", label: "Activité", key: "" },
   { route: "/settings/general", label: "Cài đặt", key: "6" },
   // Build 3.0 R3-APP.1: the Guide is the 7th item, below Settings, so Ctrl+1…6 keep their places.
   { route: "/guide", label: "Hướng dẫn", key: "7" },
@@ -53,6 +63,16 @@ export function match(route: string): RouteMatch {
       return { name: "settings", tab: b || "general" };
     case "guide":
       return b ? { name: "guide", slug: b } : { name: "guide" };
+    case "agent":
+      return { name: "agent" };
+    case "goals":
+      return { name: "goals" };
+    case "automations":
+      return { name: "automations" };
+    case "connectors":
+      return { name: "connectors" };
+    case "activity":
+      return { name: "activity" };
     case "employees":
       // An employee id starts with `em_`, so "tasks" in its place can only be the list of every task.
       if (b === "tasks") return { name: "employees", tab: "tasks", taskCode: c };

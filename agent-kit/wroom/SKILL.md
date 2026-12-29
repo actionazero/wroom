@@ -40,6 +40,10 @@ Computer Use lets you take screenshots and drive the keyboard and pointer on the
 4. With the default « ask » approval scope, every action waits for the user to allow it in the Wroom window (up to 120 s). Tell the user what you are about to do. Never loop actions blindly; check the result with a new screenshot.
 5. X11 is not supported. Keep coordinates within the screen dimensions reported by the screenshot.
 
+## Agent platform (tools, goals, workflows)
+
+Wroom has a full local agent loop (tool calling on Ollama/OpenAI-compatible providers) with web, files, sandbox, browser, documents, connectors, MCP client and audit. Use `wroom_agent_run` (staff scope) to start a run with a goal, then poll `wroom_agent_status { run_id }` until `completed`, `failed` or `cancelled`. Sensitive tools wait for user approval in the Wroom window. Read `wroom_audit`, `wroom_goal_list` / `wroom_goal_add`, `wroom_workflow_list` / `wroom_workflow_run` to manage goals and automations. REST equivalents: `POST /v1/agent/runs`, `GET /v1/agent/runs/{id}`, `GET /v1/agent/tools`, `GET /v1/agent/audit`, `GET/POST /v1/goals`, `GET/POST /v1/workflows`, `POST /v1/workflows/{id}/run`, `POST /v1/hooks/{secret}`.
+
 ## REST API
 
 - Base: `http://127.0.0.1:47821/v1` · MCP: `http://127.0.0.1:47821/mcp`

@@ -59,6 +59,7 @@ pub struct AppState {
     pub api_port_bound: std::sync::atomic::AtomicU16,
     pub pulls: tokio::sync::Mutex<HashMap<String, Value>>,
     pub approvals: std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    pub agent: crate::agent_db::AgentStore,
     pub started: std::time::Instant,
 }
 
@@ -130,6 +131,8 @@ impl AppState {
             }
         }
         let _ = fs::create_dir_all(&db.settings.library_dir);
+        let agent = crate::agent_db::AgentStore::new(&paths.data_dir);
+        let _ = agent.init();
         AppState {
             db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
             paths,
@@ -138,6 +141,7 @@ impl AppState {
             api_port_bound: std::sync::atomic::AtomicU16::new(0),
             pulls: tokio::sync::Mutex::new(HashMap::new()),
             approvals: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            agent,
             started: std::time::Instant::now(),
         }
     }

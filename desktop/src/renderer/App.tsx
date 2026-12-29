@@ -23,6 +23,11 @@ import { Queue } from "./screens/Queue";
 import { Settings } from "./screens/Settings";
 import { Studio } from "./screens/Studio";
 import { Guide } from "./screens/Guide";
+import { Agent } from "./screens/Agent";
+import { Goals } from "./screens/Goals";
+import { Automations } from "./screens/Automations";
+import { Connectors } from "./screens/Connectors";
+import { Activity } from "./screens/Activity";
 import { Employees } from "./screens/Employees";
 import { t } from "@shared/i18n";
 
@@ -190,6 +195,21 @@ export function App() {
       break;
     case "employees":
       view = <Employees />;
+      break;
+    case "agent":
+      view = <Agent />;
+      break;
+    case "goals":
+      view = <Goals />;
+      break;
+    case "automations":
+      view = <Automations />;
+      break;
+    case "connectors":
+      view = <Connectors />;
+      break;
+    case "activity":
+      view = <Activity />;
       break;
     default:
       view = <Studio />;

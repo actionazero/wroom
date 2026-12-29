@@ -1,0 +1,791 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { CheckCircle2, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
+import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, SkillTool, VoiceStatus } from "@shared/agent";
+import { t } from "@shared/i18n";
+import { call } from "../lib/api";
+import { pushToast, useUi } from "../lib/store";
+import { Confirm, Dialog } from "../components/Overlay";
+import { Button, Field, IconButton, Pill, SectionTitle, Segmented, Spinner, Switch, TextInput } from "../components/ui";
+
+type Tab = "connectors" | "mcp" | "tools" | "runtime";
+
+interface ConnectorForm {
+  id?: string;
+  kind: string;
+  label: string;
+  enabled: boolean;
+  fields: Record<string, string>;
+}
+
+function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boolean; kinds: ConnectorKind[]; initial: ConnectorForm; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState<ConnectorForm>(initial);
+  const [busy, setBusy] = useState(false);
+  const schema = kinds.find((k) => k.kind === form.kind);
+
+  useEffect(() => {
+    if (open) setForm(initial);
+  }, [open, initial]);
+
+  const save = async () => {
+    const kind = kinds.find((k) => k.kind === form.kind);
+    if (!kind) return;
+    const config: Record<string, unknown> = {};
+    const secrets: Record<string, string> = {};
+    for (const f of kind.fields) {
+      const val = form.fields[f.name] ?? "";
+      if (f.secret) {
+        if (val.trim()) secrets[f.name] = val.trim();
+      } else if (f.type === "boolean") {
+        config[f.name] = val === "true";
+      } else if (val.trim()) {
+        config[f.name] = val.trim();
+      }
+    }
+    setBusy(true);
+    try {
+      await call("connector.save", { id: form.id, kind: form.kind, label: form.label.trim() || kind.label, config, secrets, enabled: form.enabled });
+      pushToast({ tone: "ok", title: t("Connecteur enregistré") }, 2500);
+      onSaved();
+      onClose();
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 6000);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={form.id ? t("Modifier le connecteur") : t("Nouveau connecteur")}
+      width={560}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Annuler")}</Button>
+          <Button variant="primary" loading={busy} onClick={() => void save()}>{t("Enregistrer")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        {!form.id && (
+          <Field label={t("Type de connecteur")} htmlFor="con-kind">
+            <select
+              id="con-kind"
+              value={form.kind}
+              onChange={(e) => {
+                const k = kinds.find((x) => x.kind === e.target.value);
+                const fields: Record<string, string> = {};
+                for (const f of k?.fields ?? []) fields[f.name] = f.type === "boolean" ? "true" : "";
+                setForm({ ...form, kind: e.target.value, label: "", fields });
+              }}
+              className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink"
+            >
+              {kinds.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
+            </select>
+          </Field>
+        )}
+        {schema && <p className="-mt-1 text-sm text-ink-2">{schema.description}</p>}
+        <Field label={t("Nom")} htmlFor="con-label">
+          <TextInput id="con-label" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder={schema?.label} />
+        </Field>
+        {schema?.fields.map((f) => (
+          <Field key={f.name} label={`${f.label}${f.required ? " *" : ""}`} htmlFor={`con-${f.name}`}>
+            {f.type === "boolean" ? (
+              <select id={`con-${f.name}`} value={form.fields[f.name] ?? "true"} onChange={(e) => setForm({ ...form, fields: { ...form.fields, [f.name]: e.target.value } })} className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink">
+                <option value="true">{t("Oui")}</option>
+                <option value="false">{t("Non")}</option>
+              </select>
+            ) : (
+              <TextInput
+                id={`con-${f.name}`}
+                type={f.secret ? "password" : "text"}
+                value={form.fields[f.name] ?? ""}
+                onChange={(e) => setForm({ ...form, fields: { ...form.fields, [f.name]: e.target.value } })}
+                placeholder={f.secret && form.id ? t("Laisser vide pour conserver le secret") : f.label}
+                autoComplete="off"
+              />
+            )}
+          </Field>
+        ))}
+        <label className="flex items-center gap-2 text-sm text-ink-2">
+          <Switch label={t("Activé")} checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
+          {t("Connecteur activé")}
+        </label>
+      </div>
+    </Dialog>
+  );
+}
+
+interface McpForm {
+  id?: string;
+  label: string;
+  transport: string;
+  url: string;
+  command: string;
+  args: string;
+  env: string;
+  headers: string;
+  enabled: boolean;
+}
+
+const EMPTY_MCP: McpForm = { label: "", transport: "http", url: "", command: "", args: "", env: "", headers: "", enabled: true };
+
+function McpDialog({ open, initial, onClose, onSaved }: { open: boolean; initial: McpForm; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState<McpForm>(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setForm(initial);
+      setError(null);
+    }
+  }, [open, initial]);
+
+  const save = async () => {
+    if (!form.label.trim()) {
+      setError(t("Le nom est requis."));
+      return;
+    }
+    let args: unknown = [];
+    if (form.args.trim()) {
+      try {
+        args = JSON.parse(form.args);
+      } catch {
+        args = form.args.split(/\s+/).filter(Boolean);
+      }
+    }
+    let env: unknown = {};
+    if (form.env.trim()) {
+      try {
+        env = JSON.parse(form.env);
+      } catch {
+        setError(t("Le champ env doit être un objet JSON."));
+        return;
+      }
+    }
+    let headers: unknown = undefined;
+    if (form.headers.trim()) {
+      try {
+        headers = JSON.parse(form.headers);
+      } catch {
+        setError(t("Le champ headers doit être un objet JSON."));
+        return;
+      }
+    } else if (!form.id) {
+      headers = {};
+    }
+    setBusy(true);
+    try {
+      const res = await call<{ id: string; tools?: number; error?: string }>("mcpServer.save", {
+        id: form.id,
+        label: form.label.trim(),
+        transport: form.transport,
+        url: form.url.trim() || undefined,
+        command: form.command.trim() || undefined,
+        args,
+        env,
+        headers,
+        enabled: form.enabled,
+      });
+      if (res.error) pushToast({ tone: "attention", title: t("Serveur enregistré, mais outils indisponibles"), body: res.error }, 7000);
+      else pushToast({ tone: "ok", title: t("Serveur MCP enregistré"), body: `${res.tools ?? 0} ${t("outil(s) découvert(s)")}` }, 4000);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={form.id ? t("Modifier le serveur MCP") : t("Nouveau serveur MCP")}
+      width={560}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Annuler")}</Button>
+          <Button variant="primary" loading={busy} onClick={() => void save()}>{t("Enregistrer")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Field label={t("Nom")} htmlFor="mcp-label">
+          <TextInput id="mcp-label" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder="Mon serveur MCP" />
+        </Field>
+        <Field label={t("Transport")} htmlFor="mcp-transport">
+          <select id="mcp-transport" value={form.transport} onChange={(e) => setForm({ ...form, transport: e.target.value })} className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink">
+            <option value="http">{t("HTTP (JSON-RPC)")}</option>
+            <option value="stdio">{t("stdio (commande locale)")}</option>
+          </select>
+        </Field>
+        {form.transport === "http" ? (
+          <>
+            <Field label={t("URL du serveur MCP")} htmlFor="mcp-url">
+              <TextInput id="mcp-url" value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="http://127.0.0.1:47821/mcp" />
+            </Field>
+            <Field label={t("En-têtes HTTP (objet JSON, secrets stockés au trousseau)")} htmlFor="mcp-headers">
+              <TextInput id="mcp-headers" type="password" value={form.headers} onChange={(e) => setForm({ ...form, headers: e.target.value })} placeholder='{"Authorization": "Bearer wsk_…"}' autoComplete="off" />
+            </Field>
+          </>
+        ) : (
+          <>
+            <Field label={t("Commande")} htmlFor="mcp-cmd">
+              <TextInput id="mcp-cmd" value={form.command} onChange={(e) => setForm({ ...form, command: e.target.value })} placeholder="npx" />
+            </Field>
+            <Field label={t("Arguments (tableau JSON ou séparés par des espaces)")} htmlFor="mcp-args">
+              <TextInput id="mcp-args" value={form.args} onChange={(e) => setForm({ ...form, args: e.target.value })} placeholder='["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]' />
+            </Field>
+            <Field label={t("Variables d'environnement (objet JSON)")} htmlFor="mcp-env">
+              <TextInput id="mcp-env" value={form.env} onChange={(e) => setForm({ ...form, env: e.target.value })} placeholder='{"KEY": "value"}' />
+            </Field>
+          </>
+        )}
+        <label className="flex items-center gap-2 text-sm text-ink-2">
+          <Switch label={t("Activé")} checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
+          {t("Serveur activé")}
+        </label>
+        {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+interface SkillForm {
+  name: string;
+  description: string;
+  language: string;
+  code: string;
+}
+
+const EMPTY_SKILL: SkillForm = { name: "", description: "", language: "bash", code: "#!/usr/bin/env bash\n# SKILL_INPUT contient l'entrée fournie par l'agent\necho \"$SKILL_INPUT\"\n" };
+
+function SkillDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState<SkillForm>(EMPTY_SKILL);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (open) {
+      setForm(EMPTY_SKILL);
+      setError(null);
+    }
+  }, [open]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await call("skill.save", { name: form.name, description: form.description, language: form.language, code: form.code });
+      pushToast({ tone: "ok", title: t("Outil personnalisé créé") }, 2500);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={t("Nouvel outil personnalisé")}
+      width={600}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Annuler")}</Button>
+          <Button variant="primary" loading={busy} onClick={() => void save()}>{t("Créer")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-ink-2">{t("Un outil personnalisé est un script exécuté dans la sandbox ; l'agent pourra l'appeler (soumis à approbation) et l'utilisateur peut aussi le gérer ici.")}</p>
+        <Field label={t("Nom (a-z, 0-9, _)")} htmlFor="skill-name">
+          <TextInput id="skill-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="resume_du_jour" />
+        </Field>
+        <Field label={t("Description")} htmlFor="skill-desc">
+          <TextInput id="skill-desc" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder={t("Ce que fait l'outil")} />
+        </Field>
+        <Field label={t("Langage")} htmlFor="skill-lang">
+          <select id="skill-lang" value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })} className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink">
+            <option value="bash">bash</option>
+            <option value="python">python</option>
+          </select>
+        </Field>
+        <Field label={t("Code (l'entrée est dans SKILL_INPUT)")} htmlFor="skill-code">
+          <textarea id="skill-code" rows={9} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} spellCheck={false} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+        </Field>
+        {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; onSettings: (s: AgentSettings) => void }) {
+  const api = useUi((s) => s.snap?.api);
+  const [browser, setBrowser] = useState<BrowserStatus | null>(null);
+  const [voice, setVoice] = useState<VoiceStatus | null>(null);
+  const [busyBrowser, setBusyBrowser] = useState(false);
+  const [openUrl, setOpenUrl] = useState("https://example.com");
+  const [ttsText, setTtsText] = useState("Bonjour, je suis Wroom.");
+  const [listenText, setListenText] = useState("");
+  const [busyVoice, setBusyVoice] = useState<string | null>(null);
+  const [draft, setDraft] = useState<AgentSettings | null>(settings);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => setDraft(settings), [settings]);
+
+  const refresh = useCallback(async () => {
+    call<BrowserStatus>("browser.status", {}, { quiet: true }).then(setBrowser, () => undefined);
+    call<VoiceStatus>("voice.status", {}, { quiet: true }).then(setVoice, () => undefined);
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const startBrowser = async () => {
+    setBusyBrowser(true);
+    try {
+      await call("browser.start", {});
+      await refresh();
+    } catch {
+      // toast
+    } finally {
+      setBusyBrowser(false);
+    }
+  };
+  const stopBrowser = async () => {
+    setBusyBrowser(true);
+    await call("browser.stop", {}, { quiet: true }).catch(() => undefined);
+    setBusyBrowser(false);
+    void refresh();
+  };
+  const openPage = async () => {
+    setBusyBrowser(true);
+    try {
+      await call("browser.open", { url: openUrl });
+      await refresh();
+    } catch {
+      // toast
+    } finally {
+      setBusyBrowser(false);
+    }
+  };
+  const speak = async () => {
+    setBusyVoice("speak");
+    try {
+      await call("voice.speak", { text: ttsText });
+    } catch {
+      // toast
+    } finally {
+      setBusyVoice(null);
+    }
+  };
+  const listen = async () => {
+    setBusyVoice("listen");
+    setListenText("");
+    pushToast({ tone: "info", title: t("Enregistrement 5 s…") }, 2500);
+    try {
+      const r = await call<{ text: string }>("voice.listen", { seconds: 5 }, { quiet: true });
+      setListenText(r.text);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 6000);
+    } finally {
+      setBusyVoice(null);
+    }
+  };
+
+  const saveSettings = async () => {
+    if (!draft || !settings) return;
+    setSaving(true);
+    try {
+      let latest = settings;
+      for (const key of Object.keys(draft) as (keyof AgentSettings)[]) {
+        if (key === "inboundWebhookSecret") continue;
+        if (String(draft[key]) !== String(settings[key])) {
+          latest = await call<AgentSettings>("agent.settingsSet", { key, value: draft[key] }, { quiet: true });
+        }
+      }
+      onSettings(latest);
+      pushToast({ tone: "ok", title: t("Réglages agent enregistrés") }, 2500);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 6000);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const webhookUrl = settings && api ? `http://${api.access === "lan" ? location.hostname : "127.0.0.1"}:${api.port}/v1/hooks/${settings.inboundWebhookSecret}` : "";
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="glass-card rounded-lg p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-md font-semibold text-ink">{t("Navigateur piloté (Chromium / CDP)")}</h2>
+            <p className="mt-1 text-sm text-ink-2">{t("Navigateur isolé headless avec profil persistant : l'agent navigue, lit la page, clique, saisit et capture des écrans. Prise en main visible possible via Chromium.")}</p>
+          </div>
+          <Pill tone={browser?.running ? "ok" : "neutral"} icon={browser?.running ? <CheckCircle2 className="size-3.5" aria-hidden /> : <XCircle className="size-3.5" aria-hidden />}>{browser?.running ? t("En cours") : t("Arrêté")}</Pill>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-ink-2">
+          {browser?.browser && <span>{browser.browser}</span>}
+          <span className="font-mono text-xs">port {browser?.port ?? "—"}</span>
+          {browser?.url && <span className="truncate font-mono text-xs text-ink-3">{browser.title ? `${browser.title} — ` : ""}{browser.url}</span>}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" icon={<Play className="size-3.5" />} loading={busyBrowser && !browser?.running} disabled={!!browser?.running} onClick={() => void startBrowser()}>{t("Démarrer")}</Button>
+          <Button size="sm" variant="ghost" disabled={!browser?.running} onClick={() => void stopBrowser()}>{t("Arrêter")}</Button>
+          <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
+          <div className="flex min-w-[260px] flex-1 items-center gap-2">
+            <TextInput value={openUrl} onChange={(e) => setOpenUrl(e.target.value)} placeholder="https://…" className="h-9" />
+            <Button size="sm" variant="secondary" icon={<Globe className="size-3.5" />} loading={busyBrowser} onClick={() => void openPage()}>{t("Ouvrir")}</Button>
+          </div>
+        </div>
+        {!browser?.binary && <p className="mt-2 text-sm text-danger-ink">{t("Chromium introuvable : installez chromium (pacman -S chromium).")}</p>}
+      </section>
+
+      <section className="glass-card rounded-lg p-5">
+        <h2 className="text-md font-semibold text-ink">{t("Voix locale (whisper.cpp + espeak-ng / Piper)")}</h2>
+        <p className="mt-1 text-sm text-ink-2">{t("Transcription locale via whisper.cpp et synthèse vocale via espeak-ng ou Piper. Le modèle Whisper par défaut est attendu dans le dossier de données Wroom.")}</p>
+        <div className="mt-3 flex flex-wrap gap-2 text-xs">
+          <Pill tone={voice?.whisperBinary ? "ok" : "neutral"}>{`whisper: ${voice?.whisperBinary ?? "absent"}`}</Pill>
+          <Pill tone={voice?.modelPath ? "ok" : "attention"}>{voice?.modelPath ? t("modèle prêt") : t("modèle manquant")}</Pill>
+          <Pill tone={voice?.ttsBinary ? "ok" : "neutral"}>{`TTS: ${voice?.ttsBinary ?? "absent"}`}</Pill>
+          <Pill tone={voice?.recorderBinary ? "ok" : "neutral"}>{`micro: ${voice?.recorderBinary ?? "absent"}`}</Pill>
+        </div>
+        {!voice?.modelPath && <p className="mt-2 break-all text-xs text-ink-3">{t("Modèle attendu :")} <code>{voice?.defaultModelPath}</code> ({t("téléchargez ggml-base.bin depuis whisper.cpp")})</p>}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <TextInput value={ttsText} onChange={(e) => setTtsText(e.target.value)} className="h-9 min-w-[220px] flex-1" placeholder={t("Texte à lire à voix haute")} />
+          <Button size="sm" icon={<Volume2 className="size-3.5" />} loading={busyVoice === "speak"} onClick={() => void speak()}>{t("Lire")}</Button>
+          <Button size="sm" variant="secondary" icon={<Mic className="size-3.5" />} loading={busyVoice === "listen"} onClick={() => void listen()}>{t("Dicter 5 s")}</Button>
+        </div>
+        {listenText && <p className="mt-2 rounded-[10px] bg-ink/5 px-3 py-2 text-sm text-ink">{listenText}</p>}
+      </section>
+
+      {draft && (
+        <section className="glass-card rounded-lg p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-md font-semibold text-ink">{t("Réglages de l'agent")}</h2>
+              <p className="mt-1 text-sm text-ink-2">{t("Limites d'exécution, proactivité, recherche web, embeddings, voix et webhook entrant.")}</p>
+            </div>
+            <Button size="sm" icon={<Save className="size-3.5" />} loading={saving} onClick={() => void saveSettings()}>{t("Enregistrer")}</Button>
+          </div>
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label={t("Étapes max par exécution (1–40)")} htmlFor="set-steps">
+              <TextInput id="set-steps" type="number" min={1} max={40} value={draft.maxSteps} onChange={(e) => setDraft({ ...draft, maxSteps: Number(e.target.value) })} />
+            </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Proactivité (heartbeat)")}</div>
+                <div className="text-xs text-ink-2">{t("L'agent examine périodiquement les objectifs actifs.")}</div>
+              </div>
+              <Switch label={t("Proactivité (heartbeat)")} checked={draft.heartbeatEnabled} onChange={(v) => setDraft({ ...draft, heartbeatEnabled: v })} />
+            </div>
+            <Field label={t("Intervalle heartbeat (minutes)")} htmlFor="set-hb-min">
+              <TextInput id="set-hb-min" type="number" min={5} max={1440} value={draft.heartbeatIntervalMin} onChange={(e) => setDraft({ ...draft, heartbeatIntervalMin: Number(e.target.value) })} />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t("Heures calmes (début)")} htmlFor="set-q-start">
+                <TextInput id="set-q-start" value={draft.heartbeatQuietStart} onChange={(e) => setDraft({ ...draft, heartbeatQuietStart: e.target.value })} placeholder="22:00" />
+              </Field>
+              <Field label={t("Heures calmes (fin)")} htmlFor="set-q-end">
+                <TextInput id="set-q-end" value={draft.heartbeatQuietEnd} onChange={(e) => setDraft({ ...draft, heartbeatQuietEnd: e.target.value })} placeholder="08:00" />
+              </Field>
+            </div>
+            <Field label={t("URL SearXNG (optionnelle, sinon DuckDuckGo)")} htmlFor="set-searx">
+              <TextInput id="set-searx" value={draft.searxUrl} onChange={(e) => setDraft({ ...draft, searxUrl: e.target.value })} placeholder="http://127.0.0.1:8888" />
+            </Field>
+            <Field label={t("Modèle d'embeddings Ollama")} htmlFor="set-emb">
+              <TextInput id="set-emb" value={draft.embeddingModel} onChange={(e) => setDraft({ ...draft, embeddingModel: e.target.value })} placeholder="nomic-embed-text" />
+            </Field>
+            <Field label={t("Modèle Whisper (chemin ggml)")} htmlFor="set-vmodel">
+              <TextInput id="set-vmodel" value={draft.voiceModelPath} onChange={(e) => setDraft({ ...draft, voiceModelPath: e.target.value })} placeholder={voice?.defaultModelPath} />
+            </Field>
+            <Field label={t("Modèle Piper (chemin .onnx, optionnel)")} htmlFor="set-piper">
+              <TextInput id="set-piper" value={draft.voicePiperModel} onChange={(e) => setDraft({ ...draft, voicePiperModel: e.target.value })} />
+            </Field>
+            <Field label={t("Port CDP du navigateur")} htmlFor="set-port">
+              <TextInput id="set-port" type="number" min={1024} max={65535} value={draft.browserPort} onChange={(e) => setDraft({ ...draft, browserPort: Number(e.target.value) })} />
+            </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Autoriser l'exécution sans sandbox")}</div>
+                <div className="text-xs text-ink-2">{t("Déconseillé : utilisé seulement si bubblewrap est indisponible.")}</div>
+              </div>
+              <Switch label={t("Autoriser l'exécution sans sandbox")} checked={draft.allowUnsandboxed} onChange={(v) => setDraft({ ...draft, allowUnsandboxed: v })} />
+            </div>
+          </div>
+          <div className="mt-4 rounded-[12px] bg-ink/5 p-3 text-sm text-ink-2">
+            <div className="font-medium text-ink">{t("Webhook entrant")}</div>
+            <p className="mt-1">{t("Activez l'API (Réglages › API & agent), puis POSTez {prompt} ou {workflow_id} sur cette URL.")}</p>
+            <code className="mt-2 block break-all rounded bg-surface px-2 py-1.5 font-mono text-xs text-ink">{webhookUrl || "(API désactivée)"}</code>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+export function Connectors() {
+  const [tab, setTab] = useState<Tab>("connectors");
+  const [loading, setLoading] = useState(true);
+  const [kinds, setKinds] = useState<ConnectorKind[]>([]);
+  const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [connDialog, setConnDialog] = useState<ConnectorForm | null>(null);
+  const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
+  const [mcpDialog, setMcpDialog] = useState<McpForm | null>(null);
+  const [tools, setTools] = useState<AgentTool[]>([]);
+  const [skills, setSkills] = useState<SkillTool[]>([]);
+  const [skillDialog, setSkillDialog] = useState(false);
+  const [settings, setSettings] = useState<AgentSettings | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ type: "connector" | "mcp" | "skill"; id: string; label: string } | null>(null);
+  const [filter, setFilter] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const [k, c, ms, tl, sk, st] = await Promise.all([
+        call<{ items: ConnectorKind[] }>("connector.kinds", {}, { quiet: true }),
+        call<{ items: Connector[] }>("connector.list", {}, { quiet: true }),
+        call<{ items: McpServer[] }>("mcpServer.list", {}, { quiet: true }),
+        call<{ items: AgentTool[] }>("agent.tools", {}, { quiet: true }),
+        call<{ items: SkillTool[] }>("skill.list", {}, { quiet: true }),
+        call<AgentSettings>("agent.settings", {}, { quiet: true }),
+      ]);
+      setKinds(k.items ?? []);
+      setConnectors(c.items ?? []);
+      setMcpServers(ms.items ?? []);
+      setTools(tl.items ?? []);
+      setSkills(sk.items ?? []);
+      setSettings(st);
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const filteredTools = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter((x) => x.name.toLowerCase().includes(q) || x.description.toLowerCase().includes(q));
+  }, [tools, filter]);
+
+  const toggleConnector = async (c: Connector) => {
+    await call("connector.save", { id: c.id, kind: c.kind, label: c.label, config: c.config, enabled: !c.enabled }, { quiet: true }).catch(() => undefined);
+    void refresh();
+  };
+
+  const testConnector = async (c: Connector) => {
+    try {
+      const r = await call<{ ok?: boolean; message?: string }>("connector.test", { id: c.id });
+      pushToast({ tone: "ok", title: t("Test réussi"), body: r.message }, 4000);
+    } catch {
+      // toast
+    }
+    void refresh();
+  };
+
+  const editConnector = (c: Connector) => {
+    const schema = kinds.find((k) => k.kind === c.kind);
+    const fields: Record<string, string> = {};
+    for (const f of schema?.fields ?? []) {
+      const v = c.config?.[f.name];
+      fields[f.name] = f.type === "boolean" ? String(v !== false) : v == null ? "" : String(v);
+    }
+    setConnDialog({ id: c.id, kind: c.kind, label: c.label, enabled: c.enabled, fields });
+  };
+
+  const newConnector = () => {
+    const first = kinds[0];
+    if (!first) return;
+    const fields: Record<string, string> = {};
+    for (const f of first.fields) fields[f.name] = f.type === "boolean" ? "true" : "";
+    setConnDialog({ kind: first.kind, label: "", enabled: true, fields });
+  };
+
+  const editMcp = (s: McpServer) => setMcpDialog({
+    id: s.id, label: s.label, transport: s.transport, url: s.url ?? "", command: s.command ?? "",
+    args: Array.isArray(s.args) && s.args.length ? JSON.stringify(s.args) : "",
+    env: s.env && Object.keys(s.env).length ? JSON.stringify(s.env) : "",
+    headers: "", enabled: s.enabled,
+  });
+
+  const remove = async () => {
+    if (!deleteTarget) return;
+    if (deleteTarget.type === "connector") await call("connector.remove", { id: deleteTarget.id }, { quiet: true }).catch(() => undefined);
+    if (deleteTarget.type === "mcp") await call("mcpServer.remove", { id: deleteTarget.id }, { quiet: true }).catch(() => undefined);
+    if (deleteTarget.type === "skill") await call("skill.delete", { id: deleteTarget.id }, { quiet: true }).catch(() => undefined);
+    setDeleteTarget(null);
+    void refresh();
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col px-8 pt-6">
+      <SectionTitle
+        actions={<Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>}
+      >
+        {t("Connecteurs & outils")}
+      </SectionTitle>
+      <p className="mt-1 text-sm text-ink-2">{t("Branchez vos applications, serveurs MCP, outils personnalisés, navigateur piloté et voix locale. Secrets conservés dans le trousseau système.")}</p>
+
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Segmented<Tab>
+          label={t("Sections")}
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "connectors", label: t("Connecteurs") },
+            { value: "mcp", label: t("Serveurs MCP") },
+            { value: "tools", label: t("Outils & skills") },
+            { value: "runtime", label: t("Navigateur, voix & agent") },
+          ]}
+        />
+      </div>
+
+      <div className="scroll-area mt-4 min-h-0 flex-1 overflow-y-auto pb-5">
+        {loading ? (
+          <div className="flex justify-center py-12"><Spinner label={t("Chargement…")} /></div>
+        ) : tab === "connectors" ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-ink-2">{t("E-mail, calendrier, Telegram, GitHub, Notion, RSS, webhooks, WhatsApp Business…")}</p>
+              <Button size="sm" icon={<Plus className="size-4" />} onClick={newConnector}>{t("Nouveau connecteur")}</Button>
+            </div>
+            {connectors.length === 0 ? (
+              <div className="glass-card rounded-lg px-6 py-10 text-center text-sm text-ink-2">{t("Aucun connecteur configuré. Ajoutez-en un pour donner de nouvelles capacités à l'agent.")}</div>
+            ) : connectors.map((c) => (
+              <article key={c.id} className="glass-card flex flex-wrap items-center gap-4 rounded-lg p-4">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-md font-semibold text-ink">{c.label}</h2>
+                    <Pill tone="neutral">{kinds.find((k) => k.kind === c.kind)?.label ?? c.kind}</Pill>
+                    <Pill tone={c.lastError ? "danger" : c.lastCheck ? "ok" : "neutral"}>{c.lastError ? t("Erreur") : c.lastCheck ? t("Testé") : t("Non testé")}</Pill>
+                  </div>
+                  {c.lastError && <p className="mt-1 text-sm text-danger-ink">{c.lastError}</p>}
+                  <p className="mt-1 text-xs text-ink-3">{t("Secrets définis :")} {c.secretsSet && c.secretsSet.length > 0 ? c.secretsSet.join(", ") : "—"}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Switch label={t("Activé")} checked={c.enabled} onChange={() => void toggleConnector(c)} />
+                  <Button size="sm" variant="secondary" onClick={() => void testConnector(c)}>{t("Tester")}</Button>
+                  <IconButton label={t("Modifier")} size="sm" onClick={() => editConnector(c)}><Pencil className="size-4" /></IconButton>
+                  <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "connector", id: c.id, label: c.label })}><Trash2 className="size-4" /></IconButton>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : tab === "mcp" ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-ink-2">{t("Connectez des serveurs MCP externes (HTTP JSON-RPC ou stdio). Leurs outils sont préfixés mcp__ et soumis à approbation par défaut.")}</p>
+              <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setMcpDialog(EMPTY_MCP)}>{t("Nouveau serveur MCP")}</Button>
+            </div>
+            {mcpServers.length === 0 ? (
+              <div className="glass-card rounded-lg px-6 py-10 text-center text-sm text-ink-2">{t("Aucun serveur MCP. Exemple : http://127.0.0.1:47821/mcp avec une clé API Wroom de portée staff.")}</div>
+            ) : mcpServers.map((s) => (
+              <article key={s.id} className="glass-card flex flex-wrap items-center gap-4 rounded-lg p-4">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-md font-semibold text-ink">{s.label}</h2>
+                    <Pill tone="neutral">{s.transport}</Pill>
+                    <Pill tone={s.status === "ready" ? "ok" : s.status === "error" ? "danger" : "neutral"}>{s.status === "ready" ? t("Prêt") : s.status === "error" ? t("Erreur") : t("Inconnu")}</Pill>
+                    <Pill tone="neutral">{`${s.toolCount ?? 0} ${t("outils")}`}</Pill>
+                  </div>
+                  <p className="mt-1 break-all font-mono text-xs text-ink-3">{s.transport === "http" ? s.url : `${s.command ?? ""} ${Array.isArray(s.args) ? s.args.join(" ") : ""}`}</p>
+                  {s.lastError && <p className="mt-1 text-sm text-danger-ink">{s.lastError}</p>}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Switch label={t("Activé")} checked={s.enabled} onChange={(v) => void call("mcpServer.toggle", { id: s.id, enabled: v }, { quiet: true }).catch(() => undefined).then(() => refresh())} />
+                  <Button size="sm" variant="secondary" onClick={() => void call("mcpServer.refresh", { id: s.id }).catch(() => undefined).then(() => refresh())}>{t("Rafraîchir")}</Button>
+                  <IconButton label={t("Modifier")} size="sm" onClick={() => editMcp(s)}><Pencil className="size-4" /></IconButton>
+                  <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "mcp", id: s.id, label: s.label })}><Trash2 className="size-4" /></IconButton>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : tab === "tools" ? (
+          <div className="flex flex-col gap-4">
+            <section className="glass-card rounded-lg p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-md font-semibold text-ink">{t("Outils & politiques d'approbation")}</h2>
+                  <p className="mt-1 text-sm text-ink-2">{t("Autoriser = exécuté directement ; Demander = validation dans la fenêtre Wroom ; Refuser = bloqué. Toute action est journalisée.")}</p>
+                </div>
+                <TextInput value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("Filtrer les outils…")} className="h-9 w-56" />
+              </div>
+              <div className="mt-4 flex flex-col divide-y divide-line/60">
+                {filteredTools.map((tool) => (
+                  <div key={tool.name} className="flex flex-wrap items-center gap-3 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 font-mono text-xs font-medium text-ink"><Terminal className="size-3.5 shrink-0 text-ink-3" aria-hidden />{tool.name}</div>
+                      <p className="mt-0.5 line-clamp-2 text-xs text-ink-2">{tool.description}</p>
+                    </div>
+                    <select
+                      aria-label={`${t("Politique pour")} ${tool.name}`}
+                      value={tool.policy ?? "ask"}
+                      onChange={(e) => void call("agent.policySet", { tool: tool.name, policy: e.target.value }, { quiet: true }).catch(() => undefined).then(() => refresh())}
+                      className="h-8 shrink-0 rounded-full border border-line-strong bg-surface px-2.5 text-xs text-ink"
+                    >
+                      <option value="allow">{t("Autoriser")}</option>
+                      <option value="ask">{t("Demander")}</option>
+                      <option value="deny">{t("Refuser")}</option>
+                    </select>
+                  </div>
+                ))}
+                {filteredTools.length === 0 && <p className="py-4 text-sm text-ink-3">{t("Aucun outil ne correspond au filtre.")}</p>}
+              </div>
+            </section>
+
+            <section className="glass-card rounded-lg p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-md font-semibold text-ink">{t("Outils personnalisés (skills)")}</h2>
+                  <p className="mt-1 text-sm text-ink-2">{t("Scripts bash/python créés ici ou par l'agent (skill_create), exécutés dans la sandbox avec l'entrée dans SKILL_INPUT.")}</p>
+                </div>
+                <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setSkillDialog(true)}>{t("Nouvel outil")}</Button>
+              </div>
+              {skills.length === 0 ? (
+                <p className="mt-3 text-sm text-ink-3">{t("Aucun outil personnalisé.")}</p>
+              ) : (
+                <div className="mt-3 flex flex-col divide-y divide-line/60">
+                  {skills.map((s) => (
+                    <div key={s.id} className="flex items-center gap-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="font-mono text-xs font-medium text-ink">skill_{s.name} <span className="ml-1 rounded bg-ink/5 px-1.5 py-0.5 text-[10px] text-ink-3">{s.language}</span></div>
+                        <p className="text-xs text-ink-2">{s.description}</p>
+                      </div>
+                      <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "skill", id: s.id, label: `skill_${s.name}` })}><Trash2 className="size-4" /></IconButton>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        ) : (
+          <RuntimeTab settings={settings} onSettings={setSettings} />
+        )}
+      </div>
+
+      {connDialog && <ConnectorDialog open kinds={kinds} initial={connDialog} onClose={() => setConnDialog(null)} onSaved={() => void refresh()} />}
+      {mcpDialog && <McpDialog open initial={mcpDialog} onClose={() => setMcpDialog(null)} onSaved={() => void refresh()} />}
+      <SkillDialog open={skillDialog} onClose={() => setSkillDialog(false)} onSaved={() => void refresh()} />
+      <Confirm
+        open={!!deleteTarget}
+        title={t("Supprimer cet élément ?")}
+        body={deleteTarget?.label}
+        confirmLabel={t("Supprimer")}
+        danger
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void remove()}
+      />
+    </div>
+  );
+}

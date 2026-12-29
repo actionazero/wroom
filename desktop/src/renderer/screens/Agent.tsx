@@ -1,0 +1,407 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bot, CircleStop, Mic, Plus, RefreshCw, Send, Settings2, Sparkles, Trash2, Wrench } from "lucide-react";
+import type { AgentMessage, AgentRun, AgentSession, AgentSettings, AgentToolCall } from "@shared/agent";
+import { t } from "@shared/i18n";
+import { call } from "../lib/api";
+import { onEntity, pushToast, useUi } from "../lib/store";
+import { Confirm } from "../components/Overlay";
+import { Button, IconButton, Pill, SectionTitle, Spinner, Switch, TextInput } from "../components/ui";
+import { cx } from "../lib/ui";
+
+const SUGGESTIONS = [
+  "Fais le point sur mes objectifs actifs et propose la prochaine étape.",
+  "Cherche sur le web une information récente et résume-la avec ses sources.",
+  "Crée un document PDF de synthèse dans le dossier Documents.",
+  "Liste mes derniers e-mails non lus et propose des réponses.",
+];
+
+function ToolResult({ msg, calls }: { msg: AgentMessage; calls: Map<string, AgentToolCall> }) {
+  const callInfo = msg.toolCallId ? calls.get(msg.toolCallId) : undefined;
+  const trimmed = msg.content.trimStart();
+  const failed = trimmed === "" || !trimmed.startsWith("{") || trimmed.includes("\"error\"") || trimmed.startsWith("Action non exécutée");
+  return (
+    <details className="glass-card rounded-lg px-3 py-2 text-sm">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-ink-2">
+        <Wrench className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+        <span className="font-mono text-xs text-ink">{msg.toolName ?? "outil"}</span>
+        {callInfo && Object.keys(callInfo.arguments ?? {}).length > 0 && (
+          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-3">{JSON.stringify(callInfo.arguments)}</span>
+        )}
+        <Pill tone={failed ? "danger" : "ok"}>{failed ? t("Erreur") : t("OK")}</Pill>
+      </summary>
+      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-[10px] bg-ink/5 p-3 font-mono text-xs leading-relaxed text-ink-2">{msg.content.slice(0, 8000)}</pre>
+    </details>
+  );
+}
+
+function MessageBubble({ msg, calls }: { msg: AgentMessage; calls: Map<string, AgentToolCall> }) {
+  if (msg.role === "tool") return <ToolResult msg={msg} calls={calls} />;
+  if (msg.role === "user") {
+    return (
+      <div className="flex justify-end">
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-[16px] bg-ink px-4 py-2.5 text-base text-surface">{msg.content}</div>
+      </div>
+    );
+  }
+  if (msg.role === "assistant") {
+    return (
+      <div className="flex justify-start">
+        <div className="max-w-[88%] rounded-[16px] bg-surface/80 px-4 py-2.5 text-base text-ink shadow-sm">
+          {msg.content ? <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div> : null}
+          {msg.toolCalls && msg.toolCalls.length > 0 && (
+            <div className={cx("flex flex-wrap gap-1.5", msg.content && "mt-2")}>
+              {msg.toolCalls.map((c) => (
+                <span key={c.id} className="inline-flex items-center gap-1 rounded-full bg-ink/6 px-2.5 py-1 font-mono text-xs text-ink-2">
+                  <Wrench className="size-3" aria-hidden />
+                  {c.name}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
+export function Agent() {
+  const employees = useUi((s) => s.snap?.employees) ?? [];
+  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [runs, setRuns] = useState<AgentRun[]>([]);
+  const [settings, setSettings] = useState<AgentSettings | null>(null);
+  const [prompt, setPrompt] = useState("");
+  const [employeeId, setEmployeeId] = useState("");
+  const [sending, setSending] = useState(false);
+  const [dictating, setDictating] = useState(false);
+  const [statusLine, setStatusLine] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const r = await call<{ items: AgentSession[] }>("agent.sessions", { limit: 80 }, { quiet: true });
+      setSessions(r.items ?? []);
+      return r.items ?? [];
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const loadSession = useCallback(async (id: string | null) => {
+    if (!id) {
+      setMessages([]);
+      setRuns([]);
+      return;
+    }
+    const r = await call<{ session: AgentSession; messages: AgentMessage[]; runs: AgentRun[] }>("agent.session", { sessionId: id }, { quiet: true });
+    setMessages(r.messages ?? []);
+    setRuns(r.runs ?? []);
+    const running = (r.runs ?? []).find((x) => x.status === "running");
+    setStatusLine(running ? t("Réflexion…") : "");
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const items = await refreshSessions();
+      if (items.length > 0) setSessionId((cur) => cur ?? items[0].id);
+      setLoading(false);
+    })();
+    call<AgentSettings>("agent.settings", {}, { quiet: true }).then(setSettings, () => undefined);
+  }, [refreshSessions]);
+
+  useEffect(() => {
+    void loadSession(sessionId).catch(() => undefined);
+  }, [sessionId, loadSession]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = onEntity((type, payload) => {
+      const p = payload as { sessionId?: string; run?: AgentRun; status?: string };
+      if (type === "agent.status") {
+        if (p.status === "thinking") setStatusLine(t("Réflexion…"));
+        else if (p.status === "approval") setStatusLine(t("En attente d'approbation…"));
+        return;
+      }
+      const sid = p?.sessionId ?? p?.run?.sessionId;
+      if (type === "agent.run" && (!sid || sid === sessionId) && p?.run?.status !== "running") setStatusLine("");
+      if (sid && sid === sessionId) {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          void loadSession(sessionId).catch(() => undefined);
+          void refreshSessions();
+        }, 160);
+      }
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [sessionId, loadSession, refreshSessions]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, statusLine]);
+
+  const calls = useMemo(() => {
+    const map = new Map<string, AgentToolCall>();
+    for (const m of messages) {
+      for (const c of m.toolCalls ?? []) map.set(c.id, c);
+    }
+    return map;
+  }, [messages]);
+
+  const activeRun = runs.find((r) => r.status === "running") ?? null;
+  const latestPlanRun = runs.find((r) => r.plan && (r.status === "running" || r.id === runs[0]?.id)) ?? null;
+  const plan = activeRun?.plan ?? latestPlanRun?.plan ?? null;
+  const hasConversation = messages.length > 0;
+
+  const send = async (override?: string) => {
+    const text = (override ?? prompt).trim();
+    if (!text || sending) return;
+    setSending(true);
+    setPrompt("");
+    try {
+      const res = await call<{ runId: string; sessionId: string }>("agent.start", {
+        prompt: text,
+        sessionId: sessionId ?? undefined,
+        employeeId: employeeId || undefined,
+      });
+      if (res.sessionId !== sessionId) setSessionId(res.sessionId);
+      else void loadSession(res.sessionId);
+      void refreshSessions();
+      setStatusLine(t("Réflexion…"));
+    } catch {
+      setPrompt(text);
+      setStatusLine("");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const stop = async () => {
+    if (!activeRun) return;
+    await call("agent.cancel", { runId: activeRun.id }, { quiet: true }).catch(() => undefined);
+    pushToast({ tone: "info", title: t("Arrêt demandé") }, 2500);
+  };
+
+  const dictate = async () => {
+    if (dictating) return;
+    setDictating(true);
+    pushToast({ tone: "info", title: t("Enregistrement 5 s…") }, 2500);
+    try {
+      const r = await call<{ text: string }>("voice.listen", { seconds: 5 }, { quiet: true });
+      if (r.text) setPrompt((p) => (p ? `${p} ${r.text}` : r.text));
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 6000);
+    } finally {
+      setDictating(false);
+    }
+  };
+
+  const newSession = () => {
+    setSessionId(null);
+    setMessages([]);
+    setRuns([]);
+    setStatusLine("");
+  };
+
+  const removeSession = async (id: string) => {
+    await call("agent.sessionDelete", { sessionId: id }, { quiet: true }).catch(() => undefined);
+    setDeleteId(null);
+    if (id === sessionId) newSession();
+    void refreshSessions();
+  };
+
+  const updateSetting = async (key: keyof AgentSettings, value: unknown) => {
+    try {
+      const next = await call<AgentSettings>("agent.settingsSet", { key, value }, { quiet: true });
+      setSettings(next);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message });
+    }
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col px-8 pt-6">
+      <SectionTitle
+        actions={
+          <>
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshSessions().then((items) => { if (sessionId) void loadSession(sessionId); else if (items[0]) setSessionId(items[0].id); })}>
+              {t("Actualiser")}
+            </Button>
+            <Button size="sm" variant={showSettings ? "primary" : "secondary"} icon={<Settings2 className="size-4" />} onClick={() => setShowSettings((v) => !v)}>
+              {t("Réglages agent")}
+            </Button>
+          </>
+        }
+      >
+        {t("Agent")}
+      </SectionTitle>
+      <p className="mt-1 text-sm text-ink-2">{t("Votre agent local : il planifie, utilise des outils (web, fichiers, navigateur, documents, connecteurs) et demande votre accord avant les actions sensibles.")}</p>
+
+      {showSettings && settings && (
+        <div className="glass-card mt-4 grid grid-cols-2 gap-x-6 gap-y-3 rounded-lg p-4 text-sm md:grid-cols-4">
+          <label className="flex flex-col gap-1">
+            <span className="text-ink-2">{t("Étapes max par exécution")}</span>
+            <TextInput type="number" min={1} max={40} value={settings.maxSteps} onChange={(e) => void updateSetting("maxSteps", Number(e.target.value))} className="h-9" />
+          </label>
+          <div className="flex flex-col gap-1">
+            <span className="text-ink-2">{t("Proactivité (heartbeat)")}</span>
+            <Switch label={t("Proactivité (heartbeat)")} checked={settings.heartbeatEnabled} onChange={(v) => void updateSetting("heartbeatEnabled", v)} />
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-ink-2">{t("Intervalle heartbeat (min)")}</span>
+            <TextInput type="number" min={5} max={1440} value={settings.heartbeatIntervalMin} onChange={(e) => void updateSetting("heartbeatIntervalMin", Number(e.target.value))} className="h-9" />
+          </label>
+          <div className="flex items-end gap-2">
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => call<AgentSettings>("agent.settings", {}, { quiet: true }).then(setSettings, () => undefined)}>
+              {t("Recharger")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-4 flex min-h-0 flex-1 gap-4 pb-5">
+        <aside className="glass-card flex w-[240px] shrink-0 flex-col rounded-lg p-3">
+          <Button size="sm" icon={<Plus className="size-4" />} onClick={newSession} className="w-full">
+            {t("Nouvelle conversation")}
+          </Button>
+          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
+            {loading ? (
+              <div className="flex justify-center py-6"><Spinner label={t("Chargement…")} /></div>
+            ) : sessions.length === 0 ? (
+              <p className="px-1 py-3 text-sm text-ink-3">{t("Aucune conversation pour l'instant.")}</p>
+            ) : (
+              sessions.map((s) => (
+                <div key={s.id} className={cx("group flex items-center gap-1 rounded-[10px] px-2 py-1.5", s.id === sessionId ? "bg-surface shadow-sm" : "hover:bg-surface/60")}>
+                  <button type="button" onClick={() => setSessionId(s.id)} className="min-w-0 flex-1 truncate text-left text-sm text-ink" title={s.title}>
+                    {s.title || t("Sans titre")}
+                  </button>
+                  <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteId(s.id)} className="opacity-0 group-hover:opacity-100">
+                    <Trash2 className="size-3.5" />
+                  </IconButton>
+                </div>
+              ))
+            )}
+          </div>
+        </aside>
+
+        <section className="flex min-w-0 flex-1 flex-col">
+          <div className="glass-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg">
+            <div className="scroll-area min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              {!hasConversation ? (
+                <div className="flex h-full flex-col items-center justify-center text-center">
+                  <div className="flex size-14 items-center justify-center rounded-2xl bg-ink/5"><Bot className="size-7 text-ink-2" aria-hidden /></div>
+                  <h2 className="mt-3 text-lg font-semibold text-ink">{t("Que voulez-vous accomplir ?")}</h2>
+                  <p className="mt-1 max-w-xl text-sm text-ink-2">{t("Décrivez un objectif : Wroom planifie, utilise ses outils et vous montre chaque étape. Les actions sensibles attendent votre approbation.")}</p>
+                  <div className="mt-4 grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-2">
+                    {SUGGESTIONS.map((s) => (
+                      <button key={s} type="button" onClick={() => void send(s)} className="glass-card rounded-[12px] px-3 py-2.5 text-left text-sm text-ink-2 transition-colors hover:text-ink">
+                        <Sparkles className="mr-1.5 inline size-3.5 text-ink-3" aria-hidden />
+                        {t(s)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="mx-auto flex max-w-3xl flex-col gap-3">
+                  {plan && plan.steps?.length > 0 && (
+                    <div className="glass-card rounded-lg px-4 py-3 text-sm">
+                      <div className="flex items-center gap-2 font-medium text-ink"><Sparkles className="size-3.5" aria-hidden />{t("Plan")}</div>
+                      <ol className="mt-2 flex flex-col gap-1">
+                        {plan.steps.map((step, i) => {
+                          const done = i < (plan.current ?? 0);
+                          const current = i === (plan.current ?? 0);
+                          return (
+                            <li key={i} className={cx("flex items-start gap-2", done ? "text-ink-3 line-through" : current ? "font-medium text-ink" : "text-ink-2")}>
+                              <span className={cx("mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border text-[10px]", done ? "border-ok bg-ok text-white" : current ? "border-accent text-accent" : "border-line-strong")}>{done ? "✓" : i + 1}</span>
+                              <span>{step}</span>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    </div>
+                  )}
+                  {messages.map((m, i) => (
+                    <MessageBubble key={m.id ?? i} msg={m} calls={calls} />
+                  ))}
+                  {(statusLine || activeRun) && (
+                    <div className="flex items-center gap-2 text-sm text-ink-2">
+                      <Spinner label={t("En cours")} />
+                      <span>{statusLine || t("Réflexion…")}</span>
+                      {activeRun && (
+                        <Button size="sm" variant="ghost" icon={<CircleStop className="size-4" />} onClick={() => void stop()}>
+                          {t("Arrêter")}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {(activeRun?.error || (runs[0]?.status === "failed" && runs[0]?.error)) && (
+                    <div className="rounded-[12px] bg-danger/10 px-3 py-2 text-sm text-danger-ink">{activeRun?.error ?? runs[0]?.error}</div>
+                  )}
+                  <div ref={bottomRef} />
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-line/60 px-4 py-3">
+              <div className="flex items-end gap-2">
+                <textarea
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void send();
+                    }
+                  }}
+                  rows={2}
+                  placeholder={t("Décrivez votre objectif… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)")}
+                  className="min-h-[52px] min-w-0 flex-1 resize-y rounded-[14px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                />
+                <div className="flex shrink-0 flex-col gap-1.5">
+                  <Button icon={<Send className="size-4" />} loading={sending} disabled={!prompt.trim() || sending} onClick={() => void send()}>
+                    {t("Envoyer")}
+                  </Button>
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-ink-3">
+                <button type="button" onClick={() => void dictate()} disabled={dictating} className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2.5 py-1 text-ink-2 hover:text-ink disabled:opacity-50">
+                  <Mic className="size-3.5" aria-hidden />
+                  {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
+                </button>
+                {employees.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>{t("Profil employé")}</span>
+                    <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} className="rounded-md border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink">
+                      <option value="">{t("Aucun")}</option>
+                      {employees.map((e) => (
+                        <option key={e.id} value={e.id}>{e.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <span>{t("Les outils sensibles demandent une approbation (Réglages › Connecteurs pour les politiques).")}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <Confirm
+        open={!!deleteId}
+        title={t("Supprimer cette conversation ?")}
+        body={t("Les messages et l'historique d'exécution associés seront effacés.")}
+        confirmLabel={t("Supprimer")}
+        danger
+        onCancel={() => setDeleteId(null)}
+        onConfirm={() => deleteId && void removeSession(deleteId)}
+      />
+    </div>
+  );
+}

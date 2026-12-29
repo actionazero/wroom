@@ -3,7 +3,7 @@ import { enabledCapabilities, isVibesCapability } from "@shared/capabilities";
 import { mergeResync, upsertByRev } from "@shared/resync";
 import { nextBusyConversations } from "@shared/chat";
 import type { Account, ApiStatus, Asset, Batch, CapabilityKey, EngineStatus, ExtendChain, Job, ProviderView, Proxy, Settings, Snapshot } from "@shared/types";
-import type { ComputerApproval } from "@shared/computer";
+import type { AgentApproval } from "@shared/agent";
 import type { UpdateStatus } from "@shared/updates";
 import type { EmployeeProgress, EmployeeView } from "@shared/employee/types";
 import { t } from "@shared/i18n";
@@ -44,7 +44,7 @@ export interface UiState {
   logins: Record<string, LoginProgressView>;
   pulls: Record<string, PullProgress>;
   /** Pending Computer Use approval request (scope « ask »). */
-  approval: ComputerApproval | null;
+  approval: AgentApproval | null;
   live: string; // polite screen-reader announcement
 }
 
@@ -107,7 +107,7 @@ export function useUi<T>(sel: (s: UiState) => T): T {
 // ---------------------------------------------------------------- entity event bus (job/asset lists live in screens)
 type EntityListener = (type: string, payload: unknown) => void;
 /** Events the screens' own paged lists and detail panels follow (the snapshot does not hold these records). */
-const ENTITY_EVENTS: ReadonlySet<string> = new Set(["job", "asset", "chain", "employee", "employee.deleted", "employee.swap", "task", "task.deleted", "task.event"]);
+const ENTITY_EVENTS: ReadonlySet<string> = new Set(["job", "asset", "chain", "employee", "employee.deleted", "employee.swap", "task", "task.deleted", "task.event", "agent.run", "agent.message", "agent.tool", "agent.tool_result", "agent.status", "agent.plan"]);
 const entitySubs = new Set<EntityListener>();
 export function onEntity(cb: EntityListener): () => void {
   entitySubs.add(cb);
@@ -213,8 +213,14 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
         setState((s) => ({ pulls: { ...s.pulls, [pull.providerId]: pull } }));
         break;
       }
-      case "computer.approval": {
-        setState({ approval: p as ComputerApproval });
+      case "computer.approval":
+      case "agent.approval": {
+        setState({ approval: p as AgentApproval });
+        break;
+      }
+      case "approval.resolved": {
+        const id = (p as { id?: string })?.id;
+        if (state.approval && (!id || state.approval.id === id)) setState({ approval: null });
         break;
       }
       case "login": {

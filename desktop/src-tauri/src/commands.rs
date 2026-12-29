@@ -14,6 +14,11 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub async fn dispatch(app: AppHandle, state: &AppState, command: &str, input: Value) -> CommandResult {
+    if command.starts_with("agent.") || command.starts_with("goal.") || command.starts_with("workflow.") || command.starts_with("connector.") || command.starts_with("mcpServer.") || command.starts_with("skill.") || command.starts_with("browser.") || command.starts_with("voice.") {
+        if let Some(res) = crate::agent::handle_command(app.clone(), state, command, &input).await {
+            return res;
+        }
+    }
     if !is_known_command(command) {
         return CommandResult::err("Lệnh không hợp lệ", "unknown_command");
     }

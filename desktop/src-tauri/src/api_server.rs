@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub struct ApiCtx {
     pub db: Arc<tokio::sync::Mutex<Db>>,
@@ -71,6 +71,14 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/v1/tasks", get(list_tasks).post(assign_task))
         .route("/v1/computer/status", get(computer_status))
         .route("/v1/computer/tool", post(computer_tool))
+        .route("/v1/agent/runs", get(list_agent_runs).post(create_agent_run))
+        .route("/v1/agent/runs/{id}", get(get_agent_run))
+        .route("/v1/agent/tools", get(list_agent_tools))
+        .route("/v1/agent/audit", get(list_agent_audit))
+        .route("/v1/goals", get(list_goals).post(create_goal))
+        .route("/v1/workflows", get(list_workflows).post(create_workflow))
+        .route("/v1/workflows/{id}/run", post(run_workflow))
+        .route("/v1/hooks/{secret}", post(inbound_hook))
         .route("/mcp", post(mcp))
         .with_state(ctx)
 }
@@ -156,6 +164,14 @@ async fn openapi() -> Json<Value> {
             "/v1/tasks": {"get": {"summary": "List tasks"}, "post": {"summary": "Assign a task"}},
             "/v1/computer/status": {"get": {"summary": "Computer Use availability (Wayland tools, settings)"}},
             "/v1/computer/tool": {"post": {"summary": "Run a Computer Use tool (staff scope, approval required unless scope is always)"}},
+            "/v1/agent/runs": {"get": {"summary": "List agent runs"}, "post": {"summary": "Start an agent run (staff scope)"}},
+            "/v1/agent/runs/{id}": {"get": {"summary": "Read one agent run and its messages"}},
+            "/v1/agent/tools": {"get": {"summary": "List agent tools and policies"}},
+            "/v1/agent/audit": {"get": {"summary": "List the audit log"}},
+            "/v1/goals": {"get": {"summary": "List goals"}, "post": {"summary": "Create or update a goal (staff)"}},
+            "/v1/workflows": {"get": {"summary": "List workflows"}, "post": {"summary": "Create or update a workflow (staff)"}},
+            "/v1/workflows/{id}/run": {"post": {"summary": "Run a workflow now (staff)"}},
+            "/v1/hooks/{secret}": {"post": {"summary": "Incoming webhook that starts an agent run or workflow"}},
             "/mcp": {"post": {"summary": "MCP endpoint (JSON-RPC)"}}
         },
         "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}}
@@ -448,6 +464,185 @@ async fn computer_tool(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(
     }
 }
 
+fn cmd_result_response(res: CommandResult, ok_status: StatusCode) -> Response {
+    if res.ok {
+        (ok_status, Json(res.data.unwrap_or(Value::Null))).into_response()
+    } else {
+        (StatusCode::BAD_REQUEST, Json(json!({"error": res.code.unwrap_or_else(|| "agent".into()), "message": res.error.unwrap_or_default()}))).into_response()
+    }
+}
+
+async fn list_agent_runs(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/agent/runs", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(30);
+    let items = state.agent.runs_list(q.get("session_id").map(|s| s.as_str()), limit, false).unwrap_or_default();
+    drop(state);
+    log_request(&ctx, Some(key), "GET", "/v1/agent/runs", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn create_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/agent/runs", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+    let mut input = json!({"prompt": prompt, "source": "api"});
+    for (from, to) in [("session_id", "sessionId"), ("employee_id", "employeeId"), ("provider_id", "providerId"), ("model", "model")] {
+        if let Some(v) = body.get(from).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            input[to] = json!(v);
+        }
+    }
+    match crate::agent::start_run(&ctx.app, &input).await {
+        Ok(res) => {
+            log_request(&ctx, Some(key), "POST", "/v1/agent/runs", 202).await;
+            (StatusCode::ACCEPTED, Json(res)).into_response()
+        }
+        Err(e) => {
+            log_request(&ctx, Some(key), "POST", "/v1/agent/runs", 400).await;
+            (StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": e}))).into_response()
+        }
+    }
+}
+
+async fn get_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/agent/runs/{id}", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let run = state.agent.run_get(&id);
+    let messages = run.as_ref().and_then(|r| r["sessionId"].as_str().map(|s| state.agent.messages_list(s, Some(&id)).unwrap_or_default())).unwrap_or_default();
+    drop(state);
+    match run {
+        Some(r) => {
+            log_request(&ctx, Some(key), "GET", "/v1/agent/runs/{id}", 200).await;
+            (StatusCode::OK, Json(json!({"run": r, "messages": messages}))).into_response()
+        }
+        None => {
+            log_request(&ctx, Some(key), "GET", "/v1/agent/runs/{id}", 404).await;
+            (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response()
+        }
+    }
+}
+
+async fn list_agent_tools(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/agent/tools", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let items = crate::agent_tools::all_defs(&state.agent);
+    drop(state);
+    log_request(&ctx, Some(key), "GET", "/v1/agent/tools", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn list_agent_audit(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/agent/audit", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(100);
+    let items = state.agent.audit_list(limit, q.get("tool").map(|s| s.as_str()), q.get("status").map(|s| s.as_str())).unwrap_or_default();
+    drop(state);
+    log_request(&ctx, Some(key), "GET", "/v1/agent/audit", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn list_goals(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/goals", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let items = state.agent.goals_list();
+    drop(state);
+    log_request(&ctx, Some(key), "GET", "/v1/goals", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn create_goal(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/goals", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = crate::agent::handle_command(ctx.app.clone(), &state, "goal.save", &body).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+    drop(state);
+    let status = if res.ok { 201 } else { 400 };
+    log_request(&ctx, Some(key), "POST", "/v1/goals", status).await;
+    cmd_result_response(res, StatusCode::CREATED)
+}
+
+async fn list_workflows(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/workflows", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let items = state.agent.workflows_list();
+    drop(state);
+    log_request(&ctx, Some(key), "GET", "/v1/workflows", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn create_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/workflows", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = crate::agent::handle_command(ctx.app.clone(), &state, "workflow.save", &body).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+    drop(state);
+    let status = if res.ok { 201 } else { 400 };
+    log_request(&ctx, Some(key), "POST", "/v1/workflows", status).await;
+    cmd_result_response(res, StatusCode::CREATED)
+}
+
+async fn run_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/workflows/{id}/run", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": id})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+    drop(state);
+    let status = if res.ok { 202 } else { 400 };
+    log_request(&ctx, Some(key), "POST", "/v1/workflows/{id}/run", status).await;
+    cmd_result_response(res, StatusCode::ACCEPTED)
+}
+
+async fn inbound_hook(State(ctx): State<Arc<ApiCtx>>, AxPath(secret): AxPath<String>, Json(body): Json<Value>) -> Response {
+    let state = ctx.app.state::<crate::store::AppState>();
+    let expected = crate::agent::inbound_secret(&state.agent);
+    if secret != expected {
+        drop(state);
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Secret de webhook invalide"}))).into_response();
+    }
+    let result = if let Some(wid) = body.get("workflow_id").or_else(|| body.get("workflowId")).and_then(|v| v.as_str()) {
+        crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": wid})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"))
+    } else {
+        let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let session_id = body.get("session_id").or_else(|| body.get("sessionId")).and_then(|v| v.as_str());
+        match crate::agent::start_run(&ctx.app, &json!({"prompt": prompt, "source": "webhook", "sessionId": session_id})).await {
+            Ok(v) => CommandResult::ok(v),
+            Err(e) => CommandResult::err(e, "agent"),
+        }
+    };
+    drop(state);
+    if result.ok {
+        (StatusCode::ACCEPTED, Json(result.data.unwrap_or(Value::Null))).into_response()
+    } else {
+        (StatusCode::BAD_REQUEST, Json(json!({"error": result.code, "message": result.error}))).into_response()
+    }
+}
+
 fn mcp_tools() -> Value {
     json!([
         {"name": "wroom_status", "description": "Check Wroom status: accounts, queue, employees.", "inputSchema": {"type": "object", "properties": {}}},
@@ -463,7 +658,14 @@ fn mcp_tools() -> Value {
         {"name": "wroom_cursor_move", "description": "Computer Use — move the pointer to absolute screen coordinates (x, y).", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"]}},
         {"name": "wroom_click", "description": "Computer Use — click the pointer: left (default), right or middle.", "inputSchema": {"type": "object", "properties": {"button": {"type": "string", "enum": ["left", "right", "middle"]}}}},
         {"name": "wroom_type_text", "description": "Computer Use — type text with the keyboard.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
-        {"name": "wroom_press_key", "description": "Computer Use — press a key or combination such as enter, tab, ctrl+l, ctrl+shift+t, f5.", "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}
+        {"name": "wroom_press_key", "description": "Computer Use — press a key or combination such as enter, tab, ctrl+l, ctrl+shift+t, f5.", "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}},
+        {"name": "wroom_agent_run", "description": "Start a Wroom agent run with tools (web, files, browser, documents, connectors…). Requires staff scope.", "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}, "session_id": {"type": "string"}, "employee_id": {"type": "string"}}, "required": ["prompt"]}},
+        {"name": "wroom_agent_status", "description": "Read one agent run (run_id) or list recent runs.", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}}},
+        {"name": "wroom_audit", "description": "Read the agent audit log.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}}}},
+        {"name": "wroom_goal_list", "description": "List tracked goals.", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "wroom_goal_add", "description": "Create a goal.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "description": {"type": "string"}}, "required": ["title"]}},
+        {"name": "wroom_workflow_list", "description": "List workflows.", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "wroom_workflow_run", "description": "Run a workflow now. Requires staff scope.", "inputSchema": {"type": "object", "properties": {"workflow_id": {"type": "string"}}, "required": ["workflow_id"]}}
     ])
 }
 
@@ -593,6 +795,82 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                             Ok(json!({"content": [{"type": "text", "text": t.to_string()}], "isError": false}))
                         }
                         Err(e) => Ok(json!({"content": [{"type": "text", "text": e.message}], "isError": true})),
+                    }
+                }
+                "wroom_agent_run" => {
+                    if !has_staff(&ctx, &headers).await {
+                        return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "The agent run requires an API key with the staff scope."}], "isError": true}}))).into_response();
+                    }
+                    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+                    let mut input = json!({"prompt": prompt, "source": "mcp"});
+                    if let Some(s) = args.get("session_id").and_then(|v| v.as_str()) { input["sessionId"] = json!(s); }
+                    if let Some(s) = args.get("employee_id").and_then(|v| v.as_str()) { input["employeeId"] = json!(s); }
+                    match crate::agent::start_run(&ctx.app, &input).await {
+                        Ok(v) => Ok(json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false})),
+                        Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
+                    }
+                }
+                "wroom_agent_status" => {
+                    let state = ctx.app.state::<crate::store::AppState>();
+                    let store = state.agent.clone();
+                    let out = if let Some(rid) = args.get("run_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        match store.run_get(rid) {
+                            Some(run) => {
+                                let sid = run["sessionId"].as_str().unwrap_or("");
+                                json!({"run": run, "messages": store.messages_list(sid, Some(rid)).unwrap_or_default()})
+                            }
+                            None => json!({"error": "not found"}),
+                        }
+                    } else {
+                        json!({"items": store.runs_list(None, 20, false).unwrap_or_default()})
+                    };
+                    drop(state);
+                    Ok(json!({"content": [{"type": "text", "text": out.to_string()}], "isError": false}))
+                }
+                "wroom_audit" => {
+                    let state = ctx.app.state::<crate::store::AppState>();
+                    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
+                    let items = state.agent.audit_list(limit, None, None).unwrap_or_default();
+                    drop(state);
+                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                }
+                "wroom_goal_list" => {
+                    let state = ctx.app.state::<crate::store::AppState>();
+                    let items = state.agent.goals_list();
+                    drop(state);
+                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                }
+                "wroom_goal_add" => {
+                    if !has_staff(&ctx, &headers).await {
+                        return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Adding a goal requires an API key with the staff scope."}], "isError": true}}))).into_response();
+                    }
+                    let state = ctx.app.state::<crate::store::AppState>();
+                    let res = crate::agent::handle_command(ctx.app.clone(), &state, "goal.save", &json!({"title": args.get("title"), "description": args.get("description")})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+                    drop(state);
+                    if res.ok {
+                        Ok(json!({"content": [{"type": "text", "text": res.data.unwrap_or(Value::Null).to_string()}], "isError": false}))
+                    } else {
+                        Ok(json!({"content": [{"type": "text", "text": res.error.unwrap_or_default()}], "isError": true}))
+                    }
+                }
+                "wroom_workflow_list" => {
+                    let state = ctx.app.state::<crate::store::AppState>();
+                    let items = state.agent.workflows_list();
+                    drop(state);
+                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                }
+                "wroom_workflow_run" => {
+                    if !has_staff(&ctx, &headers).await {
+                        return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Running a workflow requires an API key with the staff scope."}], "isError": true}}))).into_response();
+                    }
+                    let wid = args.get("workflow_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let state = ctx.app.state::<crate::store::AppState>();
+                    let res = crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": wid})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+                    drop(state);
+                    if res.ok {
+                        Ok(json!({"content": [{"type": "text", "text": res.data.unwrap_or(Value::Null).to_string()}], "isError": false}))
+                    } else {
+                        Ok(json!({"content": [{"type": "text", "text": res.error.unwrap_or_default()}], "isError": true}))
                     }
                 }
                 "wroom_computer_status" | "computer_status" => {

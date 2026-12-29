@@ -1,0 +1,90 @@
+import { describe, it, expect, beforeEach, vi, type Mock } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { Agent } from "../src/renderer/screens/Agent";
+import { Goals } from "../src/renderer/screens/Goals";
+import { Activity } from "../src/renderer/screens/Activity";
+import { ComputerApprovalDialog } from "../src/renderer/components/ComputerApproval";
+import { setState } from "../src/renderer/lib/store";
+
+function setInvoke(fn: (command: string, input: Record<string, unknown>) => Promise<unknown>): Mock {
+  const mock = vi.fn(fn);
+  (window.muse as unknown as { invoke: Mock }).invoke = mock;
+  return mock;
+}
+
+beforeEach(() => {
+  setState({ approval: null, toasts: [], ready: true, live: "", snap: null });
+});
+
+describe("Agent screen", () => {
+  it("shows the empty state and starts a run with the typed goal", async () => {
+    const invoke = setInvoke(async (command) => {
+      if (command === "agent.sessions") return { ok: true, data: { items: [] } };
+      if (command === "agent.settings") return { ok: true, data: { maxSteps: 12, heartbeatEnabled: false, heartbeatIntervalMin: 60, heartbeatQuietStart: "22:00", heartbeatQuietEnd: "08:00", searxUrl: "", embeddingModel: "nomic-embed-text", voiceModelPath: "", voicePiperModel: "", voiceLang: "fr", browserPort: 9333, allowUnsandboxed: false, inboundWebhookSecret: "secret" } };
+      if (command === "agent.start") return { ok: true, data: { runId: "run_1", sessionId: "ses_1" } };
+      if (command === "agent.session") return { ok: true, data: { session: { id: "ses_1", title: "Test" }, messages: [], runs: [] } };
+      return { ok: true, data: {} };
+    });
+    render(<Agent />);
+    expect(await screen.findByText("Que voulez-vous accomplir ?")).toBeInTheDocument();
+    const textarea = screen.getByPlaceholderText(/Décrivez votre objectif/);
+    fireEvent.change(textarea, { target: { value: "Résume mes objectifs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", { prompt: "Résume mes objectifs", sessionId: undefined, employeeId: undefined }));
+  });
+});
+
+describe("Goals screen", () => {
+  it("lists goals and launches the agent on one", async () => {
+    const invoke = setInvoke(async (command) => {
+      if (command === "goal.list") return { ok: true, data: { items: [{ id: "goal_1", title: "Apprendre Rust", description: "Lire la doc", status: "active", progress: 40, milestones: [{ text: "Chapitre 1" }] }] } };
+      if (command === "goal.run") return { ok: true, data: { runId: "run_2" } };
+      return { ok: true, data: {} };
+    });
+    render(<Goals />);
+    expect(await screen.findByText("Apprendre Rust")).toBeInTheDocument();
+    expect(screen.getByText("40 %")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Faire avancer par l'agent" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("goal.run", { id: "goal_1" }));
+  });
+
+  it("opens the goal creation dialog", async () => {
+    setInvoke(async () => ({ ok: true, data: { items: [] } }));
+    render(<Goals />);
+    expect(await screen.findByText("Aucun objectif pour l'instant")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Nouvel objectif" })[0]!);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByLabelText("Titre")).toBeInTheDocument();
+  });
+});
+
+describe("Activity screen", () => {
+  it("shows the audit log and filters by search", async () => {
+    setInvoke(async (command) => {
+      if (command === "agent.audit") return { ok: true, data: { items: [
+        { id: 1, ts: 1800000000000, kind: "tool", tool: "web_search", decision: "allowed", status: "ok", result: "3 résultats", durationMs: 42, arguments: { query: "wroom" } },
+        { id: 2, ts: 1800000001000, kind: "run", decision: "completed", status: "completed", result: "Terminé" },
+      ] } };
+      return { ok: true, data: {} };
+    });
+    render(<Activity />);
+    expect(await screen.findByText("web_search")).toBeInTheDocument();
+    expect(screen.getByText("Terminé")).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Rechercher outil/), { target: { value: "web_search" } });
+    await waitFor(() => expect(screen.queryByText("Terminé")).not.toBeInTheDocument());
+    expect(screen.getByText("web_search")).toBeInTheDocument();
+  });
+});
+
+describe("Agent approval dialog", () => {
+  it("renders a generic agent tool approval request", async () => {
+    const invoke = setInvoke(async () => ({ ok: true, data: { resolved: true } }));
+    setState({ approval: { id: "apr_tool", kind: "agent", tool: "run_shell", arguments: { command: "ls -la" } } });
+    render(<ComputerApprovalDialog />);
+    expect(screen.getByText("Approbation d'outil")).toBeInTheDocument();
+    expect(screen.getByText("Exécuter une commande")).toBeInTheDocument();
+    expect(screen.getByTestId("computer-approval-args")).toHaveTextContent("ls -la");
+    fireEvent.click(screen.getByRole("button", { name: "Autoriser" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("computer.resolveApproval", { id: "apr_tool", allow: true }));
+  });
+});

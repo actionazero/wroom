@@ -16,3 +16,14 @@
 - `wroom_press_key` — `{ key }` (e.g. `enter`, `ctrl+l`, `ctrl+shift+t`, `f5`).
 
 Computer Use tools are disabled by default (Wroom › Réglages › Computer Use), require a `staff` scope API key, and wait for user approval in the Wroom window unless the scope is « always allow ».
+- `wroom_agent_run` — `{ prompt, session_id?, employee_id? }` (staff scope) — start an agent run with tools.
+- `wroom_agent_status` — `{ run_id? }` — read one run with messages, or list recent runs.
+- `wroom_audit` — `{ limit? }` — read the audit log.
+- `wroom_goal_list`, `wroom_goal_add` — goals.
+- `wroom_workflow_list`, `wroom_workflow_run` — automations.
+
+## Agent REST endpoints
+- `POST /v1/agent/runs` (`{ prompt, session_id?, employee_id?, provider_id? }`, staff)
+- `GET /v1/agent/runs`, `GET /v1/agent/runs/{id}`, `GET /v1/agent/tools`, `GET /v1/agent/audit`
+- `GET/POST /v1/goals`, `GET/POST /v1/workflows`, `POST /v1/workflows/{id}/run`
+- `POST /v1/hooks/{secret}` (`{ prompt }` or `{ workflow_id }`)

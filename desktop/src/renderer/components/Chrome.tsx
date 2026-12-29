@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, Minus, Plug, RefreshCw, Settings as SettingsIcon, Square, Users, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, BookOpen, Bot, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, Minus, Plug, PlugZap, RefreshCw, ScrollText, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
@@ -22,6 +22,11 @@ const NAV_ICON: Record<(typeof NAV)[number]["route"], LucideIcon> = {
   "/library": Images,
   "/accounts": Users,
   "/employees": IdCard,
+  "/agent": Bot,
+  "/goals": Target,
+  "/automations": Workflow,
+  "/connectors": PlugZap,
+  "/activity": ScrollText,
   "/settings/general": SettingsIcon,
   "/guide": BookOpen,
 };
@@ -62,7 +67,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         <img src={logo} alt="" width={30} height={30} className="size-[30px] rounded-[9px]" />
         {!collapsed && <span className="text-md font-semibold tracking-tight text-ink">Wroom</span>}
       </div>
-      <ul className={cx("mt-3 flex flex-col gap-1", collapsed ? "items-center px-2" : "px-3")}>
+      <ul className={cx("mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto", collapsed ? "items-center px-2" : "px-3")}>
         {NAV.map((n) => {
           const Icon = NAV_ICON[n.route];
           const on = active(n.route);
@@ -75,8 +80,8 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
                 onClick={() => navigate(n.route)}
                 aria-current={on ? "page" : undefined}
                 aria-label={collapsed ? tc("nav", n.label) : undefined}
-                aria-keyshortcuts={`Control+${n.key}`}
-                title={collapsed ? `${tc("nav", n.label)} (Ctrl+${n.key})` : `Ctrl+${n.key}`}
+                aria-keyshortcuts={n.key ? `Control+${n.key}` : undefined}
+                title={collapsed ? `${tc("nav", n.label)}${n.key ? ` (Ctrl+${n.key})` : ""}` : n.key ? `Ctrl+${n.key}` : undefined}
                 className={cx(
                   "relative flex h-11 items-center gap-3 rounded-[14px] text-base transition-colors duration-150",
                   collapsed ? "w-11 justify-center" : "w-full px-3.5",
@@ -99,7 +104,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         })}
       </ul>
       <div className={cx("mt-5 h-px bg-line", collapsed ? "mx-3 w-10" : "mx-5")} />
-      <div className="min-h-0 flex-1" />
       {(!connected || engine?.diskState !== "ok") && (
         <div className={cx("m-3 rounded-md bg-attention-soft p-2.5 text-sm text-ink", collapsed && "p-2")} role="status">
           {!connected ? (

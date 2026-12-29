@@ -1,0 +1,643 @@
+//! Built-in tools of the Wroom agent: workspace files, sandboxed shell/Python, web, browser,
+//! documents, OCR, voice, memory, goals, workflows, Computer Use, custom skills, connectors and MCP.
+use crate::agent_db::AgentStore;
+use crate::models::Provider;
+use crate::sandbox::{self, binary_available, truncate_chars};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+
+pub struct ToolCtx<'a> {
+    pub app: &'a AppHandle,
+    pub store: &'a AgentStore,
+    pub data_dir: &'a Path,
+    pub providers: &'a [Provider],
+    pub run_id: &'a str,
+    pub session_id: &'a str,
+}
+
+// ---------------------------------------------------------------- policy defaults
+
+/// Safe read-only tools run without asking; mutating / external / local-control tools ask by default.
+pub fn default_policy(tool: &str) -> &'static str {
+    match tool {
+        "update_plan" | "list_files" | "read_file" | "web_fetch" | "web_search" | "browser_open" | "browser_read" | "browser_screenshot" | "create_document" | "ocr_image" | "memory_save" | "memory_search" | "goal_list" | "goal_add" | "goal_update" | "workflow_list" | "voice_speak" | "voice_transcribe" | "rss_latest" | "calendar_upcoming" | "calendar_add_event"
+        | "github_notifications" | "github_search_issues" | "notion_search" | "email_list" | "email_read" | "telegram_send_message" | "discord_send_message" | "slack_send_message" | "whatsapp_send_message" => "allow",
+        "write_file" | "delete_file" | "run_shell" | "run_python" | "browser_click" | "browser_type" | "browser_key" | "workflow_create" | "skill_create" | "email_send" | "webhook_post" | "github_create_issue" | "notion_create_page" => "ask",
+        _ if tool.starts_with("computer_") => "ask",
+        _ if tool.starts_with("skill_") => "ask",
+        _ if tool.starts_with("mcp__") => "ask",
+        _ => "ask",
+    }
+}
+
+// ---------------------------------------------------------------- definitions
+
+fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({"name": name, "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required}})
+}
+
+pub fn builtin_defs() -> Vec<Value> {
+    vec![
+        spec("update_plan", "Afficher ou mettre à jour le plan de travail (étapes et étape en cours). À utiliser pour les tâches en plusieurs étapes.", json!({"steps": {"type": "array", "items": {"type": "string"}}, "current": {"type": "number"}, "note": {"type": "string"}}), &["steps"]),
+        spec("list_files", "Lister les fichiers du dossier de travail (workspace).", json!({"path": {"type": "string"}}), &[]),
+        spec("read_file", "Lire un fichier texte du dossier de travail.", json!({"path": {"type": "string"}, "max_chars": {"type": "number"}}), &["path"]),
+        spec("write_file", "Écrire (ou remplacer) un fichier dans le dossier de travail.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]),
+        spec("delete_file", "Supprimer un fichier du dossier de travail.", json!({"path": {"type": "string"}}), &["path"]),
+        spec("run_shell", "Exécuter une commande shell dans une sandbox bubblewrap (workspace monté sur /workspace, réseau coupé par défaut).", json!({"command": {"type": "string"}, "timeout_s": {"type": "number"}, "network": {"type": "boolean"}}), &["command"]),
+        spec("run_python", "Exécuter du Python dans la sandbox bubblewrap (workspace /workspace).", json!({"code": {"type": "string"}, "timeout_s": {"type": "number"}}), &["code"]),
+        spec("web_fetch", "Récupérer une page http(s) et en extraire le texte lisible.", json!({"url": {"type": "string"}, "max_chars": {"type": "number"}}), &["url"]),
+        spec("web_search", "Rechercher sur le web (DuckDuckGo ou SearXNG configuré).", json!({"query": {"type": "string"}, "max_results": {"type": "number"}}), &["query"]),
+        spec("browser_open", "Ouvrir une URL dans le navigateur Chromium piloté de Wroom.", json!({"url": {"type": "string"}}), &["url"]),
+        spec("browser_read", "Lire le titre, le texte, les liens et les éléments interactifs de la page courante.", json!({"max_chars": {"type": "number"}}), &[]),
+        spec("browser_click", "Cliquer sur un élément de la page (sélecteur CSS ou texte visible).", json!({"selector": {"type": "string"}, "text": {"type": "string"}}), &[]),
+        spec("browser_type", "Saisir du texte dans un champ (sélecteur CSS optionnel), avec validation éventuelle.", json!({"selector": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}}), &["text"]),
+        spec("browser_key", "Appuyer sur une touche dans la page (enter, tab, escape, arrowdown, pagedown…).", json!({"key": {"type": "string"}}), &["key"]),
+        spec("browser_screenshot", "Capturer la page courante en PNG dans le dossier des captures.", json!({"path": {"type": "string"}}), &[]),
+        spec("create_document", "Créer un document (md, html, pdf, docx, xlsx, pptx, txt) dans le dossier Documents de Wroom.", json!({"format": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}, "rows": {"type": "array"}}), &["format", "title"]),
+        spec("ocr_image", "Extraire le texte d'une image du workspace avec tesseract.", json!({"path": {"type": "string"}, "lang": {"type": "string"}}), &["path"]),
+        spec("voice_transcribe", "Transcrire un fichier audio/vidéo du workspace avec whisper.cpp (ou enregistrer quelques secondes si aucun chemin).", json!({"path": {"type": "string"}, "seconds": {"type": "number"}}), &[]),
+        spec("voice_speak", "Lire un texte à voix haute (espeak-ng ou Piper configuré).", json!({"text": {"type": "string"}, "lang": {"type": "string"}}), &["text"]),
+        spec("memory_save", "Enregistrer une information en mémoire long terme.", json!({"text": {"type": "string"}, "tags": {"type": "string"}}), &["text"]),
+        spec("memory_search", "Rechercher dans la mémoire long terme.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
+        spec("goal_list", "Lister les objectifs suivis par l'utilisateur.", json!({}), &[]),
+        spec("goal_add", "Créer un objectif avec jalons.", json!({"title": {"type": "string"}, "description": {"type": "string"}, "milestones": {"type": "array", "items": {"type": "string"}}}), &["title"]),
+        spec("goal_update", "Mettre à jour la progression ou le statut d'un objectif.", json!({"id": {"type": "string"}, "progress": {"type": "number"}, "status": {"type": "string"}, "note": {"type": "string"}}), &["id"]),
+        spec("workflow_list", "Lister les automatisations configurées.", json!({}), &[]),
+        spec("workflow_create", "Créer une automatisation (déclencheur interval, daily, cron, webhook ou rss).", json!({"name": {"type": "string"}, "prompt": {"type": "string"}, "trigger_kind": {"type": "string"}, "trigger_config": {"type": "object"}}), &["name", "prompt", "trigger_kind"]),
+        spec("computer_screenshot", "Computer Use — capture d'écran de la session Wayland.", json!({}), &[]),
+        spec("computer_cursor_move", "Computer Use — déplacer le pointeur à des coordonnées absolues.", json!({"x": {"type": "number"}, "y": {"type": "number"}}), &["x", "y"]),
+        spec("computer_click", "Computer Use — cliquer (left/right/middle).", json!({"button": {"type": "string"}}), &[]),
+        spec("computer_type_text", "Computer Use — saisir du texte au clavier.", json!({"text": {"type": "string"}}), &["text"]),
+        spec("computer_press_key", "Computer Use — appuyer sur une touche ou combinaison.", json!({"key": {"type": "string"}}), &["key"]),
+        spec("skill_create", "Créer un outil personnalisé (script bash ou python) réutilisable ensuite par l'agent.", json!({"name": {"type": "string", "description": "minuscules, chiffres, _"}, "description": {"type": "string"}, "language": {"type": "string", "enum": ["bash", "python"]}, "code": {"type": "string"}}), &["name", "description", "language", "code"]),
+    ]
+}
+
+pub fn all_defs(store: &AgentStore) -> Vec<Value> {
+    let mut defs = builtin_defs();
+    for d in defs.iter_mut() {
+        let name = d["name"].as_str().unwrap_or("").to_string();
+        if let Some(obj) = d.as_object_mut() {
+            obj.insert("policy".into(), json!(store.policy_get(&name).unwrap_or_else(|| default_policy(&name).to_string())));
+        }
+    }
+    for t in crate::connectors::tool_defs(store) {
+        let name = t["name"].as_str().unwrap_or("").to_string();
+        let mut t = t;
+        if let Some(obj) = t.as_object_mut() {
+            obj.insert("policy".into(), json!(store.policy_get(&name).unwrap_or_else(|| default_policy(&name).to_string())));
+        }
+        defs.push(t);
+    }
+    for skill in store.skills_list() {
+        let id = skill["id"].as_str().unwrap_or("").to_string();
+        let name = skill["name"].as_str().unwrap_or("").to_string();
+        let tool = format!("skill_{name}");
+        let desc = format!("Outil personnalisé « {name} » : {}", skill["description"].as_str().unwrap_or(""));
+        let mut t = spec(&tool, &desc, json!({"input": {"type": "string", "description": "Entrée transmise au script"}}), &[]);
+        if let Some(obj) = t.as_object_mut() {
+            obj.insert("policy".into(), json!(store.policy_get(&tool).unwrap_or_else(|| "ask".to_string())));
+            obj.insert("skillId".into(), json!(id));
+        }
+        defs.push(t);
+    }
+    for server in store.mcp_list().unwrap_or_default() {
+        if server["enabled"].as_bool() != Some(true) {
+            continue;
+        }
+        let sid = server["id"].as_str().unwrap_or("").to_string();
+        let label = server["label"].as_str().unwrap_or("MCP").to_string();
+        for (tname, desc, schema) in store.mcp_tools_all(&sid) {
+            let full = crate::mcp_client::namespaced_name(&sid, &tname);
+            let t = json!({
+                "name": full,
+                "description": format!("[MCP {label}] {desc}"),
+                "inputSchema": schema,
+                "policy": store.policy_get(&full).unwrap_or_else(|| "ask".into())
+            });
+            defs.push(t);
+        }
+    }
+    defs
+}
+
+// ---------------------------------------------------------------- web helpers
+
+fn http() -> reqwest::Client {
+    reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.5").build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    hay.to_lowercase().find(&needle.to_lowercase())
+}
+
+fn remove_block(html: &str, tag: &str) -> String {
+    let mut s = html.to_string();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut guard = 0;
+    while guard < 60 {
+        guard += 1;
+        let Some(start) = find_ci(&s, &open) else { break };
+        let Some(rel_end) = find_ci(&s[start..], &close) else {
+            s.replace_range(start.., " ");
+            break;
+        };
+        s.replace_range(start..start + rel_end + close.len(), " ");
+    }
+    s
+}
+
+pub fn html_to_text(html: &str) -> String {
+    let mut s = html.to_string();
+    for tag in ["script", "style", "noscript", "svg", "template"] {
+        s = remove_block(&s, tag);
+    }
+    let mut out = String::new();
+    let mut in_tag = false;
+    let mut tag = String::new();
+    for c in s.chars() {
+        if c == '<' {
+            in_tag = true;
+            tag.clear();
+        } else if in_tag {
+            if c == '>' {
+                let t = tag.trim().to_ascii_lowercase();
+                if t == "br" || t == "br/" || t.starts_with("/p") || t.starts_with("/div") || t.starts_with("/li") || t.starts_with("/h") || t.starts_with("/tr") || t.starts_with("/section") || t.starts_with("/article") || t.starts_with("/pre") {
+                    out.push('\n');
+                }
+                in_tag = false;
+            } else {
+                tag.push(c);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&hellip;", "…");
+    decoded
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn extract_attr(tag: &str, attr: &str) -> String {
+    let needle = format!("{attr}=\"");
+    if let Some(i) = tag.find(&needle) {
+        let rest = &tag[i + needle.len()..];
+        rest.split('"').next().unwrap_or("").to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn parse_ddg_html(html: &str, max: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while out.len() < max {
+        let Some(pos) = rest.find("result__a") else { break };
+        let before = &rest[..pos];
+        let tag_start = before.rfind('<').unwrap_or(0);
+        let tag = &rest[tag_start..];
+        let Some(gt) = tag.find('>') else { break };
+        let open_tag = &tag[..gt];
+        let href = extract_attr(open_tag, "href");
+        let after = &tag[gt + 1..];
+        let title_end = after.find("</a>").unwrap_or(after.len().min(200));
+        let title = html_to_text(&after[..title_end]);
+        let mut url = href.clone();
+        if let Some(idx) = href.find("uddg=") {
+            let raw = &href[idx + 5..];
+            let enc = raw.split('&').next().unwrap_or(raw);
+            url = percent_decode(enc);
+        }
+        if url.starts_with("//") {
+            url = format!("https:{url}");
+        }
+        let snippet = after.find("result__snippet").map(|sp| {
+            let chunk = &after[sp..];
+            let text = chunk.split('>').skip(1).collect::<Vec<_>>().join(">");
+            let end = text.find("</a>").or_else(|| text.find("</div>")).unwrap_or(text.len().min(300));
+            html_to_text(&text[..end])
+        });
+        if !title.is_empty() && url.starts_with("http") {
+            out.push(json!({"title": title, "url": url, "snippet": snippet.unwrap_or_default()}));
+        }
+        rest = &after[title_end.min(after.len())..];
+        if rest.len() == after.len() {
+            break;
+        }
+    }
+    out
+}
+
+async fn web_search(ctx: &ToolCtx<'_>, query: &str, max_results: usize) -> Result<Value, String> {
+    let max_results = max_results.clamp(1, 10);
+    let searx = ctx.store.kv_get("searxUrl").unwrap_or_default();
+    let client = http();
+    if !searx.trim().is_empty() {
+        let url = format!("{}/search", searx.trim().trim_end_matches('/'));
+        let resp = client.get(&url).query(&[("q", query), ("format", "json")]).send().await.map_err(|e| format!("SearXNG : {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("SearXNG HTTP {}", resp.status().as_u16()));
+        }
+        let v: Value = resp.json().await.map_err(|e| format!("SearXNG : {e}"))?;
+        let items: Vec<Value> = v["results"].as_array().map(|a| a.iter().take(max_results).map(|r| json!({"title": r["title"], "url": r["url"], "snippet": r["content"]})).collect()).unwrap_or_default();
+        return Ok(json!({"engine": "searxng", "items": items}));
+    }
+    let resp = client.get("https://html.duckduckgo.com/html/").query(&[("q", query)]).send().await.map_err(|e| format!("Recherche web : {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Recherche web HTTP {} : {}", status.as_u16(), truncate_chars(&text, 120)));
+    }
+    let items = parse_ddg_html(&text, max_results);
+    Ok(json!({"engine": "duckduckgo", "items": items}))
+}
+
+// ---------------------------------------------------------------- memory search
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
+    for i in 0..a.len() {
+        dot += a[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
+    }
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
+// ---------------------------------------------------------------- execution
+
+pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value, String> {
+    if let Some(short) = name.strip_prefix("computer_") {
+        let state = ctx.app.state::<crate::store::AppState>();
+        return crate::computer::run_tool(ctx.app, &state.db, &state.paths, &state.approvals, short, args, true).await;
+    }
+    if crate::connectors::is_connector_tool(name) {
+        return crate::connectors::call_tool(ctx.store, ctx.data_dir, name, args).await;
+    }
+    if let Some((sid, tool)) = crate::mcp_client::split_namespaced(name) {
+        let server = ctx.store.mcp_get(&sid).ok_or("Serveur MCP introuvable")?;
+        if server["enabled"].as_bool() != Some(true) {
+            return Err("Serveur MCP désactivé.".into());
+        }
+        return crate::mcp_client::call_tool(&server, &tool, args).await;
+    }
+    if let Some(skill_name) = name.strip_prefix("skill_") {
+        let skill = ctx.store.skill_get(skill_name).ok_or("Outil personnalisé introuvable")?;
+        let language = skill["language"].as_str().unwrap_or("bash");
+        let code = skill["code"].as_str().unwrap_or("");
+        let input = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
+        let escaped = input.replace('\'', "'\\''");
+        let ws = sandbox::workspace_dir(ctx.data_dir);
+        let tmp = ws.join(".wroom-tmp");
+        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+        let file = tmp.join(format!("skill_{skill_name}.{}", if language == "python" { "py" } else { "sh" }));
+        std::fs::write(&file, code).map_err(|e| e.to_string())?;
+        let rel = format!(".wroom-tmp/skill_{skill_name}.{}", if language == "python" { "py" } else { "sh" });
+        let cmd = if language == "python" { format!("SKILL_INPUT='{escaped}' python3 {rel}") } else { format!("SKILL_INPUT='{escaped}' bash {rel}") };
+        let timeout = args.get("timeout_s").and_then(|v| v.as_i64()).unwrap_or(60).clamp(1, 180) as u64;
+        let allow_unsandboxed = ctx.store.kv_get("allowUnsandboxed").map(|v| v == "true").unwrap_or(false);
+        return sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed).await.map(|o| o.to_json());
+    }
+    let ws = sandbox::workspace_dir(ctx.data_dir);
+    let allow_unsandboxed = ctx.store.kv_get("allowUnsandboxed").map(|v| v == "true").unwrap_or(false);
+    match name {
+        "update_plan" => {
+            let steps = args.get("steps").cloned().unwrap_or(json!([]));
+            if !steps.is_array() {
+                return Err("steps doit être un tableau de chaînes.".into());
+            }
+            let plan = json!({"steps": steps, "current": args.get("current").and_then(|v| v.as_i64()).unwrap_or(0), "note": args.get("note").and_then(|v| v.as_str()).unwrap_or("")});
+            ctx.store.run_update(ctx.run_id, &[("plan", plan.clone())])?;
+            Ok(json!({"plan": plan}))
+        }
+        "list_files" => {
+            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let dir = sandbox::safe_join(&ws, rel)?;
+            let mut entries = Vec::new();
+            let rd = std::fs::read_dir(&dir).map_err(|e| format!("Dossier illisible : {e}"))?;
+            for e in rd.flatten().take(400) {
+                let meta = e.metadata().ok();
+                entries.push(json!({
+                    "name": e.file_name().to_string_lossy(), "dir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
+                    "size": meta.as_ref().map(|m| m.len()).unwrap_or(0)
+                }));
+            }
+            Ok(json!({"path": rel, "entries": entries}))
+        }
+        "read_file" => {
+            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
+            let path = sandbox::safe_join(&ws, rel)?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("Lecture impossible : {e}"))?;
+            if bytes.len() > 2_000_000 {
+                return Err("Fichier trop volumineux (> 2 Mo).".into());
+            }
+            let max = args.get("max_chars").and_then(|v| v.as_i64()).unwrap_or(20000).clamp(200, 60000) as usize;
+            let text = truncate_chars(&String::from_utf8_lossy(&bytes), max);
+            Ok(json!({"path": rel, "content": text, "bytes": bytes.len()}))
+        }
+        "write_file" => {
+            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
+            let content = args.get("content").and_then(|v| v.as_str()).ok_or("content manquant")?;
+            let path = sandbox::safe_join(&ws, rel)?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, content).map_err(|e| format!("Écriture impossible : {e}"))?;
+            Ok(json!({"path": rel, "bytes": content.len()}))
+        }
+        "delete_file" => {
+            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
+            let path = sandbox::safe_join(&ws, rel)?;
+            if path == ws {
+                return Err("Impossible de supprimer le dossier de travail.".into());
+            }
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+            } else {
+                std::fs::remove_file(&path).map_err(|e| format!("Suppression impossible : {e}"))?;
+            }
+            Ok(json!({"deleted": rel}))
+        }
+        "run_shell" => {
+            let command = args.get("command").and_then(|v| v.as_str()).ok_or("command manquant")?;
+            let timeout = args.get("timeout_s").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 300) as u64;
+            let network = args.get("network").and_then(|v| v.as_bool()).unwrap_or(false);
+            let out = sandbox::run_command(&ws, command, timeout, network, allow_unsandboxed).await?;
+            Ok(out.to_json())
+        }
+        "run_python" => {
+            let code = args.get("code").and_then(|v| v.as_str()).ok_or("code manquant")?;
+            let timeout = args.get("timeout_s").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 300) as u64;
+            let out = sandbox::run_python(&ws, code, timeout, allow_unsandboxed).await?;
+            Ok(out.to_json())
+        }
+        "web_fetch" => {
+            let url = args.get("url").and_then(|v| v.as_str()).ok_or("url manquant")?.trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("URL refusée : seuls http:// et https:// sont autorisés.".into());
+            }
+            let resp = http().get(url).send().await.map_err(|e| format!("Requête web : {e}"))?;
+            let status = resp.status().as_u16();
+            let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            if let Some(len) = resp.content_length() {
+                if len > 3_000_000 {
+                    return Err(format!("Page trop volumineuse ({len} octets)."));
+                }
+            }
+            let text = resp.text().await.unwrap_or_default();
+            let clean = if ct.contains("html") { html_to_text(&text) } else { text };
+            let max = args.get("max_chars").and_then(|v| v.as_i64()).unwrap_or(12000).clamp(500, 40000) as usize;
+            Ok(json!({"url": url, "status": status, "contentType": ct, "text": truncate_chars(&clean, max)}))
+        }
+        "web_search" => {
+            let query = args.get("query").and_then(|v| v.as_str()).ok_or("query manquant")?;
+            let max = args.get("max_results").and_then(|v| v.as_i64()).unwrap_or(5) as usize;
+            web_search(ctx, query, max).await
+        }
+        "browser_open" => {
+            let url = args.get("url").and_then(|v| v.as_str()).ok_or("url manquant")?;
+            crate::browser::open(ctx.data_dir, url).await
+        }
+        "browser_read" => {
+            let max = args.get("max_chars").and_then(|v| v.as_i64()).unwrap_or(12000) as usize;
+            crate::browser::read(ctx.data_dir, max).await
+        }
+        "browser_click" => {
+            let selector = args.get("selector").and_then(|v| v.as_str());
+            let text = args.get("text").and_then(|v| v.as_str());
+            if selector.is_none() && text.is_none() {
+                return Err("Précisez selector ou text.".into());
+            }
+            crate::browser::click(ctx.data_dir, selector, text).await
+        }
+        "browser_type" => {
+            let selector = args.get("selector").and_then(|v| v.as_str());
+            let text = args.get("text").and_then(|v| v.as_str()).ok_or("text manquant")?;
+            let submit = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+            crate::browser::type_text(ctx.data_dir, selector, text, submit).await
+        }
+        "browser_key" => {
+            let key = args.get("key").and_then(|v| v.as_str()).ok_or("key manquant")?;
+            crate::browser::press_key(ctx.data_dir, key).await
+        }
+        "browser_screenshot" => {
+            let path = args.get("path").and_then(|v| v.as_str());
+            crate::browser::screenshot(ctx.data_dir, path).await
+        }
+        "create_document" => {
+            let format = args.get("format").and_then(|v| v.as_str()).ok_or("format manquant")?;
+            let title = args.get("title").and_then(|v| v.as_str()).ok_or("title manquant")?;
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let rows = args.get("rows");
+            let dir = ctx.data_dir.join("documents");
+            let path = crate::documents::save_document(&dir, format, title, content, rows)?;
+            Ok(json!({"path": path.to_string_lossy().to_string(), "title": title, "format": format}))
+        }
+        "ocr_image" => {
+            if !binary_available("tesseract") {
+                return Err("tesseract introuvable : installez-le (pacman -S tesseract) pour l'OCR.".into());
+            }
+            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
+            let path = sandbox::safe_join(&ws, rel)?;
+            if !path.is_file() {
+                return Err(format!("Image introuvable dans le workspace : {rel}"));
+            }
+            let lang = args.get("lang").and_then(|v| v.as_str()).unwrap_or("eng");
+            let out = tokio::time::timeout(Duration::from_secs(90), tokio::process::Command::new("tesseract").arg(&path).arg("stdout").args(["-l", lang]).output())
+                .await
+                .map_err(|_| "OCR interrompu (timeout).".to_string())?
+                .map_err(|e| format!("tesseract : {e}"))?;
+            if !out.status.success() {
+                return Err(format!("tesseract a échoué : {}", truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)));
+            }
+            Ok(json!({"path": rel, "text": truncate_chars(&String::from_utf8_lossy(&out.stdout), 30000)}))
+        }
+        "voice_transcribe" => {
+            let model = ctx.store.kv_get("voiceModelPath");
+            if let Some(rel) = args.get("path").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                let path = sandbox::safe_join(&ws, rel)?;
+                let text = crate::voice::transcribe_file(&path, ctx.data_dir, model.as_deref()).await?;
+                Ok(json!({"text": text}))
+            } else {
+                let seconds = args.get("seconds").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 60) as u32;
+                let text = crate::voice::record_and_transcribe(seconds, ctx.data_dir, model.as_deref()).await?;
+                Ok(json!({"text": text}))
+            }
+        }
+        "voice_speak" => {
+            let text = args.get("text").and_then(|v| v.as_str()).ok_or("text manquant")?;
+            let lang = args.get("lang").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| ctx.store.kv_get("voiceLang")).unwrap_or_else(|| "fr".into());
+            let piper = ctx.store.kv_get("voicePiperModel");
+            let msg = crate::voice::speak(text, &lang, piper.as_deref()).await?;
+            Ok(json!({"message": msg}))
+        }
+        "memory_save" => {
+            let text = args.get("text").and_then(|v| v.as_str()).ok_or("text manquant")?;
+            let tags = args.get("tags").and_then(|v| v.as_str()).unwrap_or("");
+            let model = ctx.store.kv_get("embeddingModel").unwrap_or_else(|| "nomic-embed-text".into());
+            let emb = crate::agent_llm::embed(ctx.providers, &model, text).await;
+            let id = ctx.store.memory_add(text, tags, emb.as_deref())?;
+            Ok(json!({"saved": true, "id": id, "embedded": emb.is_some()}))
+        }
+        "memory_search" => {
+            let query = args.get("query").and_then(|v| v.as_str()).ok_or("query manquant")?;
+            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(8).clamp(1, 30) as usize;
+            let model = ctx.store.kv_get("embeddingModel").unwrap_or_else(|| "nomic-embed-text".into());
+            let qemb = crate::agent_llm::embed(ctx.providers, &model, query).await;
+            let q_lower = query.to_lowercase();
+            let terms: Vec<&str> = q_lower.split_whitespace().filter(|w| w.len() > 2).collect();
+            let mut scored: Vec<(f32, Value)> = Vec::new();
+            for m in ctx.store.memories_all() {
+                let text = m["text"].as_str().unwrap_or("").to_string();
+                let mut score = 0.0f32;
+                if let (Some(qv), Some(emb)) = (&qemb, m["embedding"].as_array()) {
+                    let bv: Vec<f32> = emb.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
+                    score = cosine(qv, &bv);
+                }
+                if score <= 0.01 {
+                    let lower = text.to_lowercase();
+                    let hits = terms.iter().filter(|t| lower.contains(**t)).count() as f32;
+                    score = if terms.is_empty() { 0.0 } else { hits / terms.len() as f32 };
+                }
+                if score > 0.01 {
+                    scored.push((score, json!({"id": m["id"], "text": text, "tags": m["tags"], "ts": m["ts"], "score": (score * 1000.0).round() / 1000.0})));
+                }
+            }
+            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let items: Vec<Value> = scored.into_iter().take(limit).map(|(_, v)| v).collect();
+            Ok(json!({"items": items, "embedded": qemb.is_some()}))
+        }
+        "goal_list" => Ok(json!({"items": ctx.store.goals_list()})),
+        "goal_add" => {
+            let title = args.get("title").and_then(|v| v.as_str()).ok_or("title manquant")?;
+            let desc = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            let milestones: Vec<Value> = args.get("milestones").and_then(|v| v.as_array()).map(|a| a.iter().map(|m| json!({"text": m.as_str().unwrap_or(""), "done": false})).collect()).unwrap_or_default();
+            let id = ctx.store.goal_save(None, title, desc, "active", 0, &Value::Array(milestones))?;
+            Ok(json!({"created": true, "id": id}))
+        }
+        "goal_update" => {
+            let id = args.get("id").and_then(|v| v.as_str()).ok_or("id manquant")?;
+            let existing = ctx.store.goal_get(id).ok_or("Objectif introuvable")?;
+            let title = existing["title"].as_str().unwrap_or("");
+            let desc = existing["description"].as_str().unwrap_or("");
+            let status = args.get("status").and_then(|v| v.as_str()).unwrap_or(existing["status"].as_str().unwrap_or("active"));
+            let progress = args.get("progress").and_then(|v| v.as_i64()).unwrap_or(existing["progress"].as_i64().unwrap_or(0));
+            let milestones = existing["milestones"].clone();
+            ctx.store.goal_save(Some(id), title, desc, status, progress, &milestones)?;
+            Ok(json!({"updated": true, "id": id, "progress": progress, "status": status}))
+        }
+        "workflow_list" => Ok(json!({"items": ctx.store.workflows_list()})),
+        "workflow_create" => {
+            let name = args.get("name").and_then(|v| v.as_str()).ok_or("name manquant")?;
+            let prompt = args.get("prompt").and_then(|v| v.as_str()).ok_or("prompt manquant")?;
+            let kind = args.get("trigger_kind").and_then(|v| v.as_str()).unwrap_or("manual");
+            let config = args.get("trigger_config").cloned().unwrap_or_else(|| json!({}));
+            let id = ctx.store.workflow_save(None, name, true, kind, &config, prompt, None)?;
+            Ok(json!({"created": true, "id": id}))
+        }
+        "skill_create" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+            if name.len() < 2 || name.len() > 40 || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                return Err("Nom d'outil invalide (2–40 caractères : a-z, 0-9, _).".into());
+            }
+            let description = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            let language = args.get("language").and_then(|v| v.as_str()).unwrap_or("bash");
+            if !matches!(language, "bash" | "python") {
+                return Err("Langage non pris en charge (bash ou python).".into());
+            }
+            let code = args.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            if code.trim().is_empty() {
+                return Err("Code vide.".into());
+            }
+            let id = ctx.store.skill_save(&name, description, language, code)?;
+            Ok(json!({"created": true, "id": id, "toolName": format!("skill_{name}")}))
+        }
+        other => Err(format!("Outil inconnu : {other}")),
+    }
+}
+
+// ---------------------------------------------------------------- OCR fallback test helper
+
+pub fn _unused_stdio() -> Stdio {
+    Stdio::null()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policies_are_safe_by_default() {
+        assert_eq!(default_policy("read_file"), "allow");
+        assert_eq!(default_policy("web_fetch"), "allow");
+        assert_eq!(default_policy("run_shell"), "ask");
+        assert_eq!(default_policy("write_file"), "ask");
+        assert_eq!(default_policy("computer_click"), "ask");
+        assert_eq!(default_policy("mcp__x__y"), "ask");
+        assert_eq!(default_policy("skill_test"), "ask");
+    }
+
+    #[test]
+    fn html_extraction_strips_scripts_and_keeps_text() {
+        let html = "<html><head><script>alert(1)</script><style>p{color:red}</style></head><body><h1>Titre</h1><p>Bonjour &amp; <b>monde</b></p><p>Ligne deux</p></body></html>";
+        let text = html_to_text(html);
+        assert!(text.contains("Titre"));
+        assert!(text.contains("Bonjour & monde"));
+        assert!(!text.contains("alert"));
+        assert!(!text.contains("color:red"));
+        assert!(text.contains('\n'));
+    }
+
+    #[test]
+    fn parses_duckduckgo_results() {
+        let html = r#"<div class="result"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&amp;rut=abc">Exemple <b>titre</b></a><a class="result__snippet">Un résumé &amp; utile</a></div>"#;
+        let items = parse_ddg_html(html, 5);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["url"], "https://example.com/page");
+        assert!(items[0]["title"].as_str().unwrap().contains("Exemple"));
+        assert!(items[0]["snippet"].as_str().unwrap().contains("résumé"));
+    }
+}

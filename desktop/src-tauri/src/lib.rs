@@ -7,6 +7,16 @@ mod models;
 mod secrets;
 mod staff;
 mod store;
+mod agent;
+mod agent_db;
+mod agent_llm;
+mod agent_tools;
+mod browser;
+mod connectors;
+mod documents;
+mod mcp_client;
+mod sandbox;
+mod voice;
 
 use models::{CommandResult, EventItem};
 use serde_json::Value;
@@ -260,6 +270,7 @@ pub fn run() {
             let state = AppState::load(paths);
             app.manage(state);
             engine::spawn_worker(app.handle().clone());
+            agent::spawn_scheduler(app.handle().clone());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();
@@ -280,6 +291,11 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Wroom");
+        .build(tauri::generate_context!())
+        .expect("error while building Wroom")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                browser::stop_now();
+            }
+        });
 }

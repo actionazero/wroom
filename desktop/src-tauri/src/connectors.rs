@@ -1,0 +1,944 @@
+//! Connectors for the agent: Telegram, Discord, Slack, generic webhook, GitHub, Notion,
+//! RSS/Atom feeds, calendar (ICS), e-mail (SMTP/IMAP via python stdlib) and WhatsApp Cloud API.
+//! Secrets live in the OS keyring; non-secret configuration lives in SQLite.
+use crate::agent_db::AgentStore;
+use crate::sandbox::{binary_available, truncate_chars};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+pub fn secret_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "telegram" | "github" | "notion" | "whatsapp" => &["token"],
+        "email" => &["password"],
+        "discord" | "slack" | "webhook" | "rss" | "calendar" => &[],
+        _ => &["token"],
+    }
+}
+
+pub fn secret_id(connector_id: &str, field: &str) -> String {
+    format!("connector:{connector_id}:{field}")
+}
+
+pub fn kind_schema() -> Value {
+    json!([
+        {
+            "kind": "telegram", "label": "Telegram", "description": "Bot Telegram : envoi de messages et réception des messages autorisés dans l'Agent.",
+            "fields": [
+                {"name": "token", "label": "Jeton du bot (BotFather)", "secret": true, "required": true},
+                {"name": "chatIds", "label": "Identifiants de chat autorisés (séparés par des virgules)", "required": false},
+                {"name": "polling", "label": "Recevoir les messages entrants", "type": "boolean", "required": false}
+            ]
+        },
+        {
+            "kind": "discord", "label": "Discord", "description": "Envoi de messages via un webhook Discord.",
+            "fields": [{"name": "webhookUrl", "label": "URL du webhook", "required": true}]
+        },
+        {
+            "kind": "slack", "label": "Slack", "description": "Envoi de messages via un webhook Slack.",
+            "fields": [{"name": "webhookUrl", "label": "URL du webhook", "required": true}]
+        },
+        {
+            "kind": "webhook", "label": "Webhook générique", "description": "POST JSON vers une URL (n8n, Make, Zapier, service maison…).",
+            "fields": [{"name": "url", "label": "URL cible", "required": true}]
+        },
+        {
+            "kind": "github", "label": "GitHub", "description": "Notifications, recherche de tickets et création d'issues via l'API GitHub.",
+            "fields": [{"name": "token", "label": "Jeton personnel GitHub", "secret": true, "required": true}, {"name": "defaultRepo", "label": "Dépôt par défaut (owner/repo)", "required": false}]
+        },
+        {
+            "kind": "notion", "label": "Notion", "description": "Recherche et création de pages dans Notion.",
+            "fields": [{"name": "token", "label": "Jeton d'intégration Notion", "secret": true, "required": true}]
+        },
+        {
+            "kind": "rss", "label": "Flux RSS / Atom", "description": "Lecture de flux et déclenchement d'automatisations sur les nouveaux éléments.",
+            "fields": [{"name": "url", "label": "URL du flux", "required": true}]
+        },
+        {
+            "kind": "calendar", "label": "Calendrier (ICS / CalDAV)", "description": "Événements à venir, ajout d'événements dans un calendrier local, abonnement à un flux ICS distant.",
+            "fields": [{"name": "icsUrl", "label": "URL ICS distante (optionnelle)", "required": false}]
+        },
+        {
+            "kind": "email", "label": "E-mail (SMTP / IMAP)", "description": "Lecture des derniers messages IMAP et envoi d'e-mails via SMTP (nécessite python3).",
+            "fields": [
+                {"name": "address", "label": "Adresse e-mail", "required": true},
+                {"name": "username", "label": "Identifiant IMAP/SMTP (défaut : adresse)", "required": false},
+                {"name": "password", "label": "Mot de passe ou mot de passe d'application", "secret": true, "required": true},
+                {"name": "imapHost", "label": "Serveur IMAP", "required": true},
+                {"name": "imapPort", "label": "Port IMAP (993)", "required": false},
+                {"name": "smtpHost", "label": "Serveur SMTP", "required": true},
+                {"name": "smtpPort", "label": "Port SMTP (465)", "required": false}
+            ]
+        },
+        {
+            "kind": "whatsapp", "label": "WhatsApp Business (Cloud API)", "description": "Envoi de messages via l'API Cloud de Meta.",
+            "fields": [
+                {"name": "token", "label": "Jeton d'accès Meta", "secret": true, "required": true},
+                {"name": "phoneNumberId", "label": "Identifiant du numéro d'envoi", "required": true},
+                {"name": "defaultTo", "label": "Destinataire par défaut (indicatif international)", "required": false}
+            ]
+        }
+    ])
+}
+
+pub fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "telegram" => "Telegram",
+        "discord" => "Discord",
+        "slack" => "Slack",
+        "webhook" => "Webhook",
+        "github" => "GitHub",
+        "notion" => "Notion",
+        "rss" => "RSS / Atom",
+        "calendar" => "Calendrier",
+        "email" => "E-mail",
+        "whatsapp" => "WhatsApp Business",
+        _ => "Connecteur",
+    }
+}
+
+pub fn secret_value(connector_id: &str, field: &str) -> Option<String> {
+    crate::secrets::get_secret(&secret_id(connector_id, field))
+}
+
+/// Adds `secretsSet` and strips any accidental secret field from the returned config.
+pub fn public_view(row: &Value) -> Value {
+    let mut v = row.clone();
+    let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if let Some(cfg) = v.get_mut("config").and_then(|c| c.as_object_mut()) {
+        for f in secret_fields(&kind) {
+            cfg.remove(*f);
+        }
+    }
+    let set: Vec<Value> = secret_fields(&kind).iter().filter(|f| secret_value(&id, f).map(|s| !s.is_empty()).unwrap_or(false)).map(|f| json!(f)).collect();
+    v["secretsSet"] = json!(set);
+    v
+}
+
+pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String> {
+    let kind = input.get("kind").and_then(|v| v.as_str()).unwrap_or("webhook").trim().to_string();
+    let known = kind_schema().as_array().map(|a| a.iter().any(|k| k["kind"] == kind.as_str())).unwrap_or(false);
+    if !known {
+        return Err(format!("Type de connecteur inconnu : {kind}"));
+    }
+    let label = input.get("label").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| kind_label(&kind).to_string());
+    let id_opt = input.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let mut config = input.get("config").cloned().unwrap_or_else(|| json!({})).as_object().cloned().unwrap_or_default();
+    let secrets_in = input.get("secrets").cloned().unwrap_or_else(|| json!({}));
+    // Generate an id early when secrets are supplied for a new connector.
+    let temp_id = id_opt.clone().unwrap_or_else(|| format!("con_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    for field in secret_fields(&kind) {
+        let new_val = secrets_in.get(*field).and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| config.get(*field).and_then(|v| v.as_str()).map(|s| s.to_string()));
+        if let Some(v) = new_val {
+            if !v.is_empty() {
+                crate::secrets::set_secret(&secret_id(&temp_id, field), &v)?;
+            }
+        }
+        config.remove(*field);
+    }
+    let (id, _) = persist_connector(store, id_opt.as_deref().or(Some(temp_id.as_str())), &kind, &label, &Value::Object(config), enabled)?;
+    let row = store.connector_get(&id).ok_or("Connecteur introuvable après enregistrement")?;
+    Ok(public_view(&row))
+}
+
+fn persist_connector(store: &AgentStore, id: Option<&str>, kind: &str, label: &str, config: &Value, enabled: bool) -> Result<(String, bool), String> {
+    let id = match id {
+        Some(x) if !x.is_empty() => x.to_string(),
+        _ => format!("con_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+    };
+    let conn = store.conn()?;
+    let now = crate::models::now_ms();
+    conn.execute(
+        "INSERT INTO connectors(id,kind,label,config,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)
+         ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,label=excluded.label,config=excluded.config,enabled=excluded.enabled,updated_at=excluded.updated_at",
+        rusqlite::params![id, kind, label, serde_json::to_string(config).unwrap_or_else(|_| "{}".into()), if enabled { 1 } else { 0 }, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((id, true))
+}
+
+pub fn delete_connector(store: &AgentStore, id: &str) -> Result<(), String> {
+    if let Some(row) = store.connector_get(id) {
+        let kind = row.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        for f in secret_fields(kind) {
+            crate::secrets::delete_secret(&secret_id(id, f));
+        }
+    }
+    store.connector_delete(id)
+}
+
+pub fn list_public(store: &AgentStore) -> Vec<Value> {
+    store.connectors_list(false).unwrap_or_default().iter().map(public_view).collect()
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn client(timeout_s: u64) -> reqwest::Client {
+    reqwest::Client::builder().timeout(Duration::from_secs(timeout_s)).user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.5").build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+fn cfg_str(row: &Value, key: &str) -> String {
+    row.pointer(&format!("/config/{key}")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+}
+
+fn cfg_bool(row: &Value, key: &str, default: bool) -> bool {
+    row.pointer(&format!("/config/{key}")).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
+fn choose<'a>(rows: &'a [Value], kind: &str, wanted: Option<&str>) -> Result<&'a Value, String> {
+    let candidates: Vec<&Value> = rows.iter().filter(|r| r.get("kind").and_then(|k| k.as_str()) == Some(kind)).collect();
+    if let Some(w) = wanted.filter(|s| !s.trim().is_empty()) {
+        if let Some(r) = candidates.iter().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(w) || r.get("label").and_then(|v| v.as_str()).map(|l| l.eq_ignore_ascii_case(w)).unwrap_or(false)) {
+            return Ok(r);
+        }
+        return Err(format!("Connecteur {kind} introuvable : {w}"));
+    }
+    candidates.into_iter().next().ok_or_else(|| format!("Aucun connecteur {kind} activé — configurez-le dans Connecteurs."))
+}
+
+// ---------------------------------------------------------------- feeds parser
+
+pub fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let unescaped = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ");
+    unescaped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn cdata_clean(s: &str) -> String {
+    let trimmed = s.trim();
+    if let Some(inner) = trimmed.strip_prefix("<![CDATA[").and_then(|x| x.strip_suffix("]]>")) {
+        inner.trim().to_string()
+    } else {
+        strip_tags(trimmed)
+    }
+}
+
+fn tag_value(block: &str, tags: &[&str]) -> String {
+    let lower = block.to_lowercase();
+    for tag in tags {
+        let open = format!("<{}", tag);
+        if let Some(start) = lower.find(&open) {
+            let after = &block[start + open.len()..];
+            let after = match after.find('>') {
+                Some(i) if !after[..i].ends_with('/') => &after[i + 1..],
+                _ => {
+                    // self-closing or attributes only: try href attribute for atom links
+                    if let Some(h) = after.find("href=\"") {
+                        let rest = &after[h + 6..];
+                        return rest.split('"').next().unwrap_or("").to_string();
+                    }
+                    continue;
+                }
+            };
+            let close = format!("</{}>", tag.to_lowercase());
+            if let Some(end) = after.to_lowercase().find(&close) {
+                return cdata_clean(&after[..end]);
+            }
+        }
+    }
+    String::new()
+}
+
+pub fn parse_feed(xml: &str, limit: usize) -> Vec<Value> {
+    let mut items = Vec::new();
+    for tag in ["item", "entry"] {
+        let mut rest = xml;
+        loop {
+            let lower = rest.to_lowercase();
+            let Some(start) = lower.find(&format!("<{tag}")) else { break };
+            let after_open = &rest[start..];
+            let Some(gt) = after_open.find('>') else { break };
+            let body = &after_open[gt + 1..];
+            let lower_body = body.to_lowercase();
+            let Some(end) = lower_body.find(&format!("</{tag}>")) else { break };
+            let block = &body[..end];
+            let title = tag_value(block, &["title"]);
+            let link = tag_value(block, &["link"]);
+            let summary = tag_value(block, &["description", "summary", "content:encoded", "content"]);
+            let pub_date = tag_value(block, &["pubdate", "published", "updated", "date"]);
+            let guid = tag_value(block, &["guid", "id"]);
+            if !title.is_empty() || !link.is_empty() {
+                items.push(json!({
+                    "title": title, "link": link, "summary": truncate_chars(&summary, 400), "pubDate": pub_date, "guid": guid
+                }));
+            }
+            rest = &body[end + tag.len() + 3..];
+            if items.len() >= limit {
+                return items;
+            }
+        }
+        if !items.is_empty() {
+            break;
+        }
+    }
+    items
+}
+
+// ---------------------------------------------------------------- ICS calendar
+
+pub fn ics_parse_events(text: &str) -> Vec<Value> {
+    let mut events = Vec::new();
+    let mut in_event = false;
+    let mut cur: Vec<(String, String)> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let upper = line.to_uppercase();
+        if upper == "BEGIN:VEVENT" {
+            in_event = true;
+            cur.clear();
+            continue;
+        }
+        if upper == "END:VEVENT" {
+            if in_event {
+                let get = |key: &str| cur.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+                let summary = get("SUMMARY");
+                let start = get("DTSTART");
+                if !summary.is_empty() || !start.is_empty() {
+                    events.push(json!({
+                        "summary": summary, "start": start, "end": get("DTEND"), "location": get("LOCATION"),
+                        "description": truncate_chars(&get("DESCRIPTION"), 300), "uid": get("UID")
+                    }));
+                }
+            }
+            in_event = false;
+            continue;
+        }
+        if in_event {
+            if let Some((k, v)) = line.split_once(':') {
+                // Handle DTSTART;TZID=...:value
+                let key = k.split(';').next().unwrap_or(k).to_uppercase();
+                cur.push((key, v.trim().to_string()));
+            } else if line.starts_with(' ') {
+                if let Some(last) = cur.last_mut() {
+                    if !last.1.ends_with(' ') && !last.1.is_empty() {
+                        last.1.push(' ');
+                    }
+                    last.1.push_str(line.trim());
+                }
+            }
+        }
+    }
+    events
+}
+
+fn ics_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace(',', "\\,").replace(';', "\\;")
+}
+
+fn ics_stamp(raw: &str) -> String {
+    // Accept "2026-12-30T14:00" / "2026-12-30 14:00" / ISO with Z; output basic ICS UTC-ish local format.
+    let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let cleaned = cleaned.trim_end_matches('Z').trim_end_matches('z').to_string();
+    if cleaned.len() >= 12 {
+        format!("{}T{}", &cleaned[0..8], &cleaned[8..12])
+    } else if cleaned.len() == 8 {
+        cleaned
+    } else {
+        cleaned
+    }
+}
+
+fn calendar_file(data_dir: &Path, id: &str) -> std::path::PathBuf {
+    let dir = data_dir.join("calendar");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("{id}.ics"))
+}
+
+fn read_calendar(data_dir: &Path, row: &Value) -> String {
+    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("calendar");
+    let local = calendar_file(data_dir, id);
+    std::fs::read_to_string(&local).unwrap_or_else(|_| "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Wroom//FR\nEND:VCALENDAR\n".into())
+}
+
+// ---------------------------------------------------------------- e-mail (Python stdlib)
+
+const EMAIL_SCRIPT: &str = r#"
+import sys, json, imaplib, smtplib, ssl, email
+from email.header import decode_header, make_header
+from email.mime.text import MIMEText
+from email.utils import formatdate, parseaddr
+
+req = json.load(sys.stdin)
+cfg = req.get("config", {})
+pw = req.get("password", "")
+addr = cfg.get("address", "")
+user = cfg.get("username") or addr
+action = req.get("action")
+
+def decode_h(v):
+    if not v: return ""
+    try: return str(make_header(decode_header(v)))
+    except Exception: return str(v)
+
+if action == "list":
+    host = cfg.get("imapHost", ""); port = int(cfg.get("imapPort") or 993)
+    limit = int(req.get("limit") or 10)
+    unseen = bool(req.get("unseen"))
+    M = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20)
+    M.login(user, pw)
+    M.select("INBOX", readonly=True)
+    crit = "(UNSEEN)" if unseen else "ALL"
+    typ, data = M.search(None, crit)
+    ids = data[0].split()[-limit:] if data and data[0] else []
+    out = []
+    for mid in reversed(ids):
+        typ, msgdata = M.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+        if not msgdata: continue
+        raw = msgdata[0][1] if isinstance(msgdata[0], tuple) else b""
+        msg = email.message_from_bytes(raw)
+        out.append({"id": mid.decode(), "from": decode_h(msg.get("From")), "subject": decode_h(msg.get("Subject")), "date": msg.get("Date","")})
+    M.logout()
+    print(json.dumps({"ok": True, "items": out}))
+elif action == "read":
+    host = cfg.get("imapHost", ""); port = int(cfg.get("imapPort") or 993)
+    uid = req.get("id")
+    M = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20)
+    M.login(user, pw); M.select("INBOX", readonly=True)
+    typ, msgdata = M.fetch(str(uid), "(RFC822)")
+    msg = email.message_from_bytes(msgdata[0][1])
+    body = ""
+    if msg.is_multipart():
+        for part in msg.walk():
+            if part.get_content_type() == "text/plain":
+                body = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace"); break
+    else:
+        body = msg.get_payload(decode=True).decode(msg.get_content_charset() or "utf-8", "replace")
+    M.logout()
+    print(json.dumps({"ok": True, "from": decode_h(msg.get("From")), "subject": decode_h(msg.get("Subject")), "date": msg.get("Date",""), "body": body[:20000]}))
+elif action == "send":
+    host = cfg.get("smtpHost", ""); port = int(cfg.get("smtpPort") or 465)
+    msg = MIMEText(req.get("body", ""), "plain", "utf-8")
+    msg["Subject"] = req.get("subject", "")
+    msg["From"] = addr
+    msg["To"] = req.get("to", "")
+    msg["Date"] = formatdate(localtime=True)
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, context=ssl.create_default_context(), timeout=20) as s:
+            s.login(user, pw); s.send_message(msg)
+    else:
+        with smtplib.SMTP(host, port, timeout=20) as s:
+            s.ehlo(); s.starttls(context=ssl.create_default_context()); s.login(user, pw); s.send_message(msg)
+    print(json.dumps({"ok": True, "sent": True}))
+else:
+    print(json.dumps({"ok": False, "error": "action inconnue"}))
+"#;
+
+async fn email_action(row: &Value, action: &str, extra: Value) -> Result<Value, String> {
+    if !binary_available("python3") {
+        return Err("python3 est requis pour le connecteur e-mail.".into());
+    }
+    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let password = secret_value(id, "password").ok_or("Mot de passe e-mail manquant dans le trousseau.")?;
+    let mut req = extra;
+    req["action"] = json!(action);
+    req["config"] = row.get("config").cloned().unwrap_or(json!({}));
+    req["password"] = json!(password);
+    let mut cmd = tokio::process::Command::new("python3");
+    cmd.args(["-c", EMAIL_SCRIPT]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|e| format!("Lancement de python3 impossible : {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        let _ = stdin.write_all(req.to_string().as_bytes()).await;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output()).await.map_err(|_| "Connecteur e-mail : délai dépassé.".to_string())?.map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("Connecteur e-mail : {}", truncate_chars(&String::from_utf8_lossy(&out.stderr), 400)));
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| format!("Réponse e-mail invalide : {}", truncate_chars(&String::from_utf8_lossy(&out.stdout), 200)))?;
+    if v.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+        Ok(v)
+    } else {
+        Err(v.get("error").and_then(|e| e.as_str()).unwrap_or("Erreur e-mail inconnue").to_string())
+    }
+}
+
+// ---------------------------------------------------------------- tools
+
+pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
+    let rows = store.connectors_list(true).unwrap_or_default();
+    let has = |k: &str| rows.iter().any(|r| r.get("kind").and_then(|x| x.as_str()) == Some(k));
+    let mut defs = Vec::new();
+    if has("telegram") {
+        defs.push(json!({"name": "telegram_send_message", "description": "Envoyer un message Telegram (connecteur configuré).", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "chat_id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
+    }
+    if has("discord") {
+        defs.push(json!({"name": "discord_send_message", "description": "Envoyer un message sur un webhook Discord.", "inputSchema": {"type": "object", "properties": {"content": {"type": "string"}, "connector": {"type": "string"}}, "required": ["content"]}}));
+    }
+    if has("slack") {
+        defs.push(json!({"name": "slack_send_message", "description": "Envoyer un message sur un webhook Slack.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
+    }
+    if has("webhook") {
+        defs.push(json!({"name": "webhook_post", "description": "Envoyer un JSON à un webhook sortant (n8n, Make, Zapier…).", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "payload": {"type": "object"}, "connector": {"type": "string"}}, "required": []}}));
+    }
+    if has("github") {
+        defs.push(json!({"name": "github_notifications", "description": "Lister les notifications GitHub non lues.", "inputSchema": {"type": "object", "properties": {"all": {"type": "boolean"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "github_search_issues", "description": "Rechercher des issues/PR GitHub.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "connector": {"type": "string"}}, "required": ["query"]}}));
+        defs.push(json!({"name": "github_create_issue", "description": "Créer une issue GitHub.", "inputSchema": {"type": "object", "properties": {"repo": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["title"]}}));
+    }
+    if has("notion") {
+        defs.push(json!({"name": "notion_search", "description": "Rechercher dans Notion.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "connector": {"type": "string"}}, "required": ["query"]}}));
+        defs.push(json!({"name": "notion_create_page", "description": "Créer une page Notion sous une page parente.", "inputSchema": {"type": "object", "properties": {"parent_id": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}, "connector": {"type": "string"}}, "required": ["parent_id", "title"]}}));
+    }
+    if has("rss") {
+        defs.push(json!({"name": "rss_latest", "description": "Lire les derniers éléments d'un flux RSS/Atom.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "url": {"type": "string"}, "connector": {"type": "string"}}}}));
+    }
+    if has("calendar") {
+        defs.push(json!({"name": "calendar_upcoming", "description": "Lister les événements à venir du calendrier.", "inputSchema": {"type": "object", "properties": {"days": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "calendar_add_event", "description": "Ajouter un événement au calendrier local.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string", "description": "ISO ex. 2026-12-30T14:00"}, "end": {"type": "string"}, "notes": {"type": "string"}, "connector": {"type": "string"}}, "required": ["title", "start"]}}));
+    }
+    if has("email") {
+        defs.push(json!({"name": "email_list", "description": "Lister les derniers e-mails (IMAP).", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "unseen": {"type": "boolean"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "email_read", "description": "Lire le contenu d'un e-mail par son identifiant IMAP.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
+        defs.push(json!({"name": "email_send", "description": "Envoyer un e-mail (SMTP). Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
+    }
+    if has("whatsapp") {
+        defs.push(json!({"name": "whatsapp_send_message", "description": "Envoyer un message WhatsApp via Meta Cloud API.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
+    }
+    defs
+}
+
+pub fn is_connector_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "telegram_send_message"
+            | "discord_send_message"
+            | "slack_send_message"
+            | "webhook_post"
+            | "github_notifications"
+            | "github_search_issues"
+            | "github_create_issue"
+            | "notion_search"
+            | "notion_create_page"
+            | "rss_latest"
+            | "calendar_upcoming"
+            | "calendar_add_event"
+            | "email_list"
+            | "email_read"
+            | "email_send"
+            | "whatsapp_send_message"
+    )
+}
+
+pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &Value) -> Result<Value, String> {
+    let rows = store.connectors_list(true)?;
+    let wanted = args.get("connector").and_then(|v| v.as_str());
+    let http = client(25);
+    match name {
+        "telegram_send_message" => {
+            let row = choose(&rows, "telegram", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Telegram manquant.")?;
+            let chat = args.get("chat_id").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
+                cfg_str(row, "chatIds").split(',').map(|s| s.trim().to_string()).find(|s| !s.is_empty())
+            }).ok_or("Destinataire Telegram manquant (chat_id ou chatIds configuré).")?;
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http.post(format!("https://api.telegram.org/bot{token}/sendMessage")).json(&json!({"chat_id": chat, "text": text})).send().await.map_err(|e| format!("Telegram : {e}"))?;
+            let status = resp.status();
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || body.get("ok").and_then(|o| o.as_bool()) != Some(true) {
+                return Err(format!("Telegram a refusé le message : {}", truncate_chars(&body.to_string(), 200)));
+            }
+            Ok(json!({"sent": true, "chatId": chat}))
+        }
+        "discord_send_message" => {
+            let row = choose(&rows, "discord", wanted)?;
+            let url = cfg_str(row, "webhookUrl");
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http.post(&url).json(&json!({"content": content})).send().await.map_err(|e| format!("Discord : {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Discord a refusé le message (HTTP {}).", resp.status().as_u16()));
+            }
+            Ok(json!({"sent": true}))
+        }
+        "slack_send_message" => {
+            let row = choose(&rows, "slack", wanted)?;
+            let url = cfg_str(row, "webhookUrl");
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http.post(&url).json(&json!({"text": text})).send().await.map_err(|e| format!("Slack : {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Slack a refusé le message (HTTP {}).", resp.status().as_u16()));
+            }
+            Ok(json!({"sent": true}))
+        }
+        "webhook_post" => {
+            let row = choose(&rows, "webhook", wanted)?;
+            let url = cfg_str(row, "url");
+            let payload = args.get("payload").cloned().unwrap_or_else(|| json!({"text": args.get("text").cloned().unwrap_or(json!(""))}));
+            let resp = http.post(&url).json(&payload).send().await.map_err(|e| format!("Webhook : {e}"))?;
+            Ok(json!({"sent": true, "status": resp.status().as_u16()}))
+        }
+        "github_notifications" => {
+            let row = choose(&rows, "github", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
+            let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let resp = http.get("https://api.github.com/notifications").query(&[("all", if all { "true" } else { "false" })])
+                .header("User-Agent", "Wroom").header("Accept", "application/vnd.github+json").bearer_auth(&token).send().await.map_err(|e| format!("GitHub : {e}"))?;
+            let status = resp.status();
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!("GitHub HTTP {} : {}", status.as_u16(), truncate_chars(&body.to_string(), 200)));
+            }
+            let items: Vec<Value> = body.as_array().map(|a| a.iter().take(20).map(|n| json!({"id": n["id"], "repo": n["repository"]["full_name"], "title": n["subject"]["title"], "type": n["subject"]["type"], "reason": n["reason"], "url": n["subject"]["url"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "github_search_issues" => {
+            let row = choose(&rows, "github", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http.get("https://api.github.com/search/issues").query(&[("q", q), ("per_page", "10")])
+                .header("User-Agent", "Wroom").header("Accept", "application/vnd.github+json").bearer_auth(&token).send().await.map_err(|e| format!("GitHub : {e}"))?;
+            let status = resp.status();
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!("GitHub HTTP {} : {}", status.as_u16(), truncate_chars(&body.to_string(), 200)));
+            }
+            let items: Vec<Value> = body["items"].as_array().map(|a| a.iter().take(10).map(|i| json!({"title": i["title"], "url": i["html_url"], "state": i["state"], "repo": i["repository_url"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "github_create_issue" => {
+            let row = choose(&rows, "github", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
+            let repo = args.get("repo").and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| cfg_str(row, "defaultRepo"));
+            if repo.is_empty() || !repo.contains('/') {
+                return Err("Dépôt GitHub manquant (format owner/repo).".into());
+            }
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let body_txt = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http.post(format!("https://api.github.com/repos/{repo}/issues")).header("User-Agent", "Wroom").header("Accept", "application/vnd.github+json").bearer_auth(&token)
+                .json(&json!({"title": title, "body": body_txt})).send().await.map_err(|e| format!("GitHub : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!("GitHub HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+            }
+            Ok(json!({"created": true, "url": v["html_url"], "number": v["number"]}))
+        }
+        "notion_search" => {
+            let row = choose(&rows, "notion", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Notion manquant.")?;
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http.post("https://api.notion.com/v1/search").header("Authorization", format!("Bearer {token}")).header("Notion-Version", "2022-06-28").json(&json!({"query": q, "page_size": 10})).send().await.map_err(|e| format!("Notion : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!("Notion HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+            }
+            let mut out = Vec::new();
+            if let Some(results) = v["results"].as_array() {
+                for r in results.iter().take(10) {
+                    let title = r["properties"]["title"]["title"].as_array().and_then(|a| a.first()).and_then(|t| t["plain_text"].as_str()).or_else(|| r["properties"]["Name"]["title"].as_array().and_then(|a| a.first()).and_then(|t| t["plain_text"].as_str())).unwrap_or("").to_string();
+                    let title = if title.is_empty() { r["child_page"]["title"].as_str().unwrap_or("").to_string() } else { title };
+                    out.push(json!({"id": r["id"], "title": title, "url": r["url"], "type": r["object"]}));
+                }
+            }
+            Ok(json!({"items": out}))
+        }
+        "notion_create_page" => {
+            let row = choose(&rows, "notion", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Notion manquant.")?;
+            let parent = args.get("parent_id").and_then(|v| v.as_str()).unwrap_or("");
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let children: Vec<Value> = content.lines().filter(|l| !l.trim().is_empty()).take(80).map(|line| json!({"object": "block", "type": "paragraph", "paragraph": {"rich_text": [{"type": "text", "text": {"content": line.chars().take(1900).collect::<String>()}}]}})).collect();
+            let body = json!({"parent": {"page_id": parent}, "properties": {"title": {"title": [{"text": {"content": title}}]}}, "children": children});
+            let resp = http.post("https://api.notion.com/v1/pages").header("Authorization", format!("Bearer {token}")).header("Notion-Version", "2022-06-28").json(&body).send().await.map_err(|e| format!("Notion : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!("Notion HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+            }
+            Ok(json!({"created": true, "id": v["id"], "url": v["url"]}))
+        }
+        "rss_latest" => {
+            let row = choose(&rows, "rss", wanted)?;
+            let url = args.get("url").and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| cfg_str(row, "url"));
+            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 50) as usize;
+            let resp = http.get(&url).send().await.map_err(|e| format!("Flux RSS : {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("Flux RSS HTTP {} : {}", status.as_u16(), truncate_chars(&text, 150)));
+            }
+            Ok(json!({"url": url, "items": parse_feed(&text, limit)}))
+        }
+        "calendar_upcoming" => {
+            let row = choose(&rows, "calendar", wanted)?;
+            let mut events = ics_parse_events(&read_calendar(data_dir, row));
+            let url = cfg_str(row, "icsUrl");
+            if !url.is_empty() {
+                if let Ok(resp) = http.get(&url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(text) = resp.text().await {
+                            events.extend(ics_parse_events(&text));
+                        }
+                    }
+                }
+            }
+            events.sort_by(|a, b| a["start"].as_str().unwrap_or("").cmp(b["start"].as_str().unwrap_or("")));
+            let days = args.get("days").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 365);
+            let _ = days;
+            events.truncate(50);
+            Ok(json!({"items": events}))
+        }
+        "calendar_add_event" => {
+            let row = choose(&rows, "calendar", wanted)?;
+            let id = row["id"].as_str().unwrap_or("calendar");
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let start_raw = args.get("start").and_then(|v| v.as_str()).unwrap_or("");
+            if start_raw.trim().is_empty() {
+                return Err("Date de début manquante (ISO).".into());
+            }
+            let end_raw = args.get("end").and_then(|v| v.as_str()).unwrap_or("");
+            let notes = args.get("notes").and_then(|v| v.as_str()).unwrap_or("");
+            let uid = format!("wroom-{}@localhost", uuid::Uuid::new_v4().simple());
+            let mut ics = read_calendar(data_dir, row);
+            let vevent = format!(
+                "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART:{}\r\n{}\r\nSUMMARY:{}\r\n{}\r\nEND:VEVENT\r\n",
+                ics_stamp(&chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string()),
+                ics_stamp(start_raw),
+                if end_raw.trim().is_empty() { String::new() } else { format!("DTEND:{}", ics_stamp(end_raw)) },
+                ics_escape(title),
+                if notes.is_empty() { String::new() } else { format!("DESCRIPTION:{}", ics_escape(notes)) }
+            );
+            if let Some(pos) = ics.to_uppercase().rfind("END:VCALENDAR") {
+                ics.insert_str(pos, &vevent);
+            } else {
+                ics.push_str(&vevent);
+                ics.push_str("END:VCALENDAR\r\n");
+            }
+            let path = calendar_file(data_dir, id);
+            std::fs::write(&path, ics).map_err(|e| format!("Écriture calendrier : {e}"))?;
+            Ok(json!({"added": true, "title": title, "start": start_raw, "file": path.to_string_lossy()}))
+        }
+        "email_list" => {
+            let row = choose(&rows, "email", wanted)?;
+            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 50);
+            let unseen = args.get("unseen").and_then(|v| v.as_bool()).unwrap_or(false);
+            email_action(row, "list", json!({"limit": limit, "unseen": unseen})).await
+        }
+        "email_read" => {
+            let row = choose(&rows, "email", wanted)?;
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            email_action(row, "read", json!({"id": id})).await
+        }
+        "email_send" => {
+            let row = choose(&rows, "email", wanted)?;
+            let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("");
+            let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+            let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            if to.trim().is_empty() {
+                return Err("Destinataire e-mail manquant.".into());
+            }
+            email_action(row, "send", json!({"to": to, "subject": subject, "body": body})).await
+        }
+        "whatsapp_send_message" => {
+            let row = choose(&rows, "whatsapp", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton WhatsApp manquant.")?;
+            let phone_id = cfg_str(row, "phoneNumberId");
+            let to = args.get("to").and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| cfg_str(row, "defaultTo"));
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http.post(format!("https://graph.facebook.com/v20.0/{phone_id}/messages")).bearer_auth(&token)
+                .json(&json!({"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": text}})).send().await.map_err(|e| format!("WhatsApp : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!("WhatsApp HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+            }
+            Ok(json!({"sent": true, "to": to}))
+        }
+        other => Err(format!("Outil de connecteur inconnu : {other}")),
+    }
+}
+
+// ---------------------------------------------------------------- test
+
+pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
+    let row = store.connector_get(id).ok_or("Connecteur introuvable")?;
+    let kind = row["kind"].as_str().unwrap_or("").to_string();
+    let http = client(15);
+    let result: Result<String, String> = match kind.as_str() {
+        "telegram" => {
+            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let resp = http.get(format!("https://api.telegram.org/bot{token}/getMe")).send().await.map_err(|e| e.to_string())?;
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if v["ok"].as_bool() == Some(true) { Ok(format!("Bot @{}", v["result"]["username"].as_str().unwrap_or("telegram"))) } else { Err(truncate_chars(&v.to_string(), 160)) }
+        }
+        "discord" | "slack" | "webhook" => {
+            let url = cfg_str(&row, "webhookUrl");
+            let url = if url.is_empty() { cfg_str(&row, "url") } else { url };
+            if url.starts_with("https://") || url.starts_with("http://") { Ok("URL de webhook valide".to_string()) } else { Err("URL de webhook invalide".into()) }
+        }
+        "github" => {
+            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let resp = http.get("https://api.github.com/user").header("User-Agent", "Wroom").bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if status.is_success() { Ok(format!("Connecté : {}", v["login"].as_str().unwrap_or("GitHub"))) } else { Err(format!("GitHub HTTP {}", status.as_u16())) }
+        }
+        "notion" => {
+            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let resp = http.get("https://api.notion.com/v1/users/me").header("Authorization", format!("Bearer {token}")).header("Notion-Version", "2022-06-28").send().await.map_err(|e| e.to_string())?;
+            let status = resp.status();
+            if status.is_success() { Ok("Intégration Notion connectée".into()) } else { Err(format!("Notion HTTP {}", status.as_u16())) }
+        }
+        "rss" => {
+            let url = cfg_str(&row, "url");
+            let resp = http.get(&url).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() { return Err(format!("Flux HTTP {}", resp.status().as_u16())); }
+            let text = resp.text().await.unwrap_or_default();
+            let items = parse_feed(&text, 50);
+            Ok(format!("{} élément(s) détecté(s)", items.len()))
+        }
+        "calendar" => {
+            let url = cfg_str(&row, "icsUrl");
+            if url.is_empty() {
+                Ok("Calendrier local prêt".into())
+            } else {
+                let resp = http.get(&url).send().await.map_err(|e| e.to_string())?;
+                if !resp.status().is_success() { return Err(format!("Flux ICS HTTP {}", resp.status().as_u16())); }
+                let text = resp.text().await.unwrap_or_default();
+                Ok(format!("{} événement(s) dans le flux ICS", ics_parse_events(&text).len()))
+            }
+        }
+        "email" => {
+            if !binary_available("python3") {
+                Err("python3 manquant".into())
+            } else if cfg_str(&row, "imapHost").is_empty() || cfg_str(&row, "smtpHost").is_empty() {
+                Err("Serveurs IMAP et SMTP requis".into())
+            } else if secret_value(id, "password").is_none() {
+                Err("Mot de passe manquant".into())
+            } else {
+                Ok("Configuration e-mail complète (test de connexion effectué à la première lecture)".into())
+            }
+        }
+        "whatsapp" => {
+            let _ = secret_value(id, "token").ok_or("Jeton manquant")?;
+            if cfg_str(&row, "phoneNumberId").is_empty() { Err("phoneNumberId manquant".into()) } else { Ok("Configuration WhatsApp Cloud complète".into()) }
+        }
+        other => Err(format!("Type inconnu : {other}")),
+    };
+    store.connector_set_check(id, result.as_ref().err().map(|s| s.as_str()));
+    result.map(|msg| json!({"ok": true, "message": msg}))
+}
+
+// ---------------------------------------------------------------- telegram polling
+
+pub async fn telegram_poll(store: &AgentStore) -> Vec<(String, String, String)> {
+    // Returns (connector_id, chat_id, text) for new allowed messages.
+    let rows = store.connectors_list(true).unwrap_or_default();
+    let mut out = Vec::new();
+    let http = client(10);
+    for row in rows.iter().filter(|r| r.get("kind").and_then(|k| k.as_str()) == Some("telegram")) {
+        if !cfg_bool(row, "polling", true) {
+            continue;
+        }
+        let id = row["id"].as_str().unwrap_or("").to_string();
+        let Some(token) = secret_value(&id, "token") else { continue };
+        let key = format!("telegramOffset:{id}");
+        let offset: i64 = store.kv_get(&key).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let url = format!("https://api.telegram.org/bot{token}/getUpdates");
+        let Ok(resp) = http.get(&url).query(&[("offset", offset.to_string()), ("timeout", "0".to_string())]).send().await else { continue };
+        let Ok(v) = resp.json::<Value>().await else { continue };
+        if v["ok"].as_bool() != Some(true) {
+            continue;
+        }
+        let allowed: Vec<String> = cfg_str(row, "chatIds").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let mut next_offset = offset;
+        if let Some(updates) = v["result"].as_array() {
+            for u in updates {
+                if let Some(uid) = u["update_id"].as_i64() {
+                    next_offset = next_offset.max(uid + 1);
+                }
+                let Some(msg) = u.get("message") else { continue };
+                let chat = msg["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default();
+                let text = msg.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string();
+                if text.is_empty() || chat.is_empty() {
+                    continue;
+                }
+                if !allowed.is_empty() && !allowed.iter().any(|a| a == &chat || a == "*") {
+                    continue;
+                }
+                out.push((id.clone(), chat, text));
+            }
+        }
+        if next_offset != offset {
+            let _ = store.kv_set(&key, &next_offset.to_string());
+        }
+    }
+    out
+}
+
+pub fn base64_encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rss_and_atom_feeds() {
+        let rss = r#"<rss><channel><item><title>Bonjour</title><link>https://example.com/1</link><description><![CDATA[<p>Résumé &amp; plus</p>]]></description><pubDate>Mon, 29 Dec 2026</pubDate><guid>g1</guid></item><item><title>Deux</title><link>https://example.com/2</link></item></channel></rss>"#;
+        let items = parse_feed(rss, 10);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["title"], "Bonjour");
+        assert_eq!(items[0]["link"], "https://example.com/1");
+        assert!(items[0]["summary"].as_str().unwrap().contains("Résumé"));
+        let atom = r#"<feed><entry><title>Atom titre</title><link href="https://example.org/a"/><summary>Texte</summary><id>tag:a</id></entry></feed>"#;
+        let items = parse_feed(atom, 10);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["title"], "Atom titre");
+        assert_eq!(items[0]["link"], "https://example.org/a");
+    }
+
+    #[test]
+    fn parses_ics_events() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:20261230T140000\r\nDTEND:20261230T150000\r\nSUMMARY:Réunion\r\nDESCRIPTION:Point \r\n équipe\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let ev = ics_parse_events(ics);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0]["summary"], "Réunion");
+        assert_eq!(ev[0]["start"], "20261230T140000");
+        assert_eq!(ev[0]["description"], "Point équipe");
+    }
+
+    #[test]
+    fn schema_lists_all_connectors_and_secret_fields() {
+        let kinds: Vec<String> = kind_schema().as_array().unwrap().iter().map(|k| k["kind"].as_str().unwrap().to_string()).collect();
+        for k in ["telegram", "discord", "slack", "webhook", "github", "notion", "rss", "calendar", "email", "whatsapp"] {
+            assert!(kinds.iter().any(|x| x == k), "missing {k}");
+        }
+        assert_eq!(secret_fields("email"), &["password"]);
+        assert_eq!(secret_fields("github"), &["token"]);
+        assert!(is_connector_tool("email_send"));
+        assert!(!is_connector_tool("read_file"));
+    }
+}

@@ -1,4 +1,4 @@
-# Wroom 0.4.1
+# Wroom 0.5.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -23,11 +23,12 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - **Employés IA** : profils en fichiers Markdown (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`, `memory/`, …), éditeur de fichiers, sauvegardes/restauration, export/import ZIP, tâches assignées et réponses générées via le fournisseur de chat actif.
 - **File d'attente et lots** : suivi des tâches, lots de prompts, export CSV, nombre de générations simultanées réglable (1–8) dans Réglages › File d'attente.
 - **Computer Use (Wayland)** : capture d'écran et pilotage clavier/souris pour les agents (5 outils : `screenshot`, `cursor_move`, `click`, `type_text`, `press_key`). Backends : `grim`/`spectacle` pour la capture, `wtype` + `wlrctl` (Hyprland/wlroots) ou `ydotool` (KDE Plasma, repli wlroots). Désactivé par défaut dans **Réglages › Computer Use**, portée d'approbation « demander à chaque action » ou « toujours autoriser », dialogue d'approbation dans l'application, captures confinées à `~/.local/share/wroom/screenshots`. Exposé via REST `/v1/computer/*` et MCP (`wroom_computer_status`, `wroom_screenshot`, `wroom_cursor_move`, `wroom_click`, `wroom_type_text`, `wroom_press_key`), avec clé API de portée `staff`. Voir `docs/COMPUTER_USE.md`.
-- **API locale REST + MCP** (axum) : `/v1/status`, `/v1/jobs`, `/v1/jobs/{id}`, `/v1/jobs/{id}/cancel`, `/v1/chat`, `/v1/employees`, `/v1/tasks`, `/v1/computer/status`, `/v1/computer/tool`, `/mcp` (outils `wroom_status`, `wroom_generate`, `wroom_chat`, `wroom_get_job`, `wroom_list_jobs`, `wroom_cancel_job`, `wroom_list_employees`, `wroom_assign_task`, `wroom_computer_status`, `wroom_screenshot`, `wroom_cursor_move`, `wroom_click`, `wroom_type_text`, `wroom_press_key`), clés `wsk_…` hachées SHA-256.
+- **API locale REST + MCP** (axum) : `/v1/status`, `/v1/jobs`, `/v1/jobs/{id}`, `/v1/jobs/{id}/cancel`, `/v1/chat`, `/v1/employees`, `/v1/tasks`, `/v1/computer/status`, `/v1/computer/tool`, `/v1/agent/runs`, `/v1/agent/runs/{id}`, `/v1/agent/tools`, `/v1/agent/audit`, `/v1/goals`, `/v1/workflows`, `/v1/workflows/{id}/run`, `/v1/hooks/{secret}`, `/mcp` (outils `wroom_status`, `wroom_generate`, `wroom_chat`, `wroom_get_job`, `wroom_list_jobs`, `wroom_cancel_job`, `wroom_list_employees`, `wroom_assign_task`, `wroom_computer_status`, `wroom_screenshot`, `wroom_cursor_move`, `wroom_click`, `wroom_type_text`, `wroom_press_key`, `wroom_agent_run`, `wroom_agent_status`, `wroom_audit`, `wroom_goal_list`, `wroom_goal_add`, `wroom_workflow_list`, `wroom_workflow_run`), clés `wsk_…` hachées SHA-256.
 - **Skill agent Wroom** : installation dans `~/.claude/skills/wroom` et export ZIP.
 - **Téléchargement de modèles Ollama** depuis l'écran Fournisseurs (progression en direct, modèle défini automatiquement comme modèle de chat).
 - **Mode vidéo « à partir d'une image »** : image de référence envoyée en `input_references` (repli automatique si le modèle refuse `frame_images`), testé en réel avec `meta/muse-video-2`.
-- **Tests automatisés** : 23 tests Rust (`cargo test --lib`) + 19 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
+- **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
+- **Tests automatisés** : 47 tests Rust (`cargo test --lib`) + 24 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
 - **Guide intégré** en français/anglais.
 - **Clés API sécurisées** : stockées dans le trousseau système (GNOME Keyring / Secret Service), jamais dans `state.json` ; repli fichier `secrets.json` (permissions 600) si le trousseau est indisponible.
 - **API locale simplifiée** : accès « Ce PC uniquement » ou « Réseau local » (les options Cloudflare/tunnel/domaine non prises en charge ont été retirées de l'interface).
@@ -42,6 +43,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - Ollama (service `ollama.service`, modèle `gemma4:e2b` installé) pour le chat local ; clé OpenRouter pour les images et vidéos.
 - GStreamer (`gst-plugins-base/good/bad/ugly`, `gst-libav`) pour la lecture vidéo dans l'application.
 - Computer Use (optionnel, Wayland uniquement) : `grim` + `wtype` + `wlrctl` (Hyprland/wlroots, `wlrctl` est sur l'AUR) ou `spectacle` + `ydotool` (KDE Plasma). Wroom bascule automatiquement sur `ydotool` si `wlrctl` manque. Voir `docs/COMPUTER_USE.md`.
+- Agent (0.5.0) : `bubblewrap` (sandbox shell/Python) et `python3` (connecteur e-mail) ; optionnels : `chromium` (navigateur piloté CDP), `tesseract` (OCR), `whisper-cpp` + modèle ggml-base (transcription locale), `espeak-ng` ou Piper (synthèse vocale).
 
 ## Installation native (Arch Linux / Mainstream OS)
 
@@ -60,8 +62,8 @@ wroom --version                           # affiche la version
 
 ```bash
 cd desktop
-npm test                      # tests UI / i18n / parseur de lots (Vitest)
-cd src-tauri && cargo test --lib   # tests Rust (fournisseurs, snapshot, jobs, batch, moteur, Computer Use, MCP)
+npm test                      # tests UI / i18n / parseur de lots / agent (Vitest)
+cd src-tauri && cargo test --lib   # tests Rust (fournisseurs, snapshot, jobs, batch, moteur, Computer Use, agent, MCP, connecteurs, documents, sandbox)
 ```
 
 La CI GitHub Actions (`.github/workflows/ci.yml`) exécute le typecheck, les tests UI, le build frontend et les tests Rust sur chaque push/PR.
@@ -77,9 +79,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.4.1_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.4.1-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.4.1-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.5.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.5.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.5.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 
@@ -87,6 +89,7 @@ Sorties :
 wroom/
 ├── agent-kit/wroom/        # skill agent (SKILL.md + références)
 ├── docs/COMPUTER_USE.md    # Computer Use Wayland (outils, prérequis, sécurité)
+├── docs/AGENT.md           # Plateforme agent (boucle, outils, connecteurs, MCP, audit, sécurité)
 ├── packaging/arch/         # PKGBUILD, wroom.desktop et build-pkg.sh (paquet Arch/Mainstream OS)
 ├── desktop/
 │   ├── src/renderer/       # UI React (écrans : Studio, File d'attente, Bibliothèque, Employés, Fournisseurs, Réglages, Guide)
@@ -101,6 +104,16 @@ wroom/
 │       ├── src/staff.rs    # employés, profils, tâches
 │       ├── src/api_server.rs # serveur REST + MCP (axum)
 │       ├── src/computer.rs # Computer Use Wayland (outils, approbations, backends)
+│       ├── src/agent.rs    # Boucle agent, approbations, audit, planificateur, heartbeat
+│       ├── src/agent_db.rs # Stockage SQLite (sessions, runs, audit, objectifs, workflows, connecteurs…)
+│       ├── src/agent_llm.rs # Chat tool-calling (Ollama + OpenAI-compatible), embeddings
+│       ├── src/agent_tools.rs # Outils intégrés (fichiers, sandbox, web, navigateur, documents, mémoire…)
+│       ├── src/browser.rs  # Navigateur Chromium piloté via CDP
+│       ├── src/sandbox.rs  # Exécution shell/Python sandboxée (bubblewrap)
+│       ├── src/documents.rs # Génération PDF/DOCX/XLSX/PPTX/HTML/MD
+│       ├── src/connectors.rs # Connecteurs (e-mail, calendrier, Telegram, GitHub, Notion, RSS…)
+│       ├── src/mcp_client.rs # Client MCP (HTTP JSON-RPC + stdio)
+│       ├── src/voice.rs    # Voix locale (whisper.cpp, espeak-ng/Piper)
 │       └── src/lib.rs      # setup Tauri, protocole wroom-media, heartbeat
 ├── LICENSE
 └── README.md

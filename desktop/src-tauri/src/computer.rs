@@ -628,6 +628,7 @@ pub async fn request_approval(app: &AppHandle, approvals: &Arc<tokio::sync::Mute
         Ok(Err(_)) => Err("Approbation Computer Use annulée.".into()),
         Err(_) => {
             approvals.lock().await.remove(&id);
+            let _ = app.emit("muse:events", &vec![EventItem { kind: "approval.resolved".into(), payload: json!({"id": id}), rev: 0 }]);
             Err("Délai d'approbation Computer Use dépassé (120 s).".into())
         }
     }
