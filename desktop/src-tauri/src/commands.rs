@@ -30,6 +30,7 @@ pub async fn dispatch(
         || command.starts_with("skill.")
         || command.starts_with("browser.")
         || command.starts_with("voice.")
+        || command.starts_with("memory.")
     {
         if let Some(res) = crate::agent::handle_command(app.clone(), state, command, &input).await {
             return res;

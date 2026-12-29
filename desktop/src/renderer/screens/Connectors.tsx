@@ -648,28 +648,23 @@ export function Connectors() {
   const [filter, setFilter] = useState("");
 
   const refresh = useCallback(async () => {
-    try {
-      const [k, c, ms, tl, sk, st, mem] = await Promise.all([
-        call<{ items: ConnectorKind[] }>("connector.kinds", {}, { quiet: true }),
-        call<{ items: Connector[] }>("connector.list", {}, { quiet: true }),
-        call<{ items: McpServer[] }>("mcpServer.list", {}, { quiet: true }),
-        call<{ items: AgentTool[] }>("agent.tools", {}, { quiet: true }),
-        call<{ items: SkillTool[] }>("skill.list", {}, { quiet: true }),
-        call<AgentSettings>("agent.settings", {}, { quiet: true }),
-        call<{ items: { id: number; text: string; tags: string; ts: number; embedded?: boolean }[] }>("memory.list", {}, { quiet: true }),
-      ]);
-      setKinds(k.items ?? []);
-      setConnectors(c.items ?? []);
-      setMcpServers(ms.items ?? []);
-      setTools(tl.items ?? []);
-      setSkills(sk.items ?? []);
-      setSettings(st);
-      setMemories(mem.items ?? []);
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
+    const [k, c, ms, tl, sk, st, mem] = await Promise.allSettled([
+      call<{ items: ConnectorKind[] }>("connector.kinds", {}, { quiet: true }),
+      call<{ items: Connector[] }>("connector.list", {}, { quiet: true }),
+      call<{ items: McpServer[] }>("mcpServer.list", {}, { quiet: true }),
+      call<{ items: AgentTool[] }>("agent.tools", {}, { quiet: true }),
+      call<{ items: SkillTool[] }>("skill.list", {}, { quiet: true }),
+      call<AgentSettings>("agent.settings", {}, { quiet: true }),
+      call<{ items: { id: number; text: string; tags: string; ts: number; embedded?: boolean }[] }>("memory.list", {}, { quiet: true }),
+    ]);
+    if (k.status === "fulfilled") setKinds(k.value.items ?? []);
+    if (c.status === "fulfilled") setConnectors(c.value.items ?? []);
+    if (ms.status === "fulfilled") setMcpServers(ms.value.items ?? []);
+    if (tl.status === "fulfilled") setTools(tl.value.items ?? []);
+    if (sk.status === "fulfilled") setSkills(sk.value.items ?? []);
+    if (st.status === "fulfilled") setSettings(st.value);
+    if (mem.status === "fulfilled") setMemories(mem.value.items ?? []);
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -709,7 +704,11 @@ export function Connectors() {
 
   const newConnector = () => {
     const first = kinds[0];
-    if (!first) return;
+    if (!first) {
+      pushToast({ tone: "danger", title: t("Types de connecteurs indisponibles"), body: t("Rechargez la page ou vérifiez la version de Wroom.") }, 5000);
+      void refresh();
+      return;
+    }
     const fields: Record<string, string> = {};
     for (const f of first.fields) fields[f.name] = f.type === "boolean" ? "true" : "";
     setConnDialog({ kind: first.kind, label: "", enabled: true, fields });

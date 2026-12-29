@@ -287,4 +287,6 @@ export default {
   "disponible": "available",
   "À jour": "Up to date",
   "Écoute…": "Listening…",
+  "Types de connecteurs indisponibles": "Connector types unavailable",
+  "Rechargez la page ou vérifiez la version de Wroom.": "Reload the page or check your Wroom version.",
 } satisfies Catalog;
