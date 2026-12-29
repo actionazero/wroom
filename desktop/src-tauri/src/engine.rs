@@ -44,121 +44,331 @@ fn err_text(v: &Value) -> String {
     short(&v.to_string(), 300)
 }
 
-// ---------------------------------------------------------------- providers (test)
+// ---------------------------------------------------------------- providers (test + model detection)
 
-pub async fn test_provider(p: &Provider) -> (bool, Option<i64>, Option<String>) {
-    let started = std::time::Instant::now();
-    let base = norm_base(&p.base_url);
-    if base.is_empty() {
-        return (false, None, Some("URL de base manquante".into()));
+pub struct ProviderCheck {
+    pub ok: bool,
+    pub latency_ms: Option<i64>,
+    pub error: Option<String>,
+    pub models: Option<Vec<String>>,
+    pub models_error: Option<String>,
+}
+
+fn classify_model(kind: &str, id: &str, modalities: Option<&[String]>) -> (bool, bool, bool) {
+    let l = id.to_lowercase();
+    let embedding = l.contains("embed")
+        || l.contains("bge-")
+        || l.contains("rerank")
+        || l.contains("whisper")
+        || l.contains("parakeet")
+        || l.ends_with("-tts")
+        || l.contains("moderation");
+    if embedding {
+        return (false, false, false);
     }
-    if p.kind == "ollama" {
-        match http_timeout(8)
-            .get(format!("{}/api/tags", base))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                let v: Value = resp.json().await.unwrap_or(json!({}));
-                let names: Vec<String> = v
-                    .get("models")
+    if kind == "ollama" {
+        return (true, false, false);
+    }
+    let mut chat = true;
+    let mut image = false;
+    let mut video = false;
+    let mut saw_modality = false;
+    if let Some(mods) = modalities {
+        let joined = mods.join(" ").to_lowercase();
+        if !joined.is_empty() {
+            saw_modality = true;
+            let has_text = joined.contains("text");
+            let has_image = joined.contains("image");
+            let has_video = joined.contains("video");
+            image = has_image;
+            video = has_video;
+            if !has_text && (has_image || has_video) {
+                chat = false;
+            }
+        }
+    }
+    let pure_image_hints = [
+        "flux",
+        "dall-e",
+        "sdxl",
+        "stable-diffusion",
+        "seedream",
+        "imagen",
+        "recraft",
+        "ideogram",
+        "midjourney",
+        "gpt-image",
+        "kandinsky",
+        "playground-v2",
+    ];
+    let image_hint = l.contains("image")
+        || l.contains("diffusion")
+        || pure_image_hints.iter().any(|h| l.contains(h));
+    if image_hint {
+        image = true;
+        if !saw_modality && pure_image_hints.iter().any(|h| l.contains(h)) {
+            chat = false;
+        }
+    }
+    let video_hints = [
+        "video", "veo-", "sora", "kling", "wan-", "hailuo", "seedance", "runway", "luma", "ray-2",
+        "pika",
+    ];
+    let video_hint = video_hints.iter().any(|h| l.contains(h));
+    if video_hint {
+        video = true;
+        if !saw_modality && !l.contains("gemini") && !l.contains("gpt-4o") {
+            chat = false;
+        }
+    }
+    (chat, image, video)
+}
+
+/// Parses the JSON returned by Ollama /api/tags or OpenAI-compatible /models into categorized model IDs.
+pub fn parse_catalog(kind: &str, v: &Value) -> Value {
+    let mut all: Vec<String> = Vec::new();
+    let mut chat: Vec<String> = Vec::new();
+    let mut image: Vec<String> = Vec::new();
+    let mut video: Vec<String> = Vec::new();
+    let mut push_model = |id: &str, mods: Option<&[String]>| {
+        let id = id.trim();
+        if id.is_empty() {
+            return;
+        }
+        all.push(id.to_string());
+        let (c, i, vi) = classify_model(kind, id, mods);
+        if c {
+            chat.push(id.to_string());
+        }
+        if i {
+            image.push(id.to_string());
+        }
+        if vi {
+            video.push(id.to_string());
+        }
+    };
+    if kind == "ollama" {
+        if let Some(arr) = v.get("models").and_then(|m| m.as_array()) {
+            for item in arr {
+                if let Some(name) = item
+                    .get("name")
+                    .or_else(|| item.get("model"))
+                    .and_then(|x| x.as_str())
+                {
+                    push_model(name, None);
+                }
+            }
+        }
+    } else {
+        let arr = v
+            .get("data")
+            .and_then(|d| d.as_array())
+            .or_else(|| v.get("models").and_then(|m| m.as_array()))
+            .or_else(|| v.as_array());
+        if let Some(arr) = arr {
+            for item in arr {
+                if let Some(id) = item.as_str() {
+                    push_model(id, None);
+                    continue;
+                }
+                let Some(id) = item
+                    .get("id")
+                    .or_else(|| item.get("name"))
+                    .or_else(|| item.get("model"))
+                    .and_then(|x| x.as_str())
+                else {
+                    continue;
+                };
+                let mods: Vec<String> = item
+                    .pointer("/architecture/output_modalities")
                     .and_then(|m| m.as_array())
                     .map(|a| {
                         a.iter()
-                            .filter_map(|x| {
-                                x.pointer("/name")
-                                    .and_then(|n| n.as_str())
-                                    .map(|s| s.to_string())
-                            })
+                            .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
                             .collect()
                     })
                     .unwrap_or_default();
-                let wanted = if p.chat_model.is_empty() {
-                    None
+                // OpenRouter also exposes `architecture.modality` like "text+image->text+image".
+                let modality_str = item
+                    .pointer("/architecture/modality")
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_lowercase());
+                if !mods.is_empty() {
+                    push_model(id, Some(&mods));
+                } else if let Some(ms) = &modality_str {
+                    if let Some((_, out)) = ms.split_once("->") {
+                        let out_mods: Vec<String> = out
+                            .split('+')
+                            .flat_map(|p| p.split(','))
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        push_model(id, Some(&out_mods));
+                    } else {
+                        push_model(id, None);
+                    }
                 } else {
-                    Some(p.chat_model.as_str())
-                };
-                let ok_model = match wanted {
-                    None => true,
-                    Some(w) => names.iter().any(|n| {
-                        n == w || n == &format!("{}:latest", w) || n.split(':').next() == Some(w)
-                    }),
-                };
-                let ms = started.elapsed().as_millis() as i64;
-                if !ok_model {
-                    return (
-                        false,
-                        Some(ms),
-                        Some(format!(
-                            "Modèle « {} » absent d'Ollama (disponibles : {})",
-                            p.chat_model,
-                            if names.is_empty() {
-                                "aucun".into()
-                            } else {
-                                names.join(", ")
-                            }
-                        )),
-                    );
+                    push_model(id, None);
                 }
-                (true, Some(ms), None)
             }
-            Ok(resp) => {
-                let st = resp.status();
-                let t = resp.text().await.unwrap_or_default();
-                (
-                    false,
-                    Some(started.elapsed().as_millis() as i64),
-                    Some(format!("Ollama a répondu {} : {}", st, short(&t, 160))),
-                )
-            }
-            Err(e) => (
-                false,
-                None,
-                Some(format!(
-                    "Ollama injoignable ({}) — vérifiez qu'ollama serve tourne.",
-                    short(&e.to_string(), 120)
-                )),
-            ),
         }
-    } else {
-        if p.api_key.trim().is_empty() {
-            return (false, None, Some("Clé API manquante".into()));
-        }
-        let url = if p.kind == "openrouter" {
-            format!("{}/models", base)
-        } else {
-            format!("{}/models", base)
-        };
-        match http_timeout(12)
-            .get(&url)
-            .bearer_auth(&p.api_key)
+    }
+    for list in [&mut all, &mut chat, &mut image, &mut video] {
+        list.sort_by_key(|s| s.to_lowercase());
+        list.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    }
+    let count = all.len();
+    json!({
+        "models": all,
+        "chat": chat,
+        "image": image,
+        "video": video,
+        "count": count,
+        "detectedAt": now_ms()
+    })
+}
+
+/// Queries the provider for its available models (/api/tags for Ollama, /models otherwise).
+pub async fn detect_models(p: &Provider) -> Result<Value, String> {
+    let base = norm_base(&p.base_url);
+    if base.is_empty() {
+        return Err("URL de base manquante".into());
+    }
+    if p.kind == "ollama" {
+        let resp = http_timeout(10)
+            .get(format!("{}/api/tags", base))
             .send()
             .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                (true, Some(started.elapsed().as_millis() as i64), None)
-            }
-            Ok(resp) => {
-                let st = resp.status();
-                let t = resp.text().await.unwrap_or_default();
-                let msg = serde_json::from_str::<Value>(&t)
-                    .map(|v| err_text(&v))
-                    .unwrap_or_else(|_| short(&t, 160));
-                (
-                    false,
-                    Some(started.elapsed().as_millis() as i64),
-                    Some(format!("Erreur {} : {}", st, msg)),
+            .map_err(|e| {
+                format!(
+                    "Ollama injoignable ({}) — vérifiez qu'ollama serve tourne.",
+                    short(&e.to_string(), 120)
                 )
-            }
-            Err(e) => (
-                false,
-                None,
-                Some(format!(
-                    "Connexion impossible : {}",
-                    short(&e.to_string(), 160)
-                )),
-            ),
+            })?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "Ollama a répondu {} : {}",
+                status,
+                short(&text, 160)
+            ));
         }
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("Réponse Ollama invalide : {}", short(&e.to_string(), 120)))?;
+        return Ok(parse_catalog("ollama", &v));
+    }
+    if p.api_key.trim().is_empty() {
+        return Err("Clé API manquante".into());
+    }
+    let resp = http_timeout(15)
+        .get(format!("{}/models", base))
+        .bearer_auth(&p.api_key)
+        .send()
+        .await
+        .map_err(|e| format!("Connexion impossible : {}", short(&e.to_string(), 160)))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 160));
+        return Err(format!("Erreur {} : {}", status, msg));
+    }
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("Réponse /models invalide : {}", short(&e.to_string(), 120)))?;
+    Ok(parse_catalog(&p.kind, &v))
+}
+
+fn model_available(kind: &str, names: &[String], wanted: &str) -> bool {
+    if kind == "ollama" {
+        names.iter().any(|n| {
+            n.eq_ignore_ascii_case(wanted)
+                || n.eq_ignore_ascii_case(&format!("{}:latest", wanted))
+                || n.split(':').next() == Some(wanted)
+        })
+    } else {
+        names
+            .iter()
+            .any(|n| n == wanted || n.eq_ignore_ascii_case(wanted))
+    }
+}
+
+pub async fn test_provider(p: &Provider) -> ProviderCheck {
+    let started = std::time::Instant::now();
+    if norm_base(&p.base_url).is_empty() {
+        return ProviderCheck {
+            ok: false,
+            latency_ms: None,
+            error: Some("URL de base manquante".into()),
+            models: None,
+            models_error: Some("URL de base manquante".into()),
+        };
+    }
+    let det = match detect_models(p).await {
+        Ok(d) => d,
+        Err(e) => {
+            return ProviderCheck {
+                ok: false,
+                latency_ms: None,
+                error: Some(e.clone()),
+                models: None,
+                models_error: Some(e),
+            }
+        }
+    };
+    let latency = Some(started.elapsed().as_millis() as i64);
+    let names: Vec<String> = det["models"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut missing = Vec::new();
+    if !p.force_models {
+        for (label, model) in [
+            ("chat", p.chat_model.as_str()),
+            ("image", p.image_model.as_str()),
+            ("video", p.video_model.as_str()),
+        ] {
+            let wanted = model.trim();
+            if wanted.is_empty() {
+                continue;
+            }
+            if !model_available(&p.kind, &names, wanted) {
+                missing.push(format!("{label} « {wanted} »"));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let hint = if p.kind == "ollama" {
+            format!(
+                "Modèle(s) absent(s) d'Ollama : {}. Téléchargez-le ou choisissez un modèle détecté (disponibles : {}).",
+                missing.join(", "),
+                if names.is_empty() { "aucun".into() } else { short(&names.join(", "), 220) }
+            )
+        } else {
+            format!(
+                "Modèle(s) introuvable(s) dans la liste détectée : {}. Sélectionnez un modèle détecté ou activez « Forcer les modèles ».",
+                missing.join(", ")
+            )
+        };
+        return ProviderCheck {
+            ok: false,
+            latency_ms: latency,
+            error: Some(hint),
+            models: Some(names),
+            models_error: None,
+        };
+    }
+    ProviderCheck {
+        ok: true,
+        latency_ms: latency,
+        error: None,
+        models: Some(names),
+        models_error: None,
     }
 }
 
@@ -852,7 +1062,7 @@ async fn process_video(
 ) -> Result<ProcessOutcome, String> {
     let Some(p) = providers.iter().find(|p| provider_can_video(p)).cloned() else {
         return Err(
-            "Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs."
+            "Aucun fournisseur vidéo configuré — renseignez un modèle vidéo et une clé API dans Fournisseurs."
                 .into(),
         );
     };
@@ -1510,5 +1720,63 @@ mod tests {
         assert_eq!(bytes, b"hello");
         assert_eq!(mime, "image/png");
         assert!(decode_data_url("https://example.com/x.png").is_none());
+    }
+    #[test]
+    fn model_catalog_classifies_chat_image_and_video() {
+        let payload = json!({"data": [
+            {"id": "google/gemini-3.5-flash-lite", "architecture": {"output_modalities": ["text"]}},
+            {"id": "google/gemini-3.1-flash-image", "architecture": {"output_modalities": ["image", "text"]}},
+            {"id": "black-forest-labs/flux.2-pro"},
+            {"id": "meta/muse-video-2", "architecture": {"output_modalities": ["video"]}},
+            {"id": "openai/text-embedding-3-large"}
+        ]});
+        let cat = parse_catalog("openrouter", &payload);
+        let chat: Vec<&str> = cat["chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        let image: Vec<&str> = cat["image"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        let video: Vec<&str> = cat["video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert!(chat.contains(&"google/gemini-3.5-flash-lite"));
+        assert!(chat.contains(&"google/gemini-3.1-flash-image"));
+        assert!(!chat.contains(&"black-forest-labs/flux.2-pro"));
+        assert!(!chat.contains(&"meta/muse-video-2"));
+        assert!(!chat.contains(&"openai/text-embedding-3-large"));
+        assert!(image.contains(&"black-forest-labs/flux.2-pro"));
+        assert!(image.contains(&"google/gemini-3.1-flash-image"));
+        assert!(video.contains(&"meta/muse-video-2"));
+        let ollama =
+            json!({"models": [{"name": "gemma4:e2b"}, {"name": "nomic-embed-text:latest"}]});
+        let oc = parse_catalog("ollama", &ollama);
+        assert_eq!(oc["count"], 2);
+        assert_eq!(oc["chat"].as_array().unwrap().len(), 1);
+        assert!(oc["image"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn model_matching_handles_ollama_latest_and_exact_ids() {
+        let names = vec!["gemma4:e2b".to_string(), "llama3.2:latest".to_string()];
+        assert!(model_available("ollama", &names, "gemma4:e2b"));
+        assert!(model_available("ollama", &names, "llama3.2"));
+        assert!(!model_available("ollama", &names, "absent"));
+        let or = vec!["google/gemini-3.5-flash-lite".to_string()];
+        assert!(model_available(
+            "openrouter",
+            &or,
+            "google/gemini-3.5-flash-lite"
+        ));
+        assert!(!model_available("openrouter", &or, "other/model"));
     }
 }

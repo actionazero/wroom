@@ -362,6 +362,10 @@ pub fn provider_view(p: &Provider) -> Value {
         "chatModel": p.chat_model,
         "imageModel": p.image_model,
         "videoModel": p.video_model,
+        "forceModels": p.force_models,
+        "availableModels": p.available_models,
+        "modelsCheckedAt": p.models_checked_at,
+        "modelsError": p.models_error,
         "enabled": p.enabled,
         "state": p.state,
         "lastCheckAt": p.last_check_at,
@@ -380,11 +384,11 @@ pub fn provider_can_chat(p: &Provider) -> bool {
 }
 
 pub fn provider_can_image(p: &Provider) -> bool {
-    p.enabled && p.kind == "openrouter" && !p.api_key.is_empty() && !p.image_model.is_empty()
+    p.enabled && p.kind != "ollama" && !p.api_key.is_empty() && !p.image_model.is_empty()
 }
 
 pub fn provider_can_video(p: &Provider) -> bool {
-    p.enabled && p.kind == "openrouter" && !p.api_key.is_empty() && !p.video_model.is_empty()
+    p.enabled && p.kind != "ollama" && !p.api_key.is_empty() && !p.video_model.is_empty()
 }
 
 pub fn enabled_capabilities(db: &Db) -> Value {

@@ -600,6 +600,12 @@ export interface ProviderView {
   chatModel: string;
   imageModel: string;
   videoModel: string;
+  /** Force configured models even when absent from the detected model list. */
+  forceModels?: boolean;
+  /** Last model IDs returned by the provider (/api/tags or /models). */
+  availableModels?: string[];
+  modelsCheckedAt?: number | null;
+  modelsError?: string | null;
   enabled: boolean;
   state: string;
   lastCheckAt: number | null;

@@ -1,4 +1,4 @@
-# Wroom 0.9.2
+# Wroom 0.10.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -12,7 +12,7 @@
 - **DeepSeek** et **NVIDIA NIM** : chat via API compatible OpenAI.
 - Tout autre fournisseur **compatible OpenAI** peut être ajouté (URL de base, clé, modèle).
 
-Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexion, activation, modèles, clés stockées dans le trousseau système).
+Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexion, **détection automatique des modèles** (`/api/tags` pour Ollama, `/models` pour OpenRouter/OpenAI-compatible, avec catégorisation chat/image/vidéo), sélection des modèles détectés et **mode « Forcer les modèles »** pour utiliser des noms absents de la liste détectée (passerelles sans `/models`, modèles image/vidéo personnalisés). Les clés restent dans le trousseau système.
 
 ## Fonctionnalités
 
@@ -30,12 +30,13 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Fournisseurs 0.10.0** : **détection des modèles** par fournisseur (bouton « Détecter les modèles », liste `availableModels` stockée avec date et erreur éventuelle, catégories chat/image/vidéo, validation des modèles configurés lors du test de connexion) et **forçage des modèles** (`forceModels` : utiliser les modèles saisis même s'ils ne figurent pas dans la liste détectée ; champs image/vidéo disponibles pour tout fournisseur non-Ollama ; sélecteur de modèles détectés avec avertissement des modèles absents). Commandes `provider.detectModels` et `provider.setModels`.
 - **Studio unifié 0.9.2** : l'onglet **Agent** est retiré de la barre latérale ; le Studio propose désormais 4 modes dans son sélecteur (**Images / Vidéo / Discuter / Agent**). Le mode **Agent** intégré affiche les sessions, le plan, les appels d'outils, le streaming, les approbations, la voix continue, le choix du modèle et des employés, avec le même composer unifié que Studio (envoi par `agent.start`). Les liens « Confier à l'agent » (Idées) ouvrent directement le Studio en mode Agent, et l'ancienne route `/agent` y redirige. Le moteur agent reste inchangé pour Objectifs, Automatisations, Connecteurs, PWA, API et service 24/7.
 - **Correctif 0.9.1** : enregistrement vocal finalisé proprement (SIGINT au lieu de SIGKILL sur `pw-record`/`parecord`/`arecord`) pour éviter les WAV au header incomplet refusés par whisper-cli ; sortie whisper silencieuse (`-np`) et message d'erreur affichant la fin utile du journal au lieu du début tronqué.
 - **Agent 0.9.0** : **service 24/7** systemd utilisateur (`wroom --background`, fenêtre masquée, gestion depuis l'UI et CLI `--service-install/--service-uninstall/--service-status`), **notifications Web Push PWA** (VAPID, endpoints `/v1/push/*`, service worker `push`), notifications Telegram/WhatsApp à la fin des exécutions, **Espaces interactifs** (dashboards/trackers/guides HTML sandboxés avec état persistant, outils `space_*`), **Idées** (onglet dédié, génération proactive par LLM, conversion en objectif ou lancement agent, outils `idea_*`), **mémoire éditable** (ajout/modification), **nom et personnalité de l'assistant**, connecteurs **Microsoft 365/Outlook OAuth2** (mail + Microsoft Calendar Graph), **Meta Ads**, **Facebook Page**, **HubSpot CRM**, **Xero**, **voix continue** avec détection de silence et interruption de lecture.
 - **Agent 0.8.0** : VM/serveur distant **SSH** (`vm_status`, `vm_exec`, `vm_upload`, `vm_download`), **Google OAuth2 interactif** (bouton « Se connecter avec Google »), **Google Calendar** + **CalDAV bidirectionnel** (ajout/suppression), déclencheurs d'automatisation **e-mail non lu** et **événement calendrier**, **réflexion mémoire automatique** (préférences/faits durables) + souvenirs dans le heartbeat, **budget de tokens** par exécution, **garde-fou achats** (approbation forcée), **domaines bloqués**, contenu externe balisé non fiable, **redaction des secrets dans l'audit**, permissions `agent.db` 600, **notifications PWA** 🔔, **tunnel public** (cloudflared/tailscale) pour la PWA et les webhooks Meta, outils navigateur avancés (`browser_scroll`, `browser_wait`, `browser_select`, `browser_new_tab`), **voix neuronale Piper** installable depuis l'UI (venv + voix française) utilisée par défaut, tests réels navigateur CDP et webhook local.
 - **Agent 0.7.0** : streaming des réponses token par token, employés IA exécutés dans la boucle agent avec outils/approbations/audit, prise en main visible du navigateur (« Fenêtre visible »), interface mobile **PWA** servie par l'API (`/app`, installable, clé staff), connecteur **Instagram** (profil/médias/publication), **WhatsApp entrant** (webhook Meta avec vérification + signature), e-mail **OAuth2/XOAUTH2** + pièces jointes + recherche, sessions **MCP persistantes** (HTTP + processus stdio), mises à jour GitHub Releases/manifeste avec vérification SHA-256 et installation Arch via pkexec, rétention automatique de `agent.db` (90 jours par défaut), mode vocal conversationnel mains libres, CI fmt/clippy/coverage.
-- **Tests automatisés** : 72 tests Rust (`cargo test --lib`) + 32 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`) avec clippy, rustfmt et rapports de couverture (Rust lcov + UI lcov).
+- **Tests automatisés** : 74 tests Rust (`cargo test --lib`) + 33 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`) avec clippy, rustfmt et rapports de couverture (Rust lcov + UI lcov).
 - **Guide intégré** en français/anglais.
 - **Clés API sécurisées** : stockées dans le trousseau système (GNOME Keyring / Secret Service), jamais dans `state.json` ; repli fichier `secrets.json` (permissions 600) si le trousseau est indisponible.
 - **API locale simplifiée** : accès « Ce PC uniquement » ou « Réseau local » (les options Cloudflare/tunnel/domaine non prises en charge ont été retirées de l'interface).
@@ -86,9 +87,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.9.2_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.9.2-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.9.2-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.10.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.10.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.10.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

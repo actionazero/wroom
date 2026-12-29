@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { Accounts } from "../src/renderer/screens/Accounts";
 import { Onboarding } from "../src/renderer/screens/Onboarding";
 import { setState } from "../src/renderer/lib/store";
@@ -72,6 +72,29 @@ describe("Providers screen", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByLabelText("Nom du fournisseur")).toBeInTheDocument();
     expect(screen.getByLabelText("URL de base")).toBeInTheDocument();
+  });
+
+  it("detects models and saves forced models from the picker", async () => {
+    setState({ snap: fakeSnapshot(), ready: true, pulls: {}, toasts: [] });
+    const invoke = vi.fn(async (command: string) => {
+      if (command === "provider.detectModels") {
+        const provider = { ...providers[1]!, forceModels: false, availableModels: ["google/gemini-3.5-flash-lite", "black-forest-labs/flux.2-pro"], modelsCheckedAt: Date.now(), modelsError: null };
+        return { ok: true, data: { providerId: "openrouter", models: provider.availableModels, chat: ["google/gemini-3.5-flash-lite"], image: ["black-forest-labs/flux.2-pro"], video: [], count: 2, detectedAt: Date.now(), provider } };
+      }
+      if (command === "provider.setModels") return { ok: true, data: { ...providers[1], forceModels: true } };
+      return { ok: true, data: null };
+    });
+    (window.muse as unknown as { invoke: typeof invoke }).invoke = invoke;
+    render(<Accounts />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Détecter les modèles" })[1]!);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText(/Modèles détectés — OpenRouter/)).toBeInTheDocument();
+    const imageInput = screen.getByLabelText("Modèle d'image");
+    fireEvent.change(imageInput, { target: { value: "custom/forced-image" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/custom\/forced-image/);
+    fireEvent.click(screen.getByRole("switch", { name: "Forcer les modèles" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer les modèles" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("provider.setModels", expect.objectContaining({ id: "openrouter", imageModel: "custom/forced-image", forceModels: true })));
   });
 
   it("opens the Ollama model download dialog", () => {

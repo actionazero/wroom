@@ -158,6 +158,8 @@ fn is_known_command(c: &str) -> bool {
             | "provider.save"
             | "provider.remove"
             | "provider.test"
+            | "provider.detectModels"
+            | "provider.setModels"
             | "provider.pullModel"
             | "api.status"
             | "api.setEnabled"
@@ -238,6 +240,8 @@ async fn run(
         "provider.save" => cmd_provider_save(db, events, input),
         "provider.remove" => cmd_provider_remove(db, events, input),
         "provider.test" => cmd_provider_test(db, events, input).await,
+        "provider.detectModels" => cmd_provider_detect_models(db, events, input).await,
+        "provider.setModels" => cmd_provider_set_models(db, events, input),
         "provider.pullModel" => cmd_provider_pull_model(app, state, db, input).await,
         // ------------------------------------------------------------ app / window
         "app.snapshot" => {
@@ -975,6 +979,7 @@ fn cmd_provider_save(
         .unwrap_or("")
         .trim()
         .to_string();
+    let force_models = input.get("forceModels").and_then(|v| v.as_bool());
     let new_key = input
         .get("apiKey")
         .and_then(|v| v.as_str())
@@ -989,12 +994,21 @@ fn cmd_provider_save(
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+        let endpoint_changed = p.kind != kind || norm_cmp(&p.base_url) != norm_cmp(&base_url);
         p.kind = kind;
         p.label = label;
         p.base_url = base_url;
         p.chat_model = chat_model;
         p.image_model = image_model;
         p.video_model = video_model;
+        if let Some(f) = force_models {
+            p.force_models = f;
+        }
+        if endpoint_changed {
+            p.available_models.clear();
+            p.models_checked_at = None;
+            p.models_error = None;
+        }
         p.enabled = enabled;
         if let Some(k) = new_key {
             crate::secrets::set_secret(&p.id, &k).map_err(CmdError::internal)?;
@@ -1033,6 +1047,9 @@ fn cmd_provider_save(
             p.api_key = k;
         }
         p.enabled = enabled;
+        if let Some(f) = force_models {
+            p.force_models = f;
+        }
         p.rev = rev;
         db.providers.push(p.clone());
         p
@@ -1066,13 +1083,24 @@ async fn cmd_provider_test(
         .find(|p| p.id == id)
         .cloned()
         .ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
-    let (ok, latency, err) = crate::engine::test_provider(&p).await;
+    let check = crate::engine::test_provider(&p).await;
     let rev = db.rev + 1;
     let view = if let Some(slot) = db.providers.iter_mut().find(|x| x.id == id) {
-        slot.state = if ok { "ready".into() } else { "error".into() };
+        slot.state = if check.ok {
+            "ready".into()
+        } else {
+            "error".into()
+        };
         slot.last_check_at = Some(now_ms());
-        slot.last_error = err;
-        slot.latency_ms = latency;
+        slot.last_error = check.error;
+        slot.latency_ms = check.latency_ms;
+        if let Some(models) = check.models {
+            slot.available_models = models;
+            slot.models_checked_at = Some(now_ms());
+            slot.models_error = None;
+        } else {
+            slot.models_error = check.models_error;
+        }
         slot.rev = rev;
         provider_view(slot)
     } else {
@@ -1080,6 +1108,96 @@ async fn cmd_provider_test(
     };
     emit(db, events, "providers", json!(providers_view(db)));
     Ok(view)
+}
+
+async fn cmd_provider_detect_models(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let p = db
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+    let rev = db.rev + 1;
+    let result = crate::engine::detect_models(&p).await;
+    match result {
+        Ok(mut det) => {
+            let now = now_ms();
+            let models: Vec<String> = det["models"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let view = if let Some(slot) = db.providers.iter_mut().find(|x| x.id == id) {
+                slot.available_models = models;
+                slot.models_checked_at = Some(now);
+                slot.models_error = None;
+                slot.rev = rev;
+                provider_view(slot)
+            } else {
+                return Err(CmdError::not_found("Fournisseur introuvable"));
+            };
+            det["providerId"] = json!(id);
+            det["provider"] = view;
+            emit(db, events, "providers", json!(providers_view(db)));
+            Ok(det)
+        }
+        Err(e) => {
+            if let Some(slot) = db.providers.iter_mut().find(|x| x.id == id) {
+                slot.models_error = Some(e.clone());
+                slot.models_checked_at = Some(now_ms());
+                slot.rev = rev;
+            }
+            emit(db, events, "providers", json!(providers_view(db)));
+            Err(CmdError::internal(e))
+        }
+    }
+}
+
+fn cmd_provider_set_models(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let rev = db.rev + 1;
+    let slot = db
+        .providers
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+    if let Some(chat) = input.get("chatModel").and_then(|v| v.as_str()) {
+        slot.chat_model = chat.trim().to_string();
+    }
+    if let Some(image) = input.get("imageModel").and_then(|v| v.as_str()) {
+        slot.image_model = image.trim().to_string();
+    }
+    if let Some(video) = input.get("videoModel").and_then(|v| v.as_str()) {
+        slot.video_model = video.trim().to_string();
+    }
+    if let Some(force) = input.get("forceModels").and_then(|v| v.as_bool()) {
+        slot.force_models = force;
+    }
+    slot.state = "unknown".into();
+    slot.last_error = None;
+    slot.last_check_at = None;
+    slot.latency_ms = None;
+    slot.rev = rev;
+    let view = provider_view(slot);
+    emit(db, events, "providers", json!(providers_view(db)));
+    emit(db, events, "snapshotCaps", enabled_capabilities(db));
+    Ok(view)
+}
+
+fn norm_cmp(s: &str) -> String {
+    s.trim().trim_end_matches('/').to_lowercase()
 }
 
 fn b62(len: usize) -> String {

@@ -32,7 +32,7 @@ const KINDS = ["ollama", "openrouter", "openai"];
 const KIND_LABEL: Record<string, string> = {
   ollama: "Ollama (local)",
   openrouter: "OpenRouter (texte, images, vidéos)",
-  openai: "Compatible OpenAI (texte)",
+  openai: "Compatible OpenAI (texte, images, vidéos si supportés)",
 };
 
 function stateTone(p: ProviderView): "ok" | "danger" | "neutral" {
@@ -59,12 +59,13 @@ interface FormState {
   chatModel: string;
   imageModel: string;
   videoModel: string;
+  forceModels: boolean;
   enabled: boolean;
 }
 
 function toForm(p: ProviderView | "new"): FormState {
   if (p === "new") {
-    return { kind: "openai", label: "", baseUrl: "", apiKey: "", clearKey: false, chatModel: "", imageModel: "", videoModel: "", enabled: true };
+    return { kind: "openai", label: "", baseUrl: "", apiKey: "", clearKey: false, chatModel: "", imageModel: "", videoModel: "", forceModels: false, enabled: true };
   }
   return {
     id: p.id,
@@ -76,6 +77,7 @@ function toForm(p: ProviderView | "new"): FormState {
     chatModel: p.chatModel,
     imageModel: p.imageModel,
     videoModel: p.videoModel,
+    forceModels: p.forceModels ?? false,
     enabled: p.enabled,
   };
 }
@@ -84,6 +86,7 @@ function ProviderForm({ initial, onClose }: { initial: ProviderView | "new"; onC
   const [f, setF] = useState<FormState>(() => toForm(initial));
   const [busy, setBusy] = useState(false);
   const editing = initial !== "new";
+  const detectedModels = editing ? ((initial as ProviderView).availableModels ?? []) : [];
   const set = (patch: Partial<FormState>) => setF((x) => ({ ...x, ...patch }));
   const canSave = f.label.trim().length > 0 && f.baseUrl.trim().length > 0;
   const submit = async () => {
@@ -98,8 +101,9 @@ function ProviderForm({ initial, onClose }: { initial: ProviderView | "new"; onC
         apiKey: f.apiKey.trim() || undefined,
         clearKey: f.clearKey,
         chatModel: f.chatModel.trim(),
-        imageModel: f.kind === "openrouter" ? f.imageModel.trim() : "",
-        videoModel: f.kind === "openrouter" ? f.videoModel.trim() : "",
+        imageModel: f.kind !== "ollama" ? f.imageModel.trim() : "",
+        videoModel: f.kind !== "ollama" ? f.videoModel.trim() : "",
+        forceModels: f.forceModels,
         enabled: f.enabled,
       });
       pushToast({ tone: "ok", title: t("Fournisseur enregistré") }, 3000);
@@ -162,22 +166,144 @@ function ProviderForm({ initial, onClose }: { initial: ProviderView | "new"; onC
             {t("Effacer la clé enregistrée")}
           </label>
         )}
-        <Field label={t("Modèle de chat")} htmlFor="prov-chat">
-          <TextInput id="prov-chat" value={f.chatModel} onChange={(e) => set({ chatModel: e.target.value })} placeholder="gemma4:e2b" autoComplete="off" spellCheck={false} />
+        <Field label={t("Modèle de chat")} htmlFor="prov-chat" hint={detectedModels.length > 0 ? t("{count} modèles détectés — saisissez ou choisissez dans la liste", { count: detectedModels.length }) : undefined}>
+          <TextInput id="prov-chat" value={f.chatModel} onChange={(e) => set({ chatModel: e.target.value })} placeholder="gemma4:e2b" autoComplete="off" spellCheck={false} list="prov-chat-models" />
+          <datalist id="prov-chat-models">
+            {detectedModels.map((m) => <option key={m} value={m} />)}
+          </datalist>
         </Field>
-        {f.kind === "openrouter" && (
+        {f.kind !== "ollama" && (
           <>
-            <Field label={t("Modèle d'image")} htmlFor="prov-img">
-              <TextInput id="prov-img" value={f.imageModel} onChange={(e) => set({ imageModel: e.target.value })} placeholder="google/gemini-3.1-flash-image" autoComplete="off" spellCheck={false} />
+            <Field label={t("Modèle d'image")} htmlFor="prov-img" hint={t("Laisser vide si le fournisseur ne génère pas d'images.")}>
+              <TextInput id="prov-img" value={f.imageModel} onChange={(e) => set({ imageModel: e.target.value })} placeholder="google/gemini-3.1-flash-image" autoComplete="off" spellCheck={false} list="prov-img-models" />
+              <datalist id="prov-img-models">
+                {detectedModels.map((m) => <option key={m} value={m} />)}
+              </datalist>
             </Field>
-            <Field label={t("Modèle vidéo")} htmlFor="prov-vid">
-              <TextInput id="prov-vid" value={f.videoModel} onChange={(e) => set({ videoModel: e.target.value })} placeholder="x-ai/grok-imagine-video-1.5-lite" autoComplete="off" spellCheck={false} />
+            <Field label={t("Modèle vidéo")} htmlFor="prov-vid" hint={t("Laisser vide si le fournisseur ne génère pas de vidéos.")}>
+              <TextInput id="prov-vid" value={f.videoModel} onChange={(e) => set({ videoModel: e.target.value })} placeholder="meta/muse-video-2" autoComplete="off" spellCheck={false} list="prov-vid-models" />
+              <datalist id="prov-vid-models">
+                {detectedModels.map((m) => <option key={m} value={m} />)}
+              </datalist>
             </Field>
           </>
         )}
+        <div className="flex items-start justify-between gap-3 rounded-[12px] bg-ink/5 p-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-ink">{t("Forcer les modèles")}</div>
+            <p className="mt-0.5 text-xs text-ink-2">{t("Utilise les noms saisis même s'ils ne figurent pas dans la liste détectée par le fournisseur. Utile pour les passerelles qui ne publient pas /models ou pour forcer un modèle image/vidéo.")}</p>
+          </div>
+          <Switch checked={f.forceModels} onChange={(v) => set({ forceModels: v })} label={t("Forcer les modèles")} />
+        </div>
         <div className="flex items-center justify-between gap-3">
           <span className="text-sm font-medium text-ink">{t("Actif")}</span>
           <Switch checked={f.enabled} onChange={(v) => set({ enabled: v })} label={t("Actif")} />
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+interface DetectionResult {
+  providerId: string;
+  models: string[];
+  chat: string[];
+  image: string[];
+  video: string[];
+  count: number;
+  detectedAt: number;
+  provider?: ProviderView;
+}
+
+function ModelPickerDialog({ provider, detection, onClose }: { provider: ProviderView; detection: DetectionResult; onClose: () => void }) {
+  const nonOllama = provider.kind !== "ollama";
+  const [chatModel, setChatModel] = useState(provider.chatModel || detection.chat[0] || "");
+  const [imageModel, setImageModel] = useState(provider.imageModel);
+  const [videoModel, setVideoModel] = useState(provider.videoModel);
+  const [forceModels, setForceModels] = useState(provider.forceModels ?? false);
+  const [busy, setBusy] = useState(false);
+  const matches = (wanted: string) => {
+    const w = wanted.trim();
+    if (!w) return true;
+    if (provider.kind === "ollama") {
+      return detection.models.some((m) => m === w || m === `${w}:latest` || m.split(":")[0] === w);
+    }
+    return detection.models.some((m) => m === w || m.toLowerCase() === w.toLowerCase());
+  };
+  const missing = [chatModel, ...(nonOllama ? [imageModel, videoModel] : [])].map((m) => m.trim()).filter((m) => m && !matches(m));
+
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const payload: Record<string, unknown> = { id: provider.id, chatModel: chatModel.trim(), forceModels };
+      if (nonOllama) {
+        payload.imageModel = imageModel.trim();
+        payload.videoModel = videoModel.trim();
+      }
+      await call("provider.setModels", payload);
+      pushToast({ tone: "ok", title: t("Modèles enregistrés") }, 3000);
+      onClose();
+    } catch {
+      /* toast shown */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onClose={busy ? () => undefined : onClose}
+      title={`${t("Modèles détectés")} — ${provider.label}`}
+      width={620}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Annuler")}</Button>
+          <Button variant="primary" onClick={() => void save()} loading={busy}>{t("Enregistrer les modèles")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-ink-2">
+          <Pill tone="ok">{t("{count} modèles détectés", { count: detection.count })}</Pill>
+          <Pill tone="neutral">{t("chat : {n}", { n: detection.chat.length })}</Pill>
+          {nonOllama && <Pill tone="neutral">{t("image : {n}", { n: detection.image.length })}</Pill>}
+          {nonOllama && <Pill tone="neutral">{t("vidéo : {n}", { n: detection.video.length })}</Pill>}
+        </div>
+        <Field label={t("Modèle de chat")} htmlFor="detect-chat" hint={t("Choisissez dans la liste détectée ou saisissez un autre nom.")}>
+          <TextInput id="detect-chat" value={chatModel} onChange={(e) => setChatModel(e.target.value)} list="detect-chat-list" autoComplete="off" spellCheck={false} />
+          <datalist id="detect-chat-list">
+            {detection.chat.map((m) => <option key={m} value={m} />)}
+          </datalist>
+        </Field>
+        {nonOllama && (
+          <>
+            <Field label={t("Modèle d'image")} htmlFor="detect-image" hint={detection.image.length ? t("{n} modèles image détectés (laisser vide si non utilisé)", { n: detection.image.length }) : t("Aucun modèle image détecté — saisissez un nom ou laissez vide.")}>
+              <TextInput id="detect-image" value={imageModel} onChange={(e) => setImageModel(e.target.value)} list="detect-image-list" autoComplete="off" spellCheck={false} />
+              <datalist id="detect-image-list">
+                {detection.image.map((m) => <option key={m} value={m} />)}
+              </datalist>
+            </Field>
+            <Field label={t("Modèle vidéo")} htmlFor="detect-video" hint={detection.video.length ? t("{n} modèles vidéo détectés (laisser vide si non utilisé)", { n: detection.video.length }) : t("Aucun modèle vidéo détecté — saisissez un nom ou laissez vide.")}>
+              <TextInput id="detect-video" value={videoModel} onChange={(e) => setVideoModel(e.target.value)} list="detect-video-list" autoComplete="off" spellCheck={false} />
+              <datalist id="detect-video-list">
+                {detection.video.map((m) => <option key={m} value={m} />)}
+              </datalist>
+            </Field>
+          </>
+        )}
+        {missing.length > 0 && !forceModels && (
+          <p className="rounded-[10px] bg-attention-soft px-3 py-2 text-xs text-ink" role="alert">
+            {t("Ces modèles ne figurent pas dans la liste détectée : {list}. Choisissez un modèle détecté ou activez « Forcer les modèles ».", { list: missing.join(", ") })}
+          </p>
+        )}
+        <div className="flex items-start justify-between gap-3 rounded-[12px] bg-ink/5 p-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium text-ink">{t("Forcer les modèles")}</div>
+            <p className="mt-0.5 text-xs text-ink-2">{t("Utilise ces noms même s'ils ne figurent pas dans la liste détectée (le test de connexion ne les rejette plus).")}</p>
+          </div>
+          <Switch checked={forceModels} onChange={setForceModels} label={t("Forcer les modèles")} />
         </div>
       </div>
     </Dialog>
@@ -270,6 +396,8 @@ export function Accounts() {
   const [editing, setEditing] = useState<ProviderView | "new" | null>(null);
   const [deleting, setDeleting] = useState<ProviderView | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
+  const [detecting, setDetecting] = useState<string | null>(null);
+  const [picker, setPicker] = useState<{ provider: ProviderView; detection: DetectionResult } | null>(null);
   const [removing, setRemoving] = useState(false);
   const [pulling, setPulling] = useState<ProviderView | null>(null);
 
@@ -283,6 +411,19 @@ export function Accounts() {
       pushToast({ tone: "danger", title: `${p.label} — ${t("Échec du test")}`, body: e instanceof Error ? e.message : String(e) }, 6000);
     } finally {
       setTesting(null);
+    }
+  };
+
+  const detectModels = async (p: ProviderView) => {
+    setDetecting(p.id);
+    try {
+      const r = await call<DetectionResult>("provider.detectModels", { id: p.id });
+      setPicker({ provider: r.provider ?? p, detection: r });
+      pushToast({ tone: "ok", title: `${p.label} — ${t("Modèles détectés")}`, body: t("{count} modèles disponibles", { count: r.count }) }, 3500);
+    } catch {
+      /* toast shown */
+    } finally {
+      setDetecting(null);
     }
   };
 
@@ -338,6 +479,7 @@ export function Accounts() {
                         {stateLabel(p)}
                       </Pill>
                       <span className="rounded-full bg-ink/5 px-2.5 py-0.5 text-xs text-ink-2">{t(KIND_LABEL[p.kind] ?? p.kind)}</span>
+                      {p.forceModels && <Pill tone="attention">{t("Modèles forcés")}</Pill>}
                     </div>
                     <div className="mt-1 truncate font-mono text-xs text-ink-3">{p.baseUrl}</div>
                   </div>
@@ -347,6 +489,9 @@ export function Accounts() {
                         {t("Télécharger un modèle")}
                       </Button>
                     )}
+                    <Button size="sm" variant="secondary" icon={<Sparkles className="size-4" />} loading={detecting === p.id} disabled={p.kind !== "ollama" && !p.hasKey} onClick={() => void detectModels(p)}>
+                      {t("Détecter les modèles")}
+                    </Button>
                     <Button size="sm" icon={<RefreshCw className={cx("size-4", testing === p.id && "animate-spin")} />} loading={testing === p.id} disabled={!p.enabled} onClick={() => void test(p)}>
                       {t("Tester")}
                     </Button>
@@ -363,7 +508,7 @@ export function Accounts() {
                     <div className="text-xs text-ink-3">{t("Modèle de chat")}</div>
                     <div className="truncate font-mono text-xs text-ink">{p.chatModel || t("Aucun modèle")}</div>
                   </div>
-                  {p.kind === "openrouter" && (
+                  {p.kind !== "ollama" && (
                     <>
                       <div className="rounded-[12px] bg-surface/60 px-3 py-2 ring-1 ring-line">
                         <div className="text-xs text-ink-3">{t("Modèle d'image")}</div>
@@ -391,8 +536,19 @@ export function Accounts() {
                     </div>
                   </div>
                 </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+                  <Sparkles className="size-3.5 shrink-0" aria-hidden />
+                  {p.modelsCheckedAt ? (
+                    <span>
+                      {t("{count} modèles détectés", { count: p.availableModels?.length ?? 0 })} · {new Date(p.modelsCheckedAt).toLocaleString()}
+                    </span>
+                  ) : (
+                    <span>{t("Modèles non détectés — cliquez sur « Détecter les modèles ».")}</span>
+                  )}
+                  {p.modelsError && <span className="text-danger-ink">{p.modelsError}</span>}
+                </div>
                 {(p.lastError || p.lastCheckAt) && (
-                  <p className={cx("mt-3 text-xs", p.lastError ? "text-danger-ink" : "text-ink-3")}>
+                  <p className={cx("mt-2 text-xs", p.lastError ? "text-danger-ink" : "text-ink-3")}>
                     {p.lastError ? p.lastError : `${t("Dernier test")} : ${new Date(p.lastCheckAt!).toLocaleTimeString()}`}
                   </p>
                 )}
@@ -408,6 +564,7 @@ export function Accounts() {
       </p>
 
       {editing && <ProviderForm initial={editing} onClose={() => setEditing(null)} />}
+      {picker && <ModelPickerDialog provider={picker.provider} detection={picker.detection} onClose={() => setPicker(null)} />}
       {pulling && <PullDialog provider={pulling} onClose={() => setPulling(null)} />}
       <Confirm
         open={!!deleting}

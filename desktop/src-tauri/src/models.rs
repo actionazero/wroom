@@ -464,6 +464,16 @@ pub struct Provider {
     pub image_model: String,
     #[serde(default)]
     pub video_model: String,
+    /// Forces chat/image/video models even when absent from the provider's detected model list.
+    #[serde(default)]
+    pub force_models: bool,
+    /// Last model list returned by the provider (/api/tags or /models).
+    #[serde(default)]
+    pub available_models: Vec<String>,
+    #[serde(default)]
+    pub models_checked_at: Option<i64>,
+    #[serde(default)]
+    pub models_error: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// "unknown" | "ready" | "error" | "off"
@@ -505,6 +515,10 @@ impl Provider {
             chat_model: chat_model.to_string(),
             image_model: image_model.to_string(),
             video_model: video_model.to_string(),
+            force_models: false,
+            available_models: Vec::new(),
+            models_checked_at: None,
+            models_error: None,
             enabled: true,
             state: "unknown".into(),
             last_check_at: None,
