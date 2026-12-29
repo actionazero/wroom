@@ -20,7 +20,22 @@ interface ConnectorForm {
 function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boolean; kinds: ConnectorKind[]; initial: ConnectorForm; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<ConnectorForm>(initial);
   const [busy, setBusy] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState(false);
   const schema = kinds.find((k) => k.kind === form.kind);
+
+  const oauthGoogle = async () => {
+    if (!form.id) return;
+    setOauthBusy(true);
+    try {
+      await call("connector.oauthGoogle", { id: form.id });
+      pushToast({ tone: "ok", title: t("Connexion Google réussie") }, 4000);
+      onSaved();
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 7000);
+    } finally {
+      setOauthBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (open) setForm(initial);
@@ -108,6 +123,15 @@ function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boo
             )}
           </Field>
         ))}
+        {form.id && (form.kind === "email" || form.kind === "calendar") && (
+          <div className="rounded-[12px] bg-ink/5 p-3 text-sm">
+            <div className="font-medium text-ink">{t("Connexion Google OAuth2")}</div>
+            <p className="mt-1 text-xs text-ink-2">{t("Enregistrez d'abord le client_id et le client_secret, puis connectez-vous : Wroom ouvre le navigateur et récupère le refresh_token automatiquement.")}</p>
+            <Button size="sm" variant="secondary" icon={<Globe className="size-3.5" />} loading={oauthBusy} onClick={() => void oauthGoogle()} className="mt-2">
+              {t("Se connecter avec Google")}
+            </Button>
+          </div>
+        )}
         <label className="flex items-center gap-2 text-sm text-ink-2">
           <Switch label={t("Activé")} checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} />
           {t("Connecteur activé")}
@@ -338,6 +362,9 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [rotating, setRotating] = useState(false);
   const [backing, setBacking] = useState(false);
   const [downloadingModel, setDownloadingModel] = useState(false);
+  const [downloadingPiper, setDownloadingPiper] = useState(false);
+  const [tunnel, setTunnel] = useState<{ running: boolean; url?: string; kind?: string; note?: string; hasCloudflared?: boolean; hasTailscale?: boolean } | null>(null);
+  const [busyTunnel, setBusyTunnel] = useState(false);
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -375,6 +402,20 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
     }
   };
 
+  const downloadPiper = async () => {
+    setDownloadingPiper(true);
+    pushToast({ tone: "info", title: t("Installation de Piper + voix française (~85 Mo)…") }, 4000);
+    try {
+      await call("voice.downloadPiper", {});
+      pushToast({ tone: "ok", title: t("Piper et voix française installés") }, 3500);
+      await refresh();
+    } catch {
+      // toast
+    } finally {
+      setDownloadingPiper(false);
+    }
+  };
+
   const downloadModel = async () => {
     setDownloadingModel(true);
     pushToast({ tone: "info", title: t("Téléchargement du modèle Whisper (142 Mo)…") }, 4000);
@@ -396,7 +437,27 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
 
   useEffect(() => {
     void refresh();
+    call<{ running: boolean; url?: string; kind?: string; note?: string; hasCloudflared?: boolean; hasTailscale?: boolean }>("tunnel.status", {}, { quiet: true }).then(setTunnel, () => undefined);
   }, [refresh]);
+
+  const startTunnel = async () => {
+    setBusyTunnel(true);
+    try {
+      const r = await call<{ url: string; kind: string; note?: string }>("tunnel.start", {});
+      pushToast({ tone: "ok", title: t("Tunnel public actif"), body: r.url }, 6000);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 7000);
+    } finally {
+      setBusyTunnel(false);
+      call<{ running: boolean; url?: string; kind?: string; note?: string; hasCloudflared?: boolean; hasTailscale?: boolean }>("tunnel.status", {}, { quiet: true }).then(setTunnel, () => undefined);
+    }
+  };
+  const stopTunnel = async () => {
+    setBusyTunnel(true);
+    await call("tunnel.stop", {}, { quiet: true }).catch(() => undefined);
+    setBusyTunnel(false);
+    call<{ running: boolean }>("tunnel.status", {}, { quiet: true }).then(setTunnel, () => undefined);
+  };
 
   const startBrowser = async () => {
     setBusyBrowser(true);
@@ -522,6 +583,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           <Pill tone={voice?.whisperBinary ? "ok" : "neutral"}>{`whisper: ${voice?.whisperBinary ?? "absent"}`}</Pill>
           <Pill tone={voice?.modelPath ? "ok" : "attention"}>{voice?.modelPath ? t("modèle prêt") : t("modèle manquant")}</Pill>
           <Pill tone={voice?.ttsBinary ? "ok" : "neutral"}>{`TTS: ${voice?.ttsBinary ?? "absent"}`}</Pill>
+          <Pill tone={voice?.canSpeakPiper ? "ok" : "neutral"}>{voice?.canSpeakPiper ? t("voix neuronale Piper prête") : "Piper: absent"}</Pill>
           <Pill tone={voice?.recorderBinary ? "ok" : "neutral"}>{`micro: ${voice?.recorderBinary ?? "absent"}`}</Pill>
         </div>
         {!voice?.modelPath && (
@@ -537,6 +599,14 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           <Button size="sm" icon={<Volume2 className="size-3.5" />} loading={busyVoice === "speak"} onClick={() => void speak()}>{t("Lire")}</Button>
           <Button size="sm" variant="secondary" icon={<Mic className="size-3.5" />} loading={busyVoice === "listen"} onClick={() => void listen()}>{t("Dicter 5 s")}</Button>
         </div>
+        {!voice?.canSpeakPiper && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+            <span>{t("Voix neuronale Piper (français, ~85 Mo) :")}</span>
+            <Button size="sm" variant="secondary" icon={<Download className="size-3.5" />} loading={downloadingPiper} onClick={() => void downloadPiper()}>
+              {t("Installer Piper + voix française")}
+            </Button>
+          </div>
+        )}
         {listenText && <p className="mt-2 rounded-[10px] bg-ink/5 px-3 py-2 text-sm text-ink">{listenText}</p>}
       </section>
 
@@ -596,6 +666,26 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
               </div>
               <Switch label={t("Autoriser l'exécution sans sandbox")} checked={draft.allowUnsandboxed} onChange={(v) => setDraft({ ...draft, allowUnsandboxed: v })} />
             </div>
+            <Field label={t("Budget de tokens par exécution (0 = illimité)")} htmlFor="set-tokens">
+              <TextInput id="set-tokens" type="number" min={0} max={2000000} step={1000} value={draft.maxTokensPerRun} onChange={(e) => setDraft({ ...draft, maxTokensPerRun: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
+              <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />
+            </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Réflexion mémoire automatique")}</div>
+                <div className="text-xs text-ink-2">{t("Après chaque échange réussi, extrait les préférences et faits durables dans la mémoire long terme.")}</div>
+              </div>
+              <Switch label={t("Réflexion mémoire automatique")} checked={draft.memoryReflection} onChange={(v) => setDraft({ ...draft, memoryReflection: v })} />
+            </div>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Garde-fou achats")}</div>
+                <div className="text-xs text-ink-2">{t("Force l'approbation humaine pour toute action évoquant un achat, un paiement ou un abonnement, même si l'outil est autorisé.")}</div>
+              </div>
+              <Switch label={t("Garde-fou achats")} checked={draft.purchaseGuard} onChange={(v) => setDraft({ ...draft, purchaseGuard: v })} />
+            </div>
             <div className="flex items-end gap-3">
               <div className="flex-1">
                 <div className="text-sm font-medium text-ink">{t("Autoriser le réseau local / privé")}</div>
@@ -618,10 +708,31 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <p className="mt-1.5 text-xs text-ink-3">{t("Signature optionnelle : en-tête X-Wroom-Signature = HMAC-SHA256(secret, corps JSON brut) en hexadécimal.")}</p>
             <div className="mt-4 border-t border-line/60 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium text-ink">{t("Tunnel public (WhatsApp/Meta, PWA à distance)")}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="ghost" icon={<Globe className="size-3.5" />} loading={busyTunnel} disabled={!!tunnel?.running} onClick={() => void startTunnel()}>{t("Démarrer le tunnel")}</Button>
+                  {tunnel?.running && <Button size="sm" variant="ghost" loading={busyTunnel} onClick={() => void stopTunnel()}>{t("Arrêter le tunnel")}</Button>}
+                </div>
+              </div>
+              {tunnel?.running && tunnel.url ? (
+                <>
+                  <code className="mt-2 block break-all rounded bg-surface px-2 py-1.5 font-mono text-xs text-ink">{tunnel.url}</code>
+                  <p className="mt-1 text-xs text-ink-3">{tunnel.note} {t("Ex. webhook WhatsApp :")} <code>{tunnel.url}/v1/connectors/whatsapp/webhook</code></p>
+                </>
+              ) : (
+                <p className="mt-1 text-xs text-ink-3">
+                  {tunnel?.hasCloudflared || tunnel?.hasTailscale
+                    ? t("Crée une URL publique temporaire (Cloudflare quick tunnel) ou utilise l'IP Tailscale pour joindre l'API et la PWA depuis l'extérieur (activez l'API).")
+                    : t("Installez cloudflared (pacman -S cloudflared) ou tailscale (pacman -S tailscale) pour exposer l'API/PWA à distance.")}
+                </p>
+              )}
+            </div>
+            <div className="mt-4 border-t border-line/60 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-medium text-ink">{t("Interface mobile / PWA")}</div>
                 <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} disabled={!pwaUrl} onClick={() => copyText(pwaUrl, t("URL copiée"))}>{t("Copier")}</Button>
               </div>
-              <p className="mt-1">{t("Ouvrez cette adresse sur votre téléphone (même réseau ou VPN) pour installer Wroom comme application web et discuter avec l'agent avec une clé API staff.")}</p>
+              <p className="mt-1">{t("Ouvrez cette adresse sur votre téléphone (même réseau ou VPN) pour installer Wroom comme application web, discuter avec l'agent (clé API staff) et activer les notifications 🔔.")}</p>
               <code className="mt-2 block break-all rounded bg-surface px-2 py-1.5 font-mono text-xs text-ink">{pwaUrl || "(API désactivée)"}</code>
             </div>
           </div>

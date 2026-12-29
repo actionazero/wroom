@@ -664,6 +664,80 @@ pub async fn screenshot(data_dir: &Path, requested: Option<&str>) -> Result<Valu
     )
 }
 
+pub async fn scroll(data_dir: &Path, dy: i64) -> Result<Value, String> {
+    let port = ensure_started(data_dir).await?;
+    let expr = format!("(() => {{ window.scrollBy(0, {dy}); return {{ scrolled: true, y: Math.round(window.scrollY), height: document.body ? document.body.scrollHeight : 0 }}; }})()");
+    eval_js(port, &expr).await
+}
+
+pub async fn wait_for(
+    data_dir: &Path,
+    selector: Option<&str>,
+    text: Option<&str>,
+    timeout_ms: u64,
+) -> Result<Value, String> {
+    let port = ensure_started(data_dir).await?;
+    let timeout = timeout_ms.clamp(250, 30_000);
+    let sel_json = serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
+    let txt_json = serde_json::to_string(text.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
+    let expr = format!(
+        "(() => {{ const sel = {sel_json}; const txt = {txt_json}; if (sel && document.querySelector(sel)) return true; if (txt && document.body && document.body.innerText.toLowerCase().includes(txt.toLowerCase())) return true; return false; }})()"
+    );
+    let started = std::time::Instant::now();
+    loop {
+        if eval_js(port, &expr)
+            .await
+            .unwrap_or(Value::Bool(false))
+            .as_bool()
+            == Some(true)
+        {
+            return Ok(json!({"found": true, "waitedMs": started.elapsed().as_millis() as i64}));
+        }
+        if started.elapsed().as_millis() as u64 >= timeout {
+            return Ok(
+                json!({"found": false, "timeout": true, "waitedMs": started.elapsed().as_millis() as i64}),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+pub async fn select_option(data_dir: &Path, selector: &str, value: &str) -> Result<Value, String> {
+    let port = ensure_started(data_dir).await?;
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into());
+    let val_json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
+    let expr = format!(
+        "(() => {{ const el = document.querySelector({sel_json}); if (!el) return {{ error: 'Élément introuvable' }}; el.focus(); el.value = {val_json}; el.dispatchEvent(new Event('input', {{ bubbles: true }})); el.dispatchEvent(new Event('change', {{ bubbles: true }})); return {{ selected: true, value: el.value, tag: el.tagName.toLowerCase() }}; }})()"
+    );
+    let v = eval_js(port, &expr).await?;
+    if v.get("error").is_some() {
+        return Err("Sélecteur introuvable pour la sélection.".into());
+    }
+    Ok(v)
+}
+
+pub async fn new_tab(data_dir: &Path, url: Option<&str>) -> Result<Value, String> {
+    let port = ensure_started(data_dir).await?;
+    let target = match url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => valid_url(u)?,
+        None => "about:blank".to_string(),
+    };
+    let api = format!(
+        "http://127.0.0.1:{port}/json/new?{}",
+        crate::connectors::urlencoding_public(&target)
+    );
+    let resp = http_client()
+        .put(&api)
+        .send()
+        .await
+        .map_err(|e| format!("Nouvel onglet : {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Nouvel onglet HTTP {}", resp.status().as_u16()));
+    }
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    Ok(json!({"id": v["id"], "url": v["url"], "title": v["title"]}))
+}
+
 pub async fn tabs(data_dir: &Path) -> Result<Value, String> {
     let port = ensure_started(data_dir).await?;
     let list = pages(port).await;
@@ -686,6 +760,45 @@ mod tests {
         assert_eq!(key_spec("Escape").unwrap().2, 27);
         assert_eq!(key_spec("down").unwrap().1, "ArrowDown");
         assert!(key_spec("f13").is_none());
+    }
+
+    #[tokio::test]
+    async fn opens_and_reads_local_page_when_chromium_available() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if chromium_binary().is_none() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "wroom-browser-e2e-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            for _ in 0..8 {
+                if let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = vec![0u8; 2048];
+                    let _ = s.read(&mut buf).await;
+                    let body = "<html><head><title>Wroom Test</title></head><body><h1>Bonjour Wroom</h1></body></html>";
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+        let res = start_full(&base, None, Some(false), None).await.unwrap();
+        assert_eq!(res["running"], true);
+        let opened = open(&base, &format!("http://127.0.0.1:{port}/"))
+            .await
+            .unwrap();
+        assert_eq!(opened["title"], "Wroom Test");
+        let page = read(&base, 4000).await.unwrap();
+        assert!(page["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Bonjour Wroom"));
+        stop().await;
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

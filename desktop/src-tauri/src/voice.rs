@@ -66,17 +66,62 @@ pub fn resolve_model(data_dir: &Path, configured: Option<&str>) -> Option<PathBu
     None
 }
 
+pub fn piper_venv_python(data_dir: &Path) -> Option<PathBuf> {
+    let p = data_dir
+        .join("models")
+        .join("piper")
+        .join("venv")
+        .join("bin")
+        .join("python");
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+pub fn piper_binary_path(data_dir: &Path) -> Option<PathBuf> {
+    if let Some(py) = piper_venv_python(data_dir) {
+        return Some(py);
+    }
+    if binary_available("piper") {
+        return Some(PathBuf::from("piper"));
+    }
+    None
+}
+
+pub fn piper_model_path(data_dir: &Path, configured: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = configured.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    for rel in ["models/piper/voice.onnx", "models/piper/fr_FR.onnx"] {
+        let p = data_dir.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 pub fn status(data_dir: &Path, configured_model: Option<&str>) -> Value {
     let model = resolve_model(data_dir, configured_model);
+    let piper_bin = piper_binary_path(data_dir);
+    let piper_model = piper_model_path(data_dir, None);
     json!({
         "whisperBinary": whisper_binary(),
         "ttsBinary": tts_binary(),
         "recorderBinary": recorder_binary(),
+        "piperBinary": piper_bin.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "piperModel": piper_model.as_ref().map(|p| p.to_string_lossy().to_string()),
+        "canSpeakPiper": piper_bin.is_some() && piper_model.is_some(),
         "modelPath": model.as_ref().map(|p| p.to_string_lossy().to_string()),
         "defaultModelPath": default_model_path(data_dir).to_string_lossy().to_string(),
         "canTranscribe": whisper_binary().is_some() && model.is_some(),
         "canRecord": recorder_binary().is_some(),
-        "canSpeak": tts_binary().is_some(),
+        "canSpeak": tts_binary().is_some() || (piper_bin.is_some() && piper_model.is_some()),
     })
 }
 
@@ -100,22 +145,36 @@ async fn run_with_timeout(
     }
 }
 
-pub async fn speak(text: &str, lang: &str, piper_model: Option<&str>) -> Result<String, String> {
+pub async fn speak(
+    text: &str,
+    lang: &str,
+    piper_model: Option<&str>,
+    data_dir: Option<&Path>,
+) -> Result<String, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("Texte vide.".into());
     }
     let lang = if lang == "en" { "en" } else { "fr" };
-    let piper = piper_model
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .filter(|p| Path::new(p).is_file());
-    if let Some(model) = piper {
-        if binary_available("piper") {
+    let fallback_dir = PathBuf::from(".");
+    let ddir = data_dir.unwrap_or(&fallback_dir);
+    let piper = piper_model_path(ddir, piper_model);
+    if let (Some(model), Some(bin)) = (piper, piper_binary_path(ddir)) {
+        {
             let wav = std::env::temp_dir()
                 .join(format!("wroom-tts-{}.wav", uuid::Uuid::new_v4().simple()));
-            let mut cmd = Command::new("piper");
-            cmd.args(["--model", model, "--output_file"]).arg(&wav);
+            let mut cmd = Command::new(&bin);
+            if bin.to_string_lossy().ends_with("python") {
+                cmd.args(["-m", "piper_tts", "-m"])
+                    .arg(&model)
+                    .arg("-f")
+                    .arg(&wav);
+            } else {
+                cmd.args(["--model"])
+                    .arg(&model)
+                    .arg("--output_file")
+                    .arg(&wav);
+            }
             let mut child = cmd
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -257,4 +316,92 @@ pub async fn record_and_transcribe(
     let res = transcribe_file(&wav, data_dir, configured_model).await;
     let _ = std::fs::remove_file(&wav);
     res
+}
+
+/// Installs Piper (Python venv + piper-tts wheel) and the French medium voice into the data dir.
+pub async fn download_piper(data_dir: &Path) -> Result<Value, String> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let dir = data_dir.join("models").join("piper");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Dossier Piper : {e}"))?;
+    let venv = dir.join("venv");
+    let venv_py = venv.join("bin").join("python");
+    let pip = venv.join("bin").join("pip");
+    if !venv_py.is_file() {
+        if !binary_available("python3") {
+            return Err("python3 est requis pour installer Piper.".into());
+        }
+        let out = tokio::process::Command::new("python3")
+            .arg("-m")
+            .arg("venv")
+            .arg(&venv)
+            .output()
+            .await
+            .map_err(|e| format!("Création venv Piper : {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Création venv Piper échouée : {}",
+                crate::sandbox::truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
+            ));
+        }
+        let out = tokio::process::Command::new(&pip)
+            .args(["install", "--no-cache-dir", "-q", "piper-tts==1.9.3"])
+            .output()
+            .await
+            .map_err(|e| format!("Installation piper-tts : {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "Installation piper-tts échouée : {}",
+                crate::sandbox::truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
+            ));
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .user_agent("Wroom/0.8")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let model = dir.join("voice.onnx");
+    let meta = dir.join("voice.onnx.json");
+    if !model.is_file()
+        || std::fs::metadata(&model)
+            .map(|m| m.len() < 1_000_000)
+            .unwrap_or(true)
+    {
+        let base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx";
+        for (url, dest) in [
+            (base.to_string(), model.clone()),
+            (format!("{base}.json"), meta.clone()),
+        ] {
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Téléchargement voix Piper : {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Voix Piper HTTP {}", resp.status().as_u16()));
+            }
+            let tmp = dest.with_extension("part");
+            let mut file = tokio::fs::File::create(&tmp)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut stream = resp.bytes_stream();
+            let mut total = 0u64;
+            while let Some(chunk) = stream.next().await {
+                let bytes = chunk.map_err(|e| format!("Voix Piper interrompue : {e}"))?;
+                file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+                total += bytes.len() as u64;
+            }
+            let _ = file.flush().await;
+            drop(file);
+            if dest == model && total < 1_000_000 {
+                let _ = std::fs::remove_file(&tmp);
+                return Err("Fichier de voix Piper invalide.".into());
+            }
+            std::fs::rename(&tmp, &dest).map_err(|e| format!("Installation voix Piper : {e}"))?;
+        }
+    }
+    Ok(
+        json!({"binary": venv_py.to_string_lossy(), "model": model.to_string_lossy(), "meta": meta.to_string_lossy()}),
+    )
 }

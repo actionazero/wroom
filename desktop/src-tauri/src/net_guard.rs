@@ -37,6 +37,26 @@ pub fn blocked_hostname(host: &str) -> bool {
         || h == "metadata.google.internal"
 }
 
+/// Returns the matching blocked domain if the URL host matches the comma/newline separated deny list.
+pub fn blocked_domain(url: &str, list: &str) -> Option<String> {
+    let u = reqwest::Url::parse(url).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    for raw in list.split([',', '\n', ';']) {
+        let d = raw
+            .trim()
+            .trim_start_matches("*.")
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        if d.is_empty() {
+            continue;
+        }
+        if host == d || host.ends_with(&format!(".{d}")) {
+            return Some(d);
+        }
+    }
+    None
+}
+
 pub fn validate_url_syntax(url: &str) -> Result<reqwest::Url, String> {
     let u = reqwest::Url::parse(url.trim()).map_err(|e| format!("URL invalide : {e}"))?;
     if !matches!(u.scheme(), "http" | "https") {
@@ -146,6 +166,15 @@ mod tests {
         assert!(blocked_hostname("service.local"));
         assert!(blocked_hostname("db.internal"));
         assert!(!blocked_hostname("example.com"));
+        assert_eq!(
+            blocked_domain("https://sub.bad.example/path", "bad.example, other.org"),
+            Some("bad.example".into())
+        );
+        assert_eq!(
+            blocked_domain("https://bad.example/path", "*.bad.example"),
+            Some("bad.example".into())
+        );
+        assert!(blocked_domain("https://good.example/", "bad.example").is_none());
     }
 
     #[tokio::test]

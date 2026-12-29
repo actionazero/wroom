@@ -4,8 +4,10 @@
 use crate::agent_db::AgentStore;
 use crate::sandbox::{binary_available, truncate_chars};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub fn secret_fields(kind: &str) -> &'static [&'static str] {
@@ -14,7 +16,9 @@ pub fn secret_fields(kind: &str) -> &'static [&'static str] {
         "instagram" => &["token"],
         "whatsapp" => &["token", "verifyToken", "appSecret"],
         "email" => &["password", "oauthClientSecret", "oauthRefreshToken"],
-        "discord" | "slack" | "webhook" | "rss" | "calendar" => &[],
+        "calendar" => &["caldavPassword", "oauthClientSecret", "oauthRefreshToken"],
+        "vm" => &["privateKey"],
+        "discord" | "slack" | "webhook" | "rss" => &[],
         _ => &["token"],
     }
 }
@@ -58,8 +62,18 @@ pub fn kind_schema() -> Value {
             "fields": [{"name": "url", "label": "URL du flux", "required": true}]
         },
         {
-            "kind": "calendar", "label": "Calendrier (ICS / CalDAV)", "description": "Événements à venir, ajout d'événements dans un calendrier local, abonnement à un flux ICS distant.",
-            "fields": [{"name": "icsUrl", "label": "URL ICS distante (optionnelle)", "required": false}]
+            "kind": "calendar", "label": "Calendrier (Google / CalDAV / ICS)", "description": "Événements à venir, ajout et suppression : calendrier local, flux ICS, CalDAV bidirectionnel ou Google Calendar OAuth2.",
+            "fields": [
+                {"name": "icsUrl", "label": "URL ICS distante (lecture, optionnelle)", "required": false},
+                {"name": "caldavUrl", "label": "URL CalDAV du calendrier (optionnelle, ex. https://nextcloud/.../personal/)", "required": false},
+                {"name": "caldavUser", "label": "CalDAV : utilisateur", "required": false},
+                {"name": "caldavPassword", "label": "CalDAV : mot de passe", "secret": true, "required": false},
+                {"name": "authMode", "label": "Google Calendar : mode (oauth2)", "required": false},
+                {"name": "oauthClientId", "label": "Google OAuth2 : client_id", "required": false},
+                {"name": "oauthClientSecret", "label": "Google OAuth2 : client_secret", "secret": true, "required": false},
+                {"name": "oauthRefreshToken", "label": "Google OAuth2 : refresh_token (via « Se connecter avec Google »)", "secret": true, "required": false},
+                {"name": "calendarId", "label": "Google Calendar : calendarId (défaut primary)", "required": false}
+            ]
         },
         {
             "kind": "email", "label": "E-mail (SMTP / IMAP)", "description": "Lecture des derniers messages IMAP et envoi d'e-mails via SMTP (nécessite python3).",
@@ -94,6 +108,16 @@ pub fn kind_schema() -> Value {
                 {"name": "token", "label": "Jeton d'accès Meta", "secret": true, "required": true},
                 {"name": "igUserId", "label": "Identifiant du compte Instagram Business", "required": true}
             ]
+        },
+        {
+            "kind": "vm", "label": "VM / Serveur distant (SSH)", "description": "Machine Linux persistante distante (VPS, Proxmox, cloud) pilotée en SSH : commandes, transfert de fichiers, état. Clé privée stockée dans le trousseau.",
+            "fields": [
+                {"name": "host", "label": "Hôte SSH", "required": true},
+                {"name": "port", "label": "Port SSH (22)", "required": false},
+                {"name": "user", "label": "Utilisateur SSH", "required": true},
+                {"name": "remoteDir", "label": "Dossier distant de travail (ex. ~/wroom)", "required": false},
+                {"name": "privateKey", "label": "Clé privée SSH (contenu PEM/OpenSSH, vide = clé/agent par défaut)", "secret": true, "required": false}
+            ]
         }
     ])
 }
@@ -111,6 +135,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "email" => "E-mail",
         "whatsapp" => "WhatsApp Business",
         "instagram" => "Instagram",
+        "vm" => "VM / Serveur distant",
         _ => "Connecteur",
     }
 }
@@ -801,7 +826,8 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
     }
     if has("calendar") {
         defs.push(json!({"name": "calendar_upcoming", "description": "Lister les événements à venir du calendrier.", "inputSchema": {"type": "object", "properties": {"days": {"type": "number"}, "connector": {"type": "string"}}}}));
-        defs.push(json!({"name": "calendar_add_event", "description": "Ajouter un événement au calendrier local.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string", "description": "ISO ex. 2026-12-30T14:00"}, "end": {"type": "string"}, "notes": {"type": "string"}, "connector": {"type": "string"}}, "required": ["title", "start"]}}));
+        defs.push(json!({"name": "calendar_add_event", "description": "Ajouter un événement au calendrier (local, CalDAV ou Google Calendar).", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string", "description": "ISO ex. 2026-12-30T14:00"}, "end": {"type": "string"}, "notes": {"type": "string"}, "connector": {"type": "string"}}, "required": ["title", "start"]}}));
+        defs.push(json!({"name": "calendar_delete_event", "description": "Supprimer un événement du calendrier par son UID/identifiant (local, CalDAV ou Google Calendar). Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"uid": {"type": "string"}, "connector": {"type": "string"}}, "required": ["uid"]}}));
     }
     if has("email") {
         defs.push(json!({"name": "email_list", "description": "Lister les derniers e-mails (IMAP), avec recherche texte optionnelle.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "unseen": {"type": "boolean"}, "query": {"type": "string"}, "connector": {"type": "string"}}}}));
@@ -810,6 +836,12 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
     }
     if has("whatsapp") {
         defs.push(json!({"name": "whatsapp_send_message", "description": "Envoyer un message WhatsApp via Meta Cloud API.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
+    }
+    if has("vm") {
+        defs.push(json!({"name": "vm_status", "description": "État de la VM/serveur distant (OS, uptime, disque, CPU/RAM).", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "vm_exec", "description": "Exécuter une commande shell sur la VM/serveur distant en SSH. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "timeout_s": {"type": "number"}, "connector": {"type": "string"}}, "required": ["command"]}}));
+        defs.push(json!({"name": "vm_upload", "description": "Envoyer un fichier du workspace vers la VM/serveur distant (max 20 Mo). Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"local_path": {"type": "string"}, "remote_path": {"type": "string"}, "connector": {"type": "string"}}, "required": ["local_path", "remote_path"]}}));
+        defs.push(json!({"name": "vm_download", "description": "Récupérer un fichier de la VM/serveur distant dans le workspace (max 20 Mo).", "inputSchema": {"type": "object", "properties": {"remote_path": {"type": "string"}, "local_path": {"type": "string"}, "connector": {"type": "string"}}, "required": ["remote_path", "local_path"]}}));
     }
     if has("instagram") {
         defs.push(json!({"name": "instagram_profile", "description": "Lire le profil Instagram (nom, abonnés, nombre de médias).", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
@@ -834,6 +866,11 @@ pub fn is_connector_tool(name: &str) -> bool {
             | "rss_latest"
             | "calendar_upcoming"
             | "calendar_add_event"
+            | "calendar_delete_event"
+            | "vm_status"
+            | "vm_exec"
+            | "vm_upload"
+            | "vm_download"
             | "email_list"
             | "email_read"
             | "email_send"
@@ -842,6 +879,251 @@ pub fn is_connector_tool(name: &str) -> bool {
             | "instagram_list_media"
             | "instagram_publish_image"
     )
+}
+
+pub fn urlencoding_public(s: &str) -> String {
+    urlencoding_simple(s)
+}
+
+fn urlencoding_simple(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn to_rfc3339_local(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return dt.to_rfc3339();
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
+            if let Some(local) = naive.and_local_timezone(chrono::Local).single() {
+                return local.to_rfc3339();
+            }
+        }
+    }
+    if trimmed.len() == 10 {
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+            if let Some(dt) = date
+                .and_hms_opt(9, 0, 0)
+                .and_then(|n| n.and_local_timezone(chrono::Local).single())
+            {
+                return dt.to_rfc3339();
+            }
+        }
+    }
+    format!("{trimmed}Z")
+}
+
+fn google_tokens() -> &'static tokio::sync::Mutex<HashMap<String, (String, i64)>> {
+    static CACHE: OnceLock<tokio::sync::Mutex<HashMap<String, (String, i64)>>> = OnceLock::new();
+    CACHE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+/// Returns a Google OAuth access token from the stored refresh token (cached ~50 min).
+async fn google_access_token(row: &Value) -> Option<String> {
+    let id = row
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Some((tok, exp)) = google_tokens().lock().await.get(&id).cloned() {
+        if exp > crate::models::now_ms() {
+            return Some(tok);
+        }
+    }
+    let refresh = secret_value(&id, "oauthRefreshToken").filter(|s| !s.is_empty())?;
+    let client_id = cfg_str(row, "oauthClientId");
+    let client_secret = secret_value(&id, "oauthClientSecret").unwrap_or_default();
+    if client_id.is_empty() {
+        return None;
+    }
+    let endpoint = {
+        let c = cfg_str(row, "oauthTokenEndpoint");
+        if c.is_empty() {
+            "https://oauth2.googleapis.com/token".to_string()
+        } else {
+            c
+        }
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .ok()?;
+    let resp = client
+        .post(&endpoint)
+        .form(&[
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("refresh_token", refresh.as_str()),
+            ("grant_type", "refresh_token"),
+        ])
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: Value = resp.json().await.ok()?;
+    let token = v.get("access_token")?.as_str()?.to_string();
+    let expires = v
+        .get("expires_in")
+        .and_then(|e| e.as_i64())
+        .unwrap_or(3600)
+        .clamp(60, 7200);
+    google_tokens().lock().await.insert(
+        id,
+        (
+            token.clone(),
+            crate::models::now_ms() + (expires - 120) * 1000,
+        ),
+    );
+    Some(token)
+}
+
+const CALDAV_REPORT_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?><C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:time-range start="__START__" end="__END__"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>"#;
+
+pub fn ics_remove_event(ics: &str, uid: &str) -> (String, bool) {
+    let mut out = String::new();
+    let mut in_event = false;
+    let mut block = String::new();
+    let mut removed = false;
+    for raw in ics.lines() {
+        let line = raw.trim_end_matches('\r');
+        let upper = line.to_uppercase();
+        if upper == "BEGIN:VEVENT" {
+            in_event = true;
+            block.clear();
+            block.push_str(line);
+            block.push_str("\r\n");
+            continue;
+        }
+        if in_event {
+            block.push_str(line);
+            block.push_str("\r\n");
+            if upper == "END:VEVENT" {
+                in_event = false;
+                let target = format!("UID:{uid}");
+                if uid.is_empty() || block.lines().any(|l| l.trim() == target) {
+                    removed = true;
+                } else {
+                    out.push_str(&block);
+                }
+                block.clear();
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    if !block.is_empty() {
+        out.push_str(&block);
+    }
+    (out, removed)
+}
+
+fn ssh_key_file(data_dir: &Path, row: &Value) -> Result<Option<std::path::PathBuf>, String> {
+    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("vm");
+    let Some(key) = secret_value(id, "privateKey").filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let dir = data_dir.join("keys");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let path = dir.join(format!("vm-{id}.key"));
+    std::fs::write(&path, key).map_err(|e| format!("Clé SSH : {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(Some(path))
+}
+
+async fn run_ssh(
+    data_dir: &Path,
+    row: &Value,
+    remote_cmd: &str,
+    stdin: Option<Vec<u8>>,
+    timeout_s: u64,
+) -> Result<String, String> {
+    let host = cfg_str(row, "host");
+    let user = cfg_str(row, "user");
+    if host.is_empty() || user.is_empty() {
+        return Err("Hôte et utilisateur SSH requis.".into());
+    }
+    let port = cfg_str(row, "port");
+    let port = if port.is_empty() {
+        "22".to_string()
+    } else {
+        port
+    };
+    let key = ssh_key_file(data_dir, row)?;
+    let mut cmd = tokio::process::Command::new("ssh");
+    cmd.args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=15",
+        "-p",
+        port.as_str(),
+    ]);
+    if let Some(k) = &key {
+        cmd.arg("-i").arg(k);
+    }
+    cmd.arg(format!("{user}@{host}")).arg(remote_cmd);
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|e| format!("ssh : {e}"))?;
+    if let Some(bytes) = stdin {
+        if let Some(mut si) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = si.write_all(&bytes).await;
+        }
+    }
+    let out = tokio::time::timeout(
+        Duration::from_secs(timeout_s.clamp(5, 300)),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| "VM SSH : délai dépassé.".to_string())?
+    .map_err(|e| format!("ssh : {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "VM SSH ({}) : {}",
+            out.status.code().unwrap_or(-1),
+            truncate_chars(&String::from_utf8_lossy(&out.stderr), 400)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 pub async fn call_tool(
@@ -1138,6 +1420,68 @@ pub async fn call_tool(
         }
         "calendar_upcoming" => {
             let row = choose(&rows, "calendar", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let days = args
+                .get("days")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(30)
+                .clamp(1, 365);
+            let now = chrono::Utc::now();
+            let start = now.to_rfc3339();
+            let end = (now + chrono::Duration::days(days)).to_rfc3339();
+            if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
+                || secret_value(id, "oauthRefreshToken").is_some()
+            {
+                let token = google_access_token(row)
+                    .await
+                    .ok_or("Jeton Google Calendar indisponible (reconnectez le connecteur).")?;
+                let cal = {
+                    let c = cfg_str(row, "calendarId");
+                    if c.is_empty() {
+                        "primary".to_string()
+                    } else {
+                        c
+                    }
+                };
+                let resp = http
+                    .get(format!(
+                        "https://www.googleapis.com/calendar/v3/calendars/{}/events",
+                        urlencoding_simple(&cal)
+                    ))
+                    .query(&[
+                        ("timeMin", start.as_str()),
+                        ("timeMax", end.as_str()),
+                        ("singleEvents", "true"),
+                        ("orderBy", "startTime"),
+                        ("maxResults", "50"),
+                    ])
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Google Calendar : {e}"))?;
+                let status = resp.status();
+                let v: Value = resp.json().await.unwrap_or(Value::Null);
+                if !status.is_success() {
+                    return Err(format!(
+                        "Google Calendar HTTP {} : {}",
+                        status.as_u16(),
+                        truncate_chars(&v.to_string(), 200)
+                    ));
+                }
+                let items: Vec<Value> = v["items"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|e| {
+                                let start_v = e["start"]["dateTime"].as_str().or_else(|| e["start"]["date"].as_str()).unwrap_or("");
+                                let end_v = e["end"]["dateTime"].as_str().or_else(|| e["end"]["date"].as_str()).unwrap_or("");
+                                json!({"summary": e["summary"], "start": start_v, "end": end_v, "location": e["location"], "description": truncate_chars(e["description"].as_str().unwrap_or(""), 300), "uid": e["id"]})
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return Ok(json!({"items": items, "days": days, "source": "google"}));
+            }
             let mut events = ics_parse_events(&read_calendar(data_dir, row));
             let url = cfg_str(row, "icsUrl");
             if !url.is_empty() {
@@ -1151,15 +1495,43 @@ pub async fn call_tool(
                     }
                 }
             }
-            let days = args
-                .get("days")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(30)
-                .clamp(1, 365);
-            let now = chrono::Utc::now().timestamp_millis();
-            let horizon = now + days * 86_400_000;
+            let caldav = cfg_str(row, "caldavUrl");
+            if !caldav.is_empty() && events.is_empty() {
+                if let Ok(u) = crate::net_guard::check_url(&caldav, allow_private).await {
+                    let body = CALDAV_REPORT_BODY
+                        .replace("__START__", &now.format("%Y%m%dT%H%M%SZ").to_string())
+                        .replace(
+                            "__END__",
+                            &(now + chrono::Duration::days(days))
+                                .format("%Y%m%dT%H%M%SZ")
+                                .to_string(),
+                        );
+                    let user = cfg_str(row, "caldavUser");
+                    let pass = secret_value(id, "caldavPassword").unwrap_or_default();
+                    let method =
+                        reqwest::Method::from_bytes(b"REPORT").unwrap_or(reqwest::Method::GET);
+                    if let Ok(resp) = http
+                        .request(method, u)
+                        .header("Depth", "1")
+                        .header("Content-Type", "application/xml; charset=utf-8")
+                        .basic_auth(user, Some(pass))
+                        .body(body)
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            let text = resp.text().await.unwrap_or_default();
+                            events.extend(ics_parse_events(
+                                &text.replace("&lt;", "<").replace("&gt;", ">"),
+                            ));
+                        }
+                    }
+                }
+            }
+            let now_ms = crate::models::now_ms();
+            let horizon = now_ms + days * 86_400_000;
             events.retain(|ev| match ev["start"].as_str().and_then(ics_to_ms) {
-                Some(ts) => ts >= now - 86_400_000 && ts <= horizon,
+                Some(ts) => ts >= now_ms - 86_400_000 && ts <= horizon,
                 None => true,
             });
             events.sort_by_key(|ev| ev["start"].as_str().and_then(ics_to_ms).unwrap_or(i64::MAX));
@@ -1176,8 +1548,50 @@ pub async fn call_tool(
             }
             let end_raw = args.get("end").and_then(|v| v.as_str()).unwrap_or("");
             let notes = args.get("notes").and_then(|v| v.as_str()).unwrap_or("");
+            if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
+                || secret_value(id, "oauthRefreshToken").is_some()
+            {
+                let token = google_access_token(row)
+                    .await
+                    .ok_or("Jeton Google Calendar indisponible (reconnectez le connecteur).")?;
+                let cal = {
+                    let c = cfg_str(row, "calendarId");
+                    if c.is_empty() {
+                        "primary".to_string()
+                    } else {
+                        c
+                    }
+                };
+                let start_dt = to_rfc3339_local(start_raw);
+                let end_dt = if end_raw.trim().is_empty() {
+                    chrono::DateTime::parse_from_rfc3339(&start_dt)
+                        .map(|d| d + chrono::Duration::hours(1))
+                        .map(|d| d.to_rfc3339())
+                        .unwrap_or_else(|_| start_dt.clone())
+                } else {
+                    to_rfc3339_local(end_raw)
+                };
+                let resp = http
+                    .post(format!("https://www.googleapis.com/calendar/v3/calendars/{}/events", urlencoding_simple(&cal)))
+                    .bearer_auth(&token)
+                    .json(&json!({"summary": title, "description": notes, "start": {"dateTime": start_dt}, "end": {"dateTime": end_dt}}))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Google Calendar : {e}"))?;
+                let status = resp.status();
+                let v: Value = resp.json().await.unwrap_or(Value::Null);
+                if !status.is_success() {
+                    return Err(format!(
+                        "Google Calendar HTTP {} : {}",
+                        status.as_u16(),
+                        truncate_chars(&v.to_string(), 200)
+                    ));
+                }
+                return Ok(
+                    json!({"added": true, "title": title, "start": start_dt, "uid": v["id"], "url": v["htmlLink"], "source": "google"}),
+                );
+            }
             let uid = format!("wroom-{}@localhost", uuid::Uuid::new_v4().simple());
-            let mut ics = read_calendar(data_dir, row);
             let vevent = format!(
                 "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:{}\r\nDTSTART:{}\r\n{}\r\nSUMMARY:{}\r\n{}\r\nEND:VEVENT\r\n",
                 ics_stamp(&chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string()),
@@ -1186,6 +1600,30 @@ pub async fn call_tool(
                 ics_escape(title),
                 if notes.is_empty() { String::new() } else { format!("DESCRIPTION:{}", ics_escape(notes)) }
             );
+            let caldav = cfg_str(row, "caldavUrl");
+            if !caldav.is_empty() {
+                let base = caldav.trim_end_matches('/');
+                let target = format!("{base}/{uid}.ics");
+                let safe = crate::net_guard::check_url(&target, allow_private).await?;
+                let ics_body = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Wroom//FR\r\n{vevent}END:VCALENDAR\r\n");
+                let user = cfg_str(row, "caldavUser");
+                let pass = secret_value(id, "caldavPassword").unwrap_or_default();
+                let resp = http
+                    .put(safe)
+                    .header("Content-Type", "text/calendar; charset=utf-8")
+                    .basic_auth(user, Some(pass))
+                    .body(ics_body)
+                    .send()
+                    .await
+                    .map_err(|e| format!("CalDAV : {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("CalDAV HTTP {}", resp.status().as_u16()));
+                }
+                return Ok(
+                    json!({"added": true, "title": title, "start": start_raw, "uid": uid, "url": target, "source": "caldav"}),
+                );
+            }
+            let mut ics = read_calendar(data_dir, row);
             if let Some(pos) = ics.to_uppercase().rfind("END:VCALENDAR") {
                 ics.insert_str(pos, &vevent);
             } else {
@@ -1195,8 +1633,72 @@ pub async fn call_tool(
             let path = calendar_file(data_dir, id);
             std::fs::write(&path, ics).map_err(|e| format!("Écriture calendrier : {e}"))?;
             Ok(
-                json!({"added": true, "title": title, "start": start_raw, "file": path.to_string_lossy()}),
+                json!({"added": true, "title": title, "start": start_raw, "uid": uid, "file": path.to_string_lossy()}),
             )
+        }
+        "calendar_delete_event" => {
+            let row = choose(&rows, "calendar", wanted)?;
+            let id = row["id"].as_str().unwrap_or("calendar");
+            let uid = args
+                .get("uid")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if uid.is_empty() {
+                return Err("UID d'événement manquant.".into());
+            }
+            if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
+                || secret_value(id, "oauthRefreshToken").is_some()
+            {
+                let token = google_access_token(row)
+                    .await
+                    .ok_or("Jeton Google Calendar indisponible.")?;
+                let cal = {
+                    let c = cfg_str(row, "calendarId");
+                    if c.is_empty() {
+                        "primary".to_string()
+                    } else {
+                        c
+                    }
+                };
+                let resp = http
+                    .delete(format!(
+                        "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}",
+                        urlencoding_simple(&cal),
+                        urlencoding_simple(uid)
+                    ))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Google Calendar : {e}"))?;
+                if !resp.status().is_success() && resp.status().as_u16() != 410 {
+                    return Err(format!("Google Calendar HTTP {}", resp.status().as_u16()));
+                }
+                return Ok(json!({"deleted": true, "uid": uid, "source": "google"}));
+            }
+            let caldav = cfg_str(row, "caldavUrl");
+            if !caldav.is_empty() {
+                let target = format!("{}/{}.ics", caldav.trim_end_matches('/'), uid);
+                let safe = crate::net_guard::check_url(&target, allow_private).await?;
+                let user = cfg_str(row, "caldavUser");
+                let pass = secret_value(id, "caldavPassword").unwrap_or_default();
+                let resp = http
+                    .delete(safe)
+                    .basic_auth(user, Some(pass))
+                    .send()
+                    .await
+                    .map_err(|e| format!("CalDAV : {e}"))?;
+                if !resp.status().is_success() && resp.status().as_u16() != 404 {
+                    return Err(format!("CalDAV HTTP {}", resp.status().as_u16()));
+                }
+            }
+            let ics = read_calendar(data_dir, row);
+            let (updated, removed) = ics_remove_event(&ics, uid);
+            if !caldav.is_empty() || removed {
+                let path = calendar_file(data_dir, id);
+                std::fs::write(&path, updated).map_err(|e| format!("Écriture calendrier : {e}"))?;
+            }
+            Ok(json!({"deleted": removed || !caldav.is_empty(), "uid": uid, "local": removed}))
         }
         "email_list" => {
             let row = choose(&rows, "email", wanted)?;
@@ -1408,6 +1910,106 @@ pub async fn call_tool(
             }
             Ok(json!({"published": true, "mediaId": v2["id"]}))
         }
+        "vm_status" => {
+            let row = choose(&rows, "vm", wanted)?;
+            let remote_dir = cfg_str(row, "remoteDir");
+            let dir = if remote_dir.is_empty() {
+                ".".to_string()
+            } else {
+                remote_dir
+            };
+            let cmd = format!("cd {} 2>/dev/null || cd ~; echo \"== OS ==\"; uname -a; echo \"== Uptime ==\"; uptime; echo \"== Disk ==\"; df -h .; echo \"== CPU/RAM ==\"; nproc; free -h 2>/dev/null || true", shell_quote(&dir));
+            let out = run_ssh(data_dir, row, &cmd, None, 30).await?;
+            Ok(json!({"status": truncate_chars(&out, 4000)}))
+        }
+        "vm_exec" => {
+            let row = choose(&rows, "vm", wanted)?;
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if command.is_empty() {
+                return Err("Commande manquante.".into());
+            }
+            let timeout = args.get("timeout_s").and_then(|v| v.as_i64()).unwrap_or(60) as u64;
+            let remote_dir = cfg_str(row, "remoteDir");
+            let dir = if remote_dir.is_empty() {
+                "~".to_string()
+            } else {
+                remote_dir
+            };
+            let remote = format!(
+                "mkdir -p {} && cd {} && {}",
+                shell_quote(&dir),
+                shell_quote(&dir),
+                command
+            );
+            let out = run_ssh(data_dir, row, &remote, None, timeout).await?;
+            Ok(json!({"stdout": truncate_chars(&out, 30000)}))
+        }
+        "vm_upload" => {
+            let row = choose(&rows, "vm", wanted)?;
+            let local = args
+                .get("local_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let remote = args
+                .get("remote_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if local.is_empty() || remote.is_empty() {
+                return Err("local_path et remote_path requis.".into());
+            }
+            let ws = crate::sandbox::workspace_dir(data_dir);
+            let path = crate::sandbox::safe_join(&ws, local)?;
+            let meta = std::fs::metadata(&path).map_err(|e| format!("Fichier local : {e}"))?;
+            if meta.len() > 20 * 1024 * 1024 {
+                return Err("Fichier trop volumineux (> 20 Mo).".into());
+            }
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let cmd = format!(
+                "mkdir -p \"$(dirname {})\" && base64 -d > {}",
+                shell_quote(remote),
+                shell_quote(remote)
+            );
+            let out = run_ssh(data_dir, row, &cmd, Some(b64.into_bytes()), 120).await?;
+            let _ = out;
+            Ok(json!({"uploaded": true, "remotePath": remote, "bytes": bytes.len()}))
+        }
+        "vm_download" => {
+            let row = choose(&rows, "vm", wanted)?;
+            let remote = args
+                .get("remote_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let local = args
+                .get("local_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if local.is_empty() || remote.is_empty() {
+                return Err("remote_path et local_path requis.".into());
+            }
+            let cmd = format!("base64 {}", shell_quote(remote));
+            let out = run_ssh(data_dir, row, &cmd, None, 120).await?;
+            use base64::Engine;
+            let cleaned: String = out.chars().filter(|c| !c.is_whitespace()).collect();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(cleaned)
+                .map_err(|e| format!("Décodage fichier distant : {e}"))?;
+            if bytes.len() > 20 * 1024 * 1024 {
+                return Err("Fichier distant trop volumineux (> 20 Mo).".into());
+            }
+            let ws = crate::sandbox::workspace_dir(data_dir);
+            let path = crate::sandbox::safe_join(&ws, local)?;
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&path, &bytes).map_err(|e| format!("Écriture locale : {e}"))?;
+            Ok(json!({"downloaded": true, "localPath": local, "bytes": bytes.len()}))
+        }
         other => Err(format!("Outil de connecteur inconnu : {other}")),
     }
 }
@@ -1535,7 +2137,34 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             let items = parse_feed(&text, 50);
             Ok(format!("{} élément(s) détecté(s)", items.len()))
         }
+        "vm" => {
+            let out = run_ssh(
+                store.path.parent().unwrap_or(Path::new(".")),
+                &row,
+                "echo ok",
+                None,
+                20,
+            )
+            .await?;
+            if out.trim() == "ok" {
+                Ok("Connexion SSH réussie".into())
+            } else {
+                Err("Réponse SSH inattendue".into())
+            }
+        }
         "calendar" => {
+            let id = row["id"].as_str().unwrap_or("");
+            if cfg_str(&row, "authMode").eq_ignore_ascii_case("oauth2")
+                || secret_value(id, "oauthRefreshToken").is_some()
+            {
+                return match google_access_token(&row).await {
+                    Some(_) => Ok("Google Calendar OAuth2 connecté".into()),
+                    None => Err("Jeton Google Calendar indisponible".into()),
+                };
+            }
+            if !cfg_str(&row, "caldavUrl").is_empty() {
+                return Ok("Calendrier CalDAV configuré".into());
+            }
             let url = cfg_str(&row, "icsUrl");
             if url.is_empty() {
                 Ok("Calendrier local prêt".into())
@@ -1771,6 +2400,63 @@ mod tests {
     }
 
     #[test]
+    fn removes_ics_event_by_uid() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Un\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:b\r\nSUMMARY:Deux\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (out, removed) = ics_remove_event(ics, "a");
+        assert!(removed);
+        assert!(!out.contains("SUMMARY:Un"));
+        assert!(out.contains("SUMMARY:Deux"));
+        let (_, removed2) = ics_remove_event(&out, "zzz");
+        assert!(!removed2);
+    }
+
+    #[tokio::test]
+    async fn webhook_post_reaches_local_server() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let base = std::env::temp_dir().join(format!(
+            "wroom-con-webhook-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        store.kv_set("allowPrivateNetwork", "true").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+        let conn = save_connector(&store, &json!({"kind": "webhook", "label": "Mock", "config": {"url": format!("http://127.0.0.1:{port}/hook")}, "enabled": true})).unwrap();
+        let id = conn["id"].as_str().unwrap();
+        let res = call_tool(
+            &store,
+            &base,
+            "webhook_post",
+            &json!({"connector": id, "text": "bonjour"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["sent"], true);
+        let req = tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(req.contains("POST /hook"));
+        assert!(req.to_lowercase().contains("bonjour"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn schema_lists_all_connectors_and_secret_fields() {
         let kinds: Vec<String> = kind_schema()
             .as_array()
@@ -1790,6 +2476,7 @@ mod tests {
             "email",
             "whatsapp",
             "instagram",
+            "vm",
         ] {
             assert!(kinds.iter().any(|x| x == k), "missing {k}");
         }

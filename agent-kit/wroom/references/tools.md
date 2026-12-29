@@ -36,3 +36,8 @@ Computer Use tools are disabled by default (Wroom › Réglages › Computer Use
 - WhatsApp Cloud webhook: `GET/POST /v1/connectors/whatsapp/webhook`.
 - Instagram tools (when connector configured): `instagram_profile`, `instagram_list_media`, `instagram_publish_image`.
 - Email: `email_send` supports workspace `attachments`; `email_read` supports `save_attachments`; `email_list` supports `query`.
+
+- VM SSH (connecteur `vm`): `vm_status`, `vm_exec`, `vm_upload`, `vm_download`.
+- Calendar: `calendar_upcoming`, `calendar_add_event`, `calendar_delete_event` (local, ICS, CalDAV, Google OAuth2).
+- Browser: `browser_scroll`, `browser_wait`, `browser_select`, `browser_new_tab`.
+- Workflow triggers: `email` (unread mail) and `calendar` (upcoming events).

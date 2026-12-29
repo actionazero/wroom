@@ -111,7 +111,7 @@ describe("Automations screen", () => {
   it("shows the empty state and opens the creation dialog", async () => {
     setInvoke(async (command) => {
       if (command === "workflow.list") return { ok: true, data: { items: [] } };
-      if (command === "agent.settings") return { ok: true, data: { maxSteps: 12, heartbeatEnabled: false, heartbeatIntervalMin: 60, heartbeatQuietStart: "22:00", heartbeatQuietEnd: "08:00", searxUrl: "", embeddingModel: "nomic-embed-text", voiceModelPath: "", voicePiperModel: "", voiceLang: "fr", browserPort: 9333, allowUnsandboxed: false, allowPrivateNetwork: false, retentionDays: 90, inboundWebhookSecret: "secret" } };
+      if (command === "agent.settings") return { ok: true, data: { maxSteps: 12, heartbeatEnabled: false, heartbeatIntervalMin: 60, heartbeatQuietStart: "22:00", heartbeatQuietEnd: "08:00", searxUrl: "", embeddingModel: "nomic-embed-text", voiceModelPath: "", voicePiperModel: "", voiceLang: "fr", browserPort: 9333, allowUnsandboxed: false, allowPrivateNetwork: false, retentionDays: 90, memoryReflection: true, maxTokensPerRun: 60000, purchaseGuard: true, blockedDomains: "", inboundWebhookSecret: "secret" } };
       return { ok: true, data: {} };
     });
     render(<Automations />);

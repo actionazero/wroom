@@ -1373,6 +1373,13 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
 });
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    for (const c of cs) { if (c.url.includes('/app') && 'focus' in c) return c.focus(); }
+    return self.clients.openWindow('/app');
+  }));
+});
 "##;
 
 const PWA_HTML: &str = r##"<!doctype html>
@@ -1393,6 +1400,7 @@ body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui
 header { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; }
 header img { width:34px; height:34px; border-radius:10px; }
 header h1 { font-size:17px; margin:0; flex:1; }
+header button.ghost { padding:8px 10px; }
 button { font:inherit; border:0; border-radius:12px; padding:10px 14px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
 button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); }
 button:disabled { opacity:.5; }
@@ -1411,7 +1419,7 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 </style>
 </head>
 <body>
-<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
+<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><button class="ghost" id="notifBtn" title="Activer les notifications">🔕</button><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
 <div id="auth">
   <strong>Connexion à Wroom</strong>
   <p class="hint">Entrez une clé API Wroom de portée <b>staff</b> (Réglages › API &amp; agent). Elle reste sur cet appareil.</p>
@@ -1469,6 +1477,53 @@ async function send() {
 }
 $('loginBtn').onclick = login;
 $('newBtn').onclick = () => { sessionId = ''; localStorage.removeItem(LS_SESSION); $('log').textContent = ''; };
+const SEEN_KEY = 'wroom_pwa_seen';
+let seenRuns = {};
+try { seenRuns = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') || {}; } catch (e) { seenRuns = {}; }
+function updateBell() {
+  const ok = ('Notification' in window) && Notification.permission === 'granted';
+  $('notifBtn').textContent = ok ? '🔔' : '🔕';
+}
+$('notifBtn').onclick = async () => {
+  if (!('Notification' in window)) { alert('Notifications non prises en charge par ce navigateur.'); return; }
+  const p = await Notification.requestPermission();
+  updateBell();
+  if (p === 'granted') { try { new Notification('Wroom', { body: 'Notifications activées sur cet appareil.', icon: '/app/icon.png' }); } catch (e) {} }
+};
+async function notify(title, body, tag) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker?.ready;
+    if (reg && reg.showNotification) { await reg.showNotification(title, { body, icon: '/app/icon.png', tag }); return; }
+  } catch (e) {}
+  try { new Notification(title, { body, icon: '/app/icon.png', tag }); } catch (e) {}
+}
+async function pollRuns() {
+  if (!key || !$('main') || $('main').style.display === 'none') return;
+  try {
+    const data = await api('/v1/agent/runs?limit=5');
+    const items = data.items || [];
+    if (!Object.keys(seenRuns).length) {
+      for (const r of items) seenRuns[r.id] = r.status;
+    } else {
+      let changed = false;
+      for (const r of items) {
+        if (r.status === 'completed' || r.status === 'failed' || r.status === 'cancelled') {
+          if (!(r.id in seenRuns)) {
+            seenRuns[r.id] = r.status;
+            changed = true;
+            const body = r.status === 'completed' ? (r.result || r.goal || 'Tâche terminée') : (r.error || ('Exécution ' + r.status));
+            await notify(r.status === 'completed' ? 'Wroom — tâche terminée' : 'Wroom — ' + r.status, String(body).slice(0, 160), r.id);
+          }
+        }
+      }
+      if (changed) localStorage.setItem(SEEN_KEY, JSON.stringify(seenRuns));
+    }
+  } catch (e) {}
+}
+updateBell();
+setInterval(pollRuns, 8000);
+setTimeout(pollRuns, 1000);
 $('sendBtn').onclick = send;
 $('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('prompt').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(140, e.target.scrollHeight) + 'px'; });

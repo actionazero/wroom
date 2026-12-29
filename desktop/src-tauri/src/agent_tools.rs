@@ -30,6 +30,9 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "browser_read"
         | "browser_screenshot"
         | "browser_tabs"
+        | "browser_new_tab"
+        | "browser_scroll"
+        | "browser_wait"
         | "create_document"
         | "ocr_image"
         | "memory_save"
@@ -61,6 +64,7 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "browser_click"
         | "browser_type"
         | "browser_key"
+        | "browser_select"
         | "workflow_create"
         | "skill_create"
         | "email_send"
@@ -99,6 +103,10 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("browser_key", "Appuyer sur une touche dans la page (enter, tab, escape, arrowdown, pagedown…).", json!({"key": {"type": "string"}}), &["key"]),
         spec("browser_screenshot", "Capturer la page courante en PNG dans le dossier des captures.", json!({"path": {"type": "string"}}), &[]),
         spec("browser_tabs", "Lister les onglets ouverts du navigateur piloté.", json!({}), &[]),
+        spec("browser_new_tab", "Ouvrir un nouvel onglet dans le navigateur piloté.", json!({"url": {"type": "string"}}), &[]),
+        spec("browser_scroll", "Défiler la page courante (dy en pixels, positif = bas).", json!({"dy": {"type": "number"}}), &["dy"]),
+        spec("browser_wait", "Attendre qu'un sélecteur CSS ou un texte apparaisse dans la page.", json!({"selector": {"type": "string"}, "text": {"type": "string"}, "timeout_ms": {"type": "number"}}), &[]),
+        spec("browser_select", "Choisir une valeur dans une liste déroulante (sélecteur CSS).", json!({"selector": {"type": "string"}, "value": {"type": "string"}}), &["selector", "value"]),
         spec("create_document", "Créer un document (md, html, pdf, docx, xlsx, pptx, txt) dans le dossier Documents de Wroom.", json!({"format": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}, "rows": {"type": "array"}}), &["format", "title"]),
         spec("ocr_image", "Extraire le texte d'une image du workspace avec tesseract.", json!({"path": {"type": "string"}, "lang": {"type": "string"}}), &["path"]),
         spec("voice_transcribe", "Transcrire un fichier audio/vidéo du workspace avec whisper.cpp (ou enregistrer quelques secondes si aucun chemin).", json!({"path": {"type": "string"}, "seconds": {"type": "number"}}), &[]),
@@ -591,6 +599,12 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
                 .and_then(|v| v.as_str())
                 .ok_or("url manquant")?
                 .trim();
+            if let Some(d) = crate::net_guard::blocked_domain(
+                url,
+                &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
+            ) {
+                return Err(format!("Domaine bloqué par les réglages : {d}"));
+            }
             let allow_private = crate::net_guard::allow_private(ctx.store);
             let safe = crate::net_guard::check_url(url, allow_private).await?;
             let resp = crate::net_guard::client(20, allow_private)
@@ -641,6 +655,12 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
                 .get("url")
                 .and_then(|v| v.as_str())
                 .ok_or("url manquant")?;
+            if let Some(d) = crate::net_guard::blocked_domain(
+                url,
+                &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
+            ) {
+                return Err(format!("Domaine bloqué par les réglages : {d}"));
+            }
             let allow_private = crate::net_guard::allow_private(ctx.store);
             let safe = crate::net_guard::check_url(url, allow_private).await?;
             crate::browser::open(ctx.data_dir, safe.as_str()).await
@@ -684,6 +704,49 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
             crate::browser::screenshot(ctx.data_dir, path).await
         }
         "browser_tabs" => crate::browser::tabs(ctx.data_dir).await,
+        "browser_new_tab" => {
+            let url = args.get("url").and_then(|v| v.as_str());
+            if let Some(u) = url.filter(|u| u.starts_with("http")) {
+                if let Some(d) = crate::net_guard::blocked_domain(
+                    u,
+                    &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
+                ) {
+                    return Err(format!("Domaine bloqué par les réglages : {d}"));
+                }
+                let allow_private = crate::net_guard::allow_private(ctx.store);
+                let safe = crate::net_guard::check_url(u, allow_private).await?;
+                crate::browser::new_tab(ctx.data_dir, Some(safe.as_str())).await
+            } else {
+                crate::browser::new_tab(ctx.data_dir, url).await
+            }
+        }
+        "browser_scroll" => {
+            let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(600);
+            crate::browser::scroll(ctx.data_dir, dy).await
+        }
+        "browser_wait" => {
+            let selector = args.get("selector").and_then(|v| v.as_str());
+            let text = args.get("text").and_then(|v| v.as_str());
+            if selector.is_none() && text.is_none() {
+                return Err("Précisez selector ou text.".into());
+            }
+            let timeout = args
+                .get("timeout_ms")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10_000) as u64;
+            crate::browser::wait_for(ctx.data_dir, selector, text, timeout).await
+        }
+        "browser_select" => {
+            let selector = args
+                .get("selector")
+                .and_then(|v| v.as_str())
+                .ok_or("selector manquant")?;
+            let value = args
+                .get("value")
+                .and_then(|v| v.as_str())
+                .ok_or("value manquant")?;
+            crate::browser::select_option(ctx.data_dir, selector, value).await
+        }
         "create_document" => {
             let format = args
                 .get("format")
@@ -782,7 +845,8 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
                 .or_else(|| ctx.store.kv_get("voiceLang"))
                 .unwrap_or_else(|| "fr".into());
             let piper = ctx.store.kv_get("voicePiperModel");
-            let msg = crate::voice::speak(text, &lang, piper.as_deref()).await?;
+            let msg =
+                crate::voice::speak(text, &lang, piper.as_deref(), Some(ctx.data_dir)).await?;
             Ok(json!({"message": msg}))
         }
         "memory_save" => {

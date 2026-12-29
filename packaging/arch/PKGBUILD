@@ -1,6 +1,6 @@
 # Maintainer: Action Azero <actionazero@users.noreply.github.com>
 pkgname=wroom
-pkgver=0.7.1
+pkgver=0.8.0
 pkgrel=1
 pkgdesc="Studio IA local-first : images, vidéos, chat et employés IA (Ollama, OpenRouter, DeepSeek, NVIDIA)"
 arch=('x86_64')
@@ -37,7 +37,10 @@ optdepends=(
   'tesseract: OCR des images'
   'tesseract-data-fra: langue française pour l’OCR'
   'whisper-cpp: transcription vocale locale (modèle ggml-base.bin)'
-  'espeak-ng: synthèse vocale locale'
+  'espeak-ng: synthèse vocale locale (repli)'
+  'cloudflared: tunnel public pour la PWA mobile et les webhooks Meta'
+  'tailscale: accès distant via tailnet (alternative à cloudflared)'
+  'python-pip: installation de Piper (voix neuronale) depuis l’interface'
 )
 source=("wroom-$pkgver.tar.gz")
 sha256sums=('SKIP')

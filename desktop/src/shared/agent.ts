@@ -175,6 +175,10 @@ export interface AgentSettings {
   allowUnsandboxed: boolean;
   allowPrivateNetwork: boolean;
   retentionDays: number;
+  memoryReflection: boolean;
+  maxTokensPerRun: number;
+  purchaseGuard: boolean;
+  blockedDomains: string;
   inboundWebhookSecret: string;
 }
 
@@ -192,6 +196,9 @@ export interface BrowserStatus {
 export interface VoiceStatus {
   whisperBinary: string | null;
   ttsBinary: string | null;
+  piperBinary?: string | null;
+  piperModel?: string | null;
+  canSpeakPiper?: boolean;
   recorderBinary: string | null;
   modelPath: string | null;
   defaultModelPath: string;

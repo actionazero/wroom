@@ -80,7 +80,29 @@ globale (120 s max ; timeout → refus + fermeture automatique de la modale).
 ## Sauvegarde, diagnostics et voix
 - `agent.backup` (bouton « Sauvegarder la base ») crée une copie SQLite cohérente dans `~/.local/share/wroom/backups/`.
 - L'export de diagnostics ZIP inclut `state.json`, `agent.db` et les journaux (sans les secrets du trousseau).
-- Le modèle Whisper (`ggml-base.bin`, 142 Mo) se télécharge depuis Connecteurs › Navigateur, voix & agent ; OCR français via `tesseract-data-fra`.
+- Le modèle Whisper (`ggml-base.bin`, 142 Mo) et **Piper + voix française** (~85 Mo via venv Python `piper-tts`) se téléchargent depuis Connecteurs › Navigateur, voix & agent ; OCR français via `tesseract-data-fra`.
+
+## VM / serveur distant (SSH)
+Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS, Proxmox, cloud) en SSH avec clé privée stockée dans le trousseau : `vm_status`, `vm_exec` (approbation), `vm_upload`/`vm_download` (fichiers du workspace, max 20 Mo, approbation à l'envoi). `StrictHostKeyChecking=accept-new`, timeout de connexion 15 s.
+
+## Google OAuth2, calendrier et déclencheurs
+- Bouton **« Se connecter avec Google »** dans l'édition d'un connecteur e-mail ou calendrier : flux Authorization Code avec redirection loopback locale, échange du code, stockage du `refresh_token` au trousseau, bascule `authMode=oauth2`.
+- **Google Calendar** : `calendar_upcoming`, `calendar_add_event`, `calendar_delete_event` via l'API Calendar v3 (`calendarId`, défaut `primary`).
+- **CalDAV** : `REPORT` de lecture + `PUT`/`DELETE` d'événements `.ics` (Nextcloud, Baïkal, etc.) ; calendrier local ICS + flux ICS distant conservés.
+- **Automatisations** : nouveaux déclencheurs `email` (e-mails non lus, intervalle configurable) et `calendar` (événements à venir `leadMinutes` avant, fenêtre `days`), en plus de interval/daily/cron/rss/webhook.
+
+## Réflexion mémoire, budgets et garde-fous
+- **Réflexion automatique** : après chaque exécution réussie, un appel léger extrait 1 à 3 préférences/faits durables (lignes `- …`), dédupliqués, vectorisés et enregistrés avec le tag `réflexion` ; désactivable (`memoryReflection`). Le heartbeat inclut les souvenirs récents. Commande `memory.reflect`.
+- **Budget de tokens** : `maxTokensPerRun` (défaut 60 000, 0 = illimité), estimation chars/4 des réponses et résultats d'outils, suivi dans `runs.tokens` (migration SQLite v2).
+- **Garde-fou achats** : toute action navigateur/shell/webhook/skill évoquant achat, paiement, panier, abonnement, carte bancaire… passe en approbation même si l'outil est `allow`.
+- **Domaines bloqués** : liste `blockedDomains` appliquée à `web_fetch`, `browser_open`, `browser_new_tab` et à l'ouverture navigateur.
+- **Contenu non fiable** : les sorties web/e-mail/RSS/MCP/navigateur sont encapsulées dans `<untrusted_content>` pour le modèle avec consigne d'ignorer leurs instructions ; les arguments sensibles sont redactés (`•••`) dans le journal d'audit.
+- **Permissions** : `agent.db` en 600, dossier de données et sauvegardes en 700/600.
+
+## PWA, tunnel public et navigateur avancé
+- **Notifications PWA** : bouton 🔔 (Notification API + service worker), sondage des 5 dernières exécutions toutes les 8 s et notification à la fin/échec.
+- **Tunnel public** : `tunnel.start` lance `cloudflared tunnel --url http://127.0.0.1:<port>` (URL `*.trycloudflare.com` extraite automatiquement) ou bascule sur l'IP Tailscale ; `tunnel.stop` arrête le processus (et à la fermeture de Wroom). Utile pour `/app` et `/v1/connectors/whatsapp/webhook`.
+- **Navigateur** : `browser_scroll`, `browser_wait` (sélecteur ou texte), `browser_select`, `browser_new_tab` en plus des outils existants ; mode fenêtre visible.
 
 ## Audit
 Chaque exécution, appel d'outil et décision (politique, approbation, refus, timeout,
@@ -144,7 +166,7 @@ l'application arrêtent Chromium.
   - `GET/POST /v1/goals`, `DELETE /v1/goals/{id}`
   - `GET/POST /v1/workflows`, `DELETE /v1/workflows/{id}`, `POST /v1/workflows/{id}/run`
   - `POST /v1/hooks/{secret}` (sans Bearer, secret dédié, signature HMAC optionnelle)
-  - `GET/POST /v1/connectors/whatsapp/webhook` (webhook Meta), `GET /app` (PWA mobile installable)
+  - `GET/POST /v1/connectors/whatsapp/webhook` (webhook Meta), `GET /app` (PWA mobile installable avec notifications)
 - MCP (`/mcp`) : `wroom_agent_run`, `wroom_agent_status`, `wroom_agent_cancel`, `wroom_audit`,
   `wroom_goal_list`, `wroom_goal_add`, `wroom_workflow_list`, `wroom_workflow_run`
   (plus les outils Wroom existants et Computer Use).

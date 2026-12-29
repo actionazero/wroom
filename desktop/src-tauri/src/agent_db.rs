@@ -15,6 +15,41 @@ fn s(v: Value) -> String {
     serde_json::to_string(&v).unwrap_or_else(|_| "null".into())
 }
 
+/// Redacts secret-looking values before storing tool arguments in the audit log.
+pub fn redact_args(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, val) in map {
+                let key = k.to_ascii_lowercase();
+                let sensitive = [
+                    "password",
+                    "passwd",
+                    "secret",
+                    "token",
+                    "apikey",
+                    "api_key",
+                    "authorization",
+                    "privatekey",
+                    "private_key",
+                    "refresh_token",
+                    "client_secret",
+                ]
+                .iter()
+                .any(|p| key.contains(p));
+                if sensitive && !val.is_null() {
+                    out.insert(k.clone(), Value::String("•••".into()));
+                } else {
+                    out.insert(k.clone(), redact_args(val));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_args).collect()),
+        other => other.clone(),
+    }
+}
+
 fn sv(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "null".into())
 }
@@ -63,6 +98,7 @@ CREATE TABLE IF NOT EXISTS runs (
   status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'ui',
   provider_id TEXT, model TEXT, reply_to TEXT, origin TEXT,
   plan TEXT, result TEXT, error TEXT, steps INTEGER NOT NULL DEFAULT 0,
+  tokens INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, ended_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
@@ -129,6 +165,31 @@ CREATE TABLE IF NOT EXISTS memories (
             }
             let _ = conn.execute_batch("PRAGMA user_version = 1;");
         }
+        if version < 2 {
+            let has_tokens = conn
+                .prepare("PRAGMA table_info(runs)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).any(|c| c == "tokens"))
+                })
+                .unwrap_or(false);
+            if !has_tokens {
+                let _ = conn.execute(
+                    "ALTER TABLE runs ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0",
+                    [],
+                );
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 2;");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Some(parent) = self.path.parent() {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
 
@@ -144,6 +205,11 @@ CREATE TABLE IF NOT EXISTS memories (
             params![dest.to_string_lossy().to_string()],
         )
         .map_err(|e| format!("Sauvegarde SQLite : {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
 
@@ -340,6 +406,7 @@ CREATE TABLE IF NOT EXISTS memories (
             "ended_at",
             "provider_id",
             "model",
+            "tokens",
         ];
         let mut sets = Vec::new();
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -386,7 +453,7 @@ CREATE TABLE IF NOT EXISTS memories (
 
     pub fn run_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,created_at,ended_at FROM runs WHERE id=?1", params![id], |r| {
+        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,tokens,created_at,ended_at FROM runs WHERE id=?1", params![id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "sessionId": r.get::<_, String>(1)?, "goal": r.get::<_, String>(2)?,
                 "status": r.get::<_, String>(3)?, "source": r.get::<_, String>(4)?,
@@ -394,7 +461,7 @@ CREATE TABLE IF NOT EXISTS memories (
                 "replyTo": r.get::<_, Option<String>>(7)?.map(parse).unwrap_or(Value::Null),
                 "origin": r.get::<_, Option<String>>(8)?, "plan": r.get::<_, Option<String>>(9)?.map(parse).unwrap_or(Value::Null),
                 "result": r.get::<_, Option<String>>(10)?, "error": r.get::<_, Option<String>>(11)?,
-                "steps": r.get::<_, i64>(12)?, "createdAt": r.get::<_, i64>(13)?, "endedAt": r.get::<_, Option<i64>>(14)?
+                "steps": r.get::<_, i64>(12)?, "tokens": r.get::<_, i64>(13)?, "createdAt": r.get::<_, i64>(14)?, "endedAt": r.get::<_, Option<i64>>(15)?
             }))
         }).optional().ok().flatten()
     }
@@ -408,7 +475,7 @@ CREATE TABLE IF NOT EXISTS memories (
         let conn = self.conn()?;
         let limit = limit.clamp(1, 200);
         let mut stmt = conn
-            .prepare("SELECT id,session_id,goal,status,source,provider_id,model,origin,plan,result,error,steps,created_at,ended_at FROM runs WHERE (?1 IS NULL OR session_id=?1) AND (?2=0 OR status='running') ORDER BY created_at DESC LIMIT ?3")
+            .prepare("SELECT id,session_id,goal,status,source,provider_id,model,origin,plan,result,error,steps,tokens,created_at,ended_at FROM runs WHERE (?1 IS NULL OR session_id=?1) AND (?2=0 OR status='running') ORDER BY created_at DESC LIMIT ?3")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![session_id, if active_only { 1 } else { 0 }, limit], |r| {
@@ -418,7 +485,7 @@ CREATE TABLE IF NOT EXISTS memories (
                     "providerId": r.get::<_, Option<String>>(5)?, "model": r.get::<_, Option<String>>(6)?,
                     "origin": r.get::<_, Option<String>>(7)?, "plan": r.get::<_, Option<String>>(8)?.map(parse).unwrap_or(Value::Null),
                     "result": r.get::<_, Option<String>>(9)?, "error": r.get::<_, Option<String>>(10)?,
-                    "steps": r.get::<_, i64>(11)?, "createdAt": r.get::<_, i64>(12)?, "endedAt": r.get::<_, Option<i64>>(13)?
+                    "steps": r.get::<_, i64>(11)?, "tokens": r.get::<_, i64>(12)?, "createdAt": r.get::<_, i64>(13)?, "endedAt": r.get::<_, Option<i64>>(14)?
                 }))
             })
             .map_err(|e| e.to_string())?;
@@ -441,7 +508,7 @@ CREATE TABLE IF NOT EXISTS memories (
         if let Ok(conn) = self.conn() {
             let _ = conn.execute(
                 "INSERT INTO audit(ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![now_ms(), run_id, session_id, kind, tool, arguments.map(sv), decision, status, result.map(|r| r.chars().take(4000).collect::<String>()), duration_ms],
+                params![now_ms(), run_id, session_id, kind, tool, arguments.map(|a| sv(&redact_args(a))), decision, status, result.map(|r| r.chars().take(4000).collect::<String>()), duration_ms],
             );
         }
     }
@@ -976,6 +1043,17 @@ mod tests {
         let store = AgentStore::new(&base);
         store.init().unwrap();
         store
+    }
+
+    #[test]
+    fn redacts_secrets_in_audit_arguments() {
+        let v = redact_args(
+            &json!({"password": "p", "nested": {"api_key": "k", "ok": "x"}, "list": [{"token": "t"}]}),
+        );
+        assert_eq!(v["password"], "•••");
+        assert_eq!(v["nested"]["api_key"], "•••");
+        assert_eq!(v["nested"]["ok"], "x");
+        assert_eq!(v["list"][0]["token"], "•••");
     }
 
     #[test]

@@ -15,6 +15,8 @@ const TRIGGER_LABEL: Record<string, string> = {
   cron: "Cron",
   rss: "Nouveaux éléments RSS",
   webhook: "Webhook entrant",
+  email: "E-mail non lu",
+  calendar: "Événement calendrier",
 };
 
 interface FormState {
@@ -28,9 +30,12 @@ interface FormState {
   cron: string;
   rssUrl: string;
   rssConnector: string;
+  emailIntervalMinutes: string;
+  calLeadMinutes: string;
+  calDays: string;
 }
 
-const EMPTY_FORM: FormState = { name: "", prompt: "", triggerKind: "manual", enabled: true, intervalMinutes: "60", time: "09:00", cron: "0 9 * * *", rssUrl: "", rssConnector: "" };
+const EMPTY_FORM: FormState = { name: "", prompt: "", triggerKind: "manual", enabled: true, intervalMinutes: "60", time: "09:00", cron: "0 9 * * *", rssUrl: "", rssConnector: "", emailIntervalMinutes: "5", calLeadMinutes: "15", calDays: "1" };
 
 function toForm(w: Workflow): FormState {
   const c = (w.triggerConfig ?? {}) as Record<string, unknown>;
@@ -45,6 +50,9 @@ function toForm(w: Workflow): FormState {
     cron: String(c.cron ?? "0 9 * * *"),
     rssUrl: String(c.url ?? ""),
     rssConnector: String(c.connector ?? ""),
+    emailIntervalMinutes: String(c.intervalMinutes ?? 5),
+    calLeadMinutes: String(c.leadMinutes ?? 15),
+    calDays: String(c.days ?? 1),
   };
 }
 
@@ -59,6 +67,10 @@ function triggerSummary(w: Workflow): string {
       return `cron ${c.cron ?? ""}`;
     case "rss":
       return `${t("Flux RSS")} ${c.url ?? c.connector ?? ""}`;
+    case "email":
+      return `${t("E-mail non lu toutes les")} ${c.intervalMinutes ?? 5} min`;
+    case "calendar":
+      return `${t("Événement dans")} ${c.leadMinutes ?? 15} min`;
     default:
       return t(TRIGGER_LABEL[w.triggerKind] ?? w.triggerKind);
   }
@@ -88,6 +100,15 @@ function WorkflowDialog({ open, initial, webhookUrl, onClose, onSaved }: { open:
     if (form.triggerKind === "rss") {
       config.intervalMinutes = Number(form.intervalMinutes) || 15;
       if (form.rssUrl.trim()) config.url = form.rssUrl.trim();
+      if (form.rssConnector.trim()) config.connector = form.rssConnector.trim();
+    }
+    if (form.triggerKind === "email") {
+      config.intervalMinutes = Number(form.emailIntervalMinutes) || 5;
+      if (form.rssConnector.trim()) config.connector = form.rssConnector.trim();
+    }
+    if (form.triggerKind === "calendar") {
+      config.leadMinutes = Number(form.calLeadMinutes) || 15;
+      config.days = Number(form.calDays) || 1;
       if (form.rssConnector.trim()) config.connector = form.rssConnector.trim();
     }
     setBusy(true);
@@ -152,6 +173,29 @@ function WorkflowDialog({ open, initial, webhookUrl, onClose, onSaved }: { open:
             </Field>
             <Field label={t("Ou identifiant du connecteur RSS")} htmlFor="wf-rss-conn">
               <TextInput id="wf-rss-conn" value={form.rssConnector} onChange={(e) => setForm({ ...form, rssConnector: e.target.value })} placeholder="con_…" />
+            </Field>
+          </>
+        )}
+        {form.triggerKind === "email" && (
+          <>
+            <Field label={t("Intervalle de vérification (minutes)")} htmlFor="wf-email-int">
+              <TextInput id="wf-email-int" type="number" min={1} value={form.emailIntervalMinutes} onChange={(e) => setForm({ ...form, emailIntervalMinutes: e.target.value })} />
+            </Field>
+            <Field label={t("Connecteur e-mail (identifiant, optionnel)")} htmlFor="wf-email-conn">
+              <TextInput id="wf-email-conn" value={form.rssConnector} onChange={(e) => setForm({ ...form, rssConnector: e.target.value })} placeholder="con_…" />
+            </Field>
+          </>
+        )}
+        {form.triggerKind === "calendar" && (
+          <>
+            <Field label={t("Prévenir X minutes avant l'événement")} htmlFor="wf-cal-lead">
+              <TextInput id="wf-cal-lead" type="number" min={1} max={1440} value={form.calLeadMinutes} onChange={(e) => setForm({ ...form, calLeadMinutes: e.target.value })} />
+            </Field>
+            <Field label={t("Fenêtre de recherche (jours)")} htmlFor="wf-cal-days">
+              <TextInput id="wf-cal-days" type="number" min={1} max={30} value={form.calDays} onChange={(e) => setForm({ ...form, calDays: e.target.value })} />
+            </Field>
+            <Field label={t("Connecteur calendrier (identifiant, optionnel)")} htmlFor="wf-cal-conn">
+              <TextInput id="wf-cal-conn" value={form.rssConnector} onChange={(e) => setForm({ ...form, rssConnector: e.target.value })} placeholder="con_…" />
             </Field>
           </>
         )}

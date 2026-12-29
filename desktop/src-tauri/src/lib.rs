@@ -17,6 +17,7 @@ mod sandbox;
 mod secrets;
 mod staff;
 mod store;
+mod tunnel;
 mod update;
 mod voice;
 
@@ -359,6 +360,7 @@ pub fn run() {
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 browser::stop_now();
+                tunnel::stop_now();
             }
         });
 }

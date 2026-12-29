@@ -1,4 +1,4 @@
-# Wroom 0.7.1
+# Wroom 0.8.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,8 +30,9 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Agent 0.8.0** : VM/serveur distant **SSH** (`vm_status`, `vm_exec`, `vm_upload`, `vm_download`), **Google OAuth2 interactif** (bouton « Se connecter avec Google »), **Google Calendar** + **CalDAV bidirectionnel** (ajout/suppression), déclencheurs d'automatisation **e-mail non lu** et **événement calendrier**, **réflexion mémoire automatique** (préférences/faits durables) + souvenirs dans le heartbeat, **budget de tokens** par exécution, **garde-fou achats** (approbation forcée), **domaines bloqués**, contenu externe balisé non fiable, **redaction des secrets dans l'audit**, permissions `agent.db` 600, **notifications PWA** 🔔, **tunnel public** (cloudflared/tailscale) pour la PWA et les webhooks Meta, outils navigateur avancés (`browser_scroll`, `browser_wait`, `browser_select`, `browser_new_tab`), **voix neuronale Piper** installable depuis l'UI (venv + voix française) utilisée par défaut, tests réels navigateur CDP et webhook local.
 - **Agent 0.7.0** : streaming des réponses token par token, employés IA exécutés dans la boucle agent avec outils/approbations/audit, prise en main visible du navigateur (« Fenêtre visible »), interface mobile **PWA** servie par l'API (`/app`, installable, clé staff), connecteur **Instagram** (profil/médias/publication), **WhatsApp entrant** (webhook Meta avec vérification + signature), e-mail **OAuth2/XOAUTH2** + pièces jointes + recherche, sessions **MCP persistantes** (HTTP + processus stdio), mises à jour GitHub Releases/manifeste avec vérification SHA-256 et installation Arch via pkexec, rétention automatique de `agent.db` (90 jours par défaut), mode vocal conversationnel mains libres, CI fmt/clippy/coverage.
-- **Tests automatisés** : 60 tests Rust (`cargo test --lib`) + 29 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`) avec clippy, rustfmt et rapports de couverture (Rust lcov + UI lcov).
+- **Tests automatisés** : 68 tests Rust (`cargo test --lib`) + 29 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`) avec clippy, rustfmt et rapports de couverture (Rust lcov + UI lcov).
 - **Guide intégré** en français/anglais.
 - **Clés API sécurisées** : stockées dans le trousseau système (GNOME Keyring / Secret Service), jamais dans `state.json` ; repli fichier `secrets.json` (permissions 600) si le trousseau est indisponible.
 - **API locale simplifiée** : accès « Ce PC uniquement » ou « Réseau local » (les options Cloudflare/tunnel/domaine non prises en charge ont été retirées de l'interface).
@@ -46,7 +47,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - Ollama (service `ollama.service`, modèle `gemma4:e2b` installé) pour le chat local ; clé OpenRouter pour les images et vidéos.
 - GStreamer (`gst-plugins-base/good/bad/ugly`, `gst-libav`) pour la lecture vidéo dans l'application.
 - Computer Use (optionnel, Wayland uniquement) : `grim` + `wtype` + `wlrctl` (Hyprland/wlroots, `wlrctl` est sur l'AUR) ou `spectacle` + `ydotool` (KDE Plasma). Wroom bascule automatiquement sur `ydotool` si `wlrctl` manque. Voir `docs/COMPUTER_USE.md`.
-- Agent : `bubblewrap` (sandbox shell/Python) et `python3` (connecteur e-mail) ; optionnels : `chromium` (navigateur piloté CDP), `tesseract` + `tesseract-data-fra` (OCR FR/EN), `whisper-cpp` + modèle ggml-base (transcription locale, téléchargeable depuis l’UI), `espeak-ng` ou Piper (synthèse vocale).
+- Agent : `bubblewrap` (sandbox shell/Python) et `python3` (connecteur e-mail) ; optionnels : `chromium` (navigateur piloté CDP), `tesseract` + `tesseract-data-fra` (OCR FR/EN), `whisper-cpp` + modèle ggml-base (transcription locale, téléchargeable depuis l’UI), `espeak-ng` (repli TTS), Piper (voix neuronale installable depuis l’UI), `cloudflared` ou `tailscale` (tunnel public / accès distant).
 
 ## Installation native (Arch Linux / Mainstream OS)
 
@@ -82,9 +83,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.7.1_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.7.1-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.7.1-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.8.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.8.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.8.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 
@@ -117,7 +118,10 @@ wroom/
 │       ├── src/documents.rs # Génération PDF/DOCX/XLSX/PPTX/HTML/MD
 │       ├── src/connectors.rs # Connecteurs (e-mail, calendrier, Telegram, GitHub, Notion, RSS…)
 │       ├── src/mcp_client.rs # Client MCP (HTTP JSON-RPC + stdio)
-│       ├── src/voice.rs    # Voix locale (whisper.cpp, espeak-ng/Piper)
+│       ├── src/voice.rs    # Voix locale (whisper.cpp, Piper neuronale, espeak-ng)
+│       ├── src/tunnel.rs   # Tunnel public cloudflared / Tailscale
+│       ├── src/net_guard.rs # Anti-SSRF, domaines bloqués, redirections sûres
+│       ├── src/update.rs   # Vérification/téléchargement/installation des mises à jour
 │       └── src/lib.rs      # setup Tauri, protocole wroom-media, heartbeat
 ├── LICENSE
 └── README.md
