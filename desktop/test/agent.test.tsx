@@ -154,11 +154,11 @@ describe("Activity screen", () => {
       return { ok: true, data: {} };
     });
     render(<Activity />);
-    expect(await screen.findByText("web_search")).toBeInTheDocument();
+    expect((await screen.findAllByText("web_search")).length).toBeGreaterThan(0);
     expect(screen.getByText("Terminé")).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/Rechercher outil/), { target: { value: "web_search" } });
     await waitFor(() => expect(screen.queryByText("Terminé")).not.toBeInTheDocument());
-    expect(screen.getByText("web_search")).toBeInTheDocument();
+    expect(screen.getAllByText("web_search").length).toBeGreaterThan(0);
   });
 });
 

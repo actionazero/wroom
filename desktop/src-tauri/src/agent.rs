@@ -3296,6 +3296,21 @@ pub async fn handle_command(
                 .audit_list(limit, tool, status)
                 .map(|items| json!({"items": items}))))
         }
+        "agent.auditDelete" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_i64()).ok_or("Identifiant d'entrée manquant.")?;
+            let deleted = store.audit_delete(id)?;
+            Ok(json!({"deleted": deleted, "id": id}))
+        })())),
+        "agent.auditDeleteMany" => Some(ok((|| {
+            let ids: Vec<i64> = input.get("ids").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+            let deleted = store.audit_delete_many(&ids)?;
+            Ok(json!({"deleted": deleted}))
+        })())),
+        "agent.auditClear" => Some(ok((|| {
+            let deleted = store.audit_clear_all()?;
+            Ok(json!({"deleted": deleted}))
+        })())),
+        "agent.auditStats" => Some(ok(Ok(json!({"counts": store.audit_counts(), "total": store.audit_list(1, None, None).map(|v| v.len()).unwrap_or(0)})))),
         "agent.auditExport" => Some(ok((|| {
             let items = store.audit_list(5000, None, None)?;
             let mut csv =

@@ -741,6 +741,55 @@ CREATE TABLE IF NOT EXISTS ideas (
         Ok(rows.filter_map(|x| x.ok()).collect())
     }
 
+    pub fn audit_delete(&self, id: i64) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute("DELETE FROM audit WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    pub fn audit_delete_many(&self, ids: &[i64]) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut n = 0usize;
+        for id in ids {
+            n += tx
+                .execute("DELETE FROM audit WHERE id=?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+
+    pub fn audit_clear_all(&self) -> Result<usize, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute("DELETE FROM audit", [])
+            .map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+
+    pub fn audit_counts(&self) -> Value {
+        let Ok(conn) = self.conn() else {
+            return json!({});
+        };
+        let mut out = serde_json::Map::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT status, COUNT(*) FROM audit GROUP BY status") {
+            if let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            {
+                for (k, v) in rows.flatten() {
+                    out.insert(k, json!(v));
+                }
+            }
+        }
+        json!(out)
+    }
+
     // ------------------------------------------------------------ policies
     #[allow(dead_code)]
     pub fn policies_all(&self) -> Vec<(String, String)> {
@@ -1894,6 +1943,40 @@ mod tests {
         assert!(store.spaces_due_for_refresh(now_ms()).is_empty());
         store.space_unshare(id).unwrap();
         assert!(store.space_by_share_token(&token).is_none());
+        let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
+    }
+    #[test]
+    fn audit_delete_many_and_clear() {
+        let store = temp_store("audit-del");
+        store.init().unwrap();
+        for i in 0..4 {
+            store.audit_add(
+                None,
+                None,
+                "tool",
+                Some("web_fetch"),
+                None,
+                None,
+                "ok",
+                Some(&format!("r{i}")),
+                Some(1),
+            );
+        }
+        let items = store.audit_list(10, None, None).unwrap();
+        assert_eq!(items.len(), 4);
+        assert!(store
+            .audit_delete(items[0]["id"].as_i64().unwrap())
+            .unwrap());
+        let deleted = store
+            .audit_delete_many(&[
+                items[1]["id"].as_i64().unwrap(),
+                items[2]["id"].as_i64().unwrap(),
+            ])
+            .unwrap();
+        assert_eq!(deleted, 2);
+        assert_eq!(store.audit_list(10, None, None).unwrap().len(), 1);
+        assert_eq!(store.audit_clear_all().unwrap(), 1);
+        assert!(store.audit_list(10, None, None).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
     }
 }
