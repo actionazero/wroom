@@ -1,6 +1,6 @@
 ---
 name: wroom
-description: Generate images and short videos, ask questions and give tasks to AI employees with Wroom, a local-first desktop app that runs on the user's own PC with their own AI providers (Ollama local, OpenRouter, DeepSeek, NVIDIA or any OpenAI-compatible API). Use when the user asks to create or edit an image or video, ask an AI a question, or hand work to a Wroom employee by name, and the Wroom MCP server (tools wroom_status, wroom_generate, wroom_chat, wroom_get_job, wroom_list_jobs, wroom_cancel_job, wroom_list_employees, wroom_assign_task) or the Wroom REST API is available.
+description: Generate images and short videos, ask questions, give tasks to AI employees and control the desktop with Wroom, a local-first desktop app that runs on the user's own PC with their own AI providers (Ollama local, OpenRouter, DeepSeek, NVIDIA or any OpenAI-compatible API). Use when the user asks to create or edit an image or video, ask an AI a question, hand work to a Wroom employee by name, take a screenshot or drive the keyboard/pointer on Wayland (Computer Use), and the Wroom MCP server (tools wroom_status, wroom_generate, wroom_chat, wroom_get_job, wroom_list_jobs, wroom_cancel_job, wroom_list_employees, wroom_assign_task, wroom_computer_status, wroom_screenshot, wroom_cursor_move, wroom_click, wroom_type_text, wroom_press_key) or the Wroom REST API is available.
 ---
 
 # Wroom
@@ -30,8 +30,18 @@ Call `wroom_chat` with `prompt` and a unique `request_id`, then read the answer 
 - `wroom_assign_task` gives a task to an employee (by handle or name) with `prompt`, optional `title` and a unique `request_id`. The employee answers with its identity and memory files using the active chat provider.
 - Wait for the task with `wroom_list_jobs` / `wroom_get_job` until it is completed.
 
+## Computer Use (Wayland)
+
+Computer Use lets you take screenshots and drive the keyboard and pointer on the user's Wayland desktop. It is **disabled by default** and only works with an API key that has the **staff** scope.
+
+1. Call `wroom_computer_status` first. It reports whether Computer Use is enabled, whether the session is Wayland, and which screenshot/input backend is available. If disabled, ask the user to enable it in Wroom › Réglages › Computer Use.
+2. Take a screenshot with `wroom_screenshot` (`path` optional, relative to the screenshots folder) and inspect the returned PNG path.
+3. Use `wroom_cursor_move` (`x`, `y`), `wroom_click` (`button`: left/right/middle), `wroom_type_text` (`text`) and `wroom_press_key` (`key`: `enter`, `tab`, `ctrl+l`, `ctrl+shift+t`, `f5`, …).
+4. With the default « ask » approval scope, every action waits for the user to allow it in the Wroom window (up to 120 s). Tell the user what you are about to do. Never loop actions blindly; check the result with a new screenshot.
+5. X11 is not supported. Keep coordinates within the screen dimensions reported by the screenshot.
+
 ## REST API
 
 - Base: `http://127.0.0.1:47821/v1` · MCP: `http://127.0.0.1:47821/mcp`
 - Auth: `Authorization: Bearer wsk_…` (create a key in Wroom › Réglages › API & agent).
-- Endpoints: `GET /v1/status`, `GET/POST /v1/jobs`, `GET /v1/jobs/{id}`, `POST /v1/jobs/{id}/cancel`, `POST /v1/chat`, `GET /v1/employees`, `GET/POST /v1/tasks`.
+- Endpoints: `GET /v1/status`, `GET/POST /v1/jobs`, `GET /v1/jobs/{id}`, `POST /v1/jobs/{id}/cancel`, `POST /v1/chat`, `GET /v1/employees`, `GET/POST /v1/tasks`, `GET /v1/computer/status`, `POST /v1/computer/tool` (`{ "tool": "screenshot", "arguments": {} }`, staff scope).

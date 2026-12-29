@@ -17,6 +17,7 @@ pub struct ApiCtx {
     pub db: Arc<tokio::sync::Mutex<Db>>,
     pub paths: AppPaths,
     pub app: AppHandle,
+    pub approvals: Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
 }
 
 pub async fn sync_api_server(app: &AppHandle, state: &AppState, enabled: bool, port: u16, access: &str) {
@@ -42,7 +43,7 @@ pub async fn sync_api_server(app: &AppHandle, state: &AppState, enabled: bool, p
     let addr = format!("{}:{}", bind_addr, port);
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {
-            let ctx = Arc::new(ApiCtx { db: state.db.clone(), paths: state.paths.clone(), app: app.clone() });
+            let ctx = Arc::new(ApiCtx { db: state.db.clone(), paths: state.paths.clone(), app: app.clone(), approvals: state.approvals.clone() });
             let router = build_router(ctx);
             let h = tauri::async_runtime::spawn(async move {
                 let _ = axum::serve(listener, router).await;
@@ -68,6 +69,8 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/v1/chat", post(create_chat))
         .route("/v1/employees", get(list_employees))
         .route("/v1/tasks", get(list_tasks).post(assign_task))
+        .route("/v1/computer/status", get(computer_status))
+        .route("/v1/computer/tool", post(computer_tool))
         .route("/mcp", post(mcp))
         .with_state(ctx)
 }
@@ -141,7 +144,7 @@ async fn auth(ctx: &ApiCtx, headers: &HeaderMap, method: &str, route: &str, need
 async fn openapi() -> Json<Value> {
     Json(json!({
         "openapi": "3.1.0",
-        "info": {"title": "Wroom API", "version": env!("CARGO_PKG_VERSION"), "description": "Local REST API of Wroom — AI agent bridge that works with Muse."},
+        "info": {"title": "Wroom API", "version": env!("CARGO_PKG_VERSION"), "description": "Local REST API of Wroom — media generation, AI employees and Wayland Computer Use."},
         "servers": [{"url": "http://127.0.0.1:47821"}],
         "paths": {
             "/v1/status": {"get": {"summary": "Status of accounts, queue and employees"}},
@@ -151,6 +154,8 @@ async fn openapi() -> Json<Value> {
             "/v1/chat": {"post": {"summary": "Ask a Hỏi đáp (chat) question"}},
             "/v1/employees": {"get": {"summary": "List employees"}},
             "/v1/tasks": {"get": {"summary": "List tasks"}, "post": {"summary": "Assign a task"}},
+            "/v1/computer/status": {"get": {"summary": "Computer Use availability (Wayland tools, settings)"}},
+            "/v1/computer/tool": {"post": {"summary": "Run a Computer Use tool (staff scope, approval required unless scope is always)"}},
             "/mcp": {"post": {"summary": "MCP endpoint (JSON-RPC)"}}
         },
         "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}}
@@ -397,6 +402,52 @@ async fn assign_task(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(bo
     }
 }
 
+async fn has_staff(ctx: &ApiCtx, headers: &HeaderMap) -> bool {
+    let Some(token) = bearer(headers) else { return false; };
+    let hash = hash_token(&token);
+    let db = ctx.db.lock().await;
+    db.api_keys.iter().any(|k| k.token_sha256 == hash && k.revoked_at.is_none() && k.scope == "staff")
+}
+
+async fn computer_status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/computer/status", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let db = ctx.db.lock().await;
+    let status = crate::computer::status_with(db.settings.computer_enabled, db.settings.computer_scope.clone(), &ctx.paths);
+    drop(db);
+    log_request(&ctx, Some(key), "GET", "/v1/computer/status", 200).await;
+    (StatusCode::OK, Json(status)).into_response()
+}
+
+async fn run_computer_tool(ctx: &Arc<ApiCtx>, tool: &str, arguments: &Value) -> Result<Value, String> {
+    let Some(short) = crate::computer::tool_name_short(tool) else {
+        return Err(format!("Outil Computer Use inconnu : {tool}"));
+    };
+    crate::computer::run_tool(&ctx.app, &ctx.db, &ctx.paths, &ctx.approvals, short, arguments, false).await
+}
+
+async fn computer_tool(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/computer/tool", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let tool = body.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+    let arguments = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    match run_computer_tool(&ctx, tool, &arguments).await {
+        Ok(result) => {
+            log_request(&ctx, Some(key), "POST", "/v1/computer/tool", 200).await;
+            (StatusCode::OK, Json(result)).into_response()
+        }
+        Err(message) => {
+            let status = if message.contains("inconnu") { 400 } else { 409 };
+            log_request(&ctx, Some(key), "POST", "/v1/computer/tool", status).await;
+            (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"error": "computer", "message": message}))).into_response()
+        }
+    }
+}
+
 fn mcp_tools() -> Value {
     json!([
         {"name": "wroom_status", "description": "Check Wroom status: accounts, queue, employees.", "inputSchema": {"type": "object", "properties": {}}},
@@ -406,7 +457,13 @@ fn mcp_tools() -> Value {
         {"name": "wroom_list_jobs", "description": "List recent jobs.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}}}},
         {"name": "wroom_cancel_job", "description": "Cancel a job by id.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
         {"name": "wroom_list_employees", "description": "List employees.", "inputSchema": {"type": "object", "properties": {}}},
-        {"name": "wroom_assign_task", "description": "Assign a task to an employee.", "inputSchema": {"type": "object", "properties": {"employee": {"type": "string"}, "prompt": {"type": "string"}, "title": {"type": "string"}}, "required": ["employee", "prompt"]}}
+        {"name": "wroom_assign_task", "description": "Assign a task to an employee.", "inputSchema": {"type": "object", "properties": {"employee": {"type": "string"}, "prompt": {"type": "string"}, "title": {"type": "string"}}, "required": ["employee", "prompt"]}},
+        {"name": "wroom_computer_status", "description": "Computer Use availability: Wayland session, screenshot/input backends and settings.", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "wroom_screenshot", "description": "Computer Use — capture the Wayland screen to a PNG file (saved in Wroom's screenshots folder).", "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "Optional file name inside the screenshots folder."}}}},
+        {"name": "wroom_cursor_move", "description": "Computer Use — move the pointer to absolute screen coordinates (x, y).", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"]}},
+        {"name": "wroom_click", "description": "Computer Use — click the pointer: left (default), right or middle.", "inputSchema": {"type": "object", "properties": {"button": {"type": "string", "enum": ["left", "right", "middle"]}}}},
+        {"name": "wroom_type_text", "description": "Computer Use — type text with the keyboard.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+        {"name": "wroom_press_key", "description": "Computer Use — press a key or combination such as enter, tab, ctrl+l, ctrl+shift+t, f5.", "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}
     ])
 }
 
@@ -538,7 +595,25 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                         Err(e) => Ok(json!({"content": [{"type": "text", "text": e.message}], "isError": true})),
                     }
                 }
-                other => Err((-32602, format!("unknown tool: {}", other))),
+                "wroom_computer_status" | "computer_status" => {
+                    let db = ctx.db.lock().await;
+                    let status = crate::computer::status_with(db.settings.computer_enabled, db.settings.computer_scope.clone(), &ctx.paths);
+                    drop(db);
+                    Ok(json!({"content": [{"type": "text", "text": status.to_string()}], "isError": false}))
+                }
+                other => {
+                    if let Some(short) = crate::computer::tool_name_short(other) {
+                        if !has_staff(&ctx, &headers).await {
+                            return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Computer Use requires an API key with the staff scope."}], "isError": true}}))).into_response();
+                        }
+                        match run_computer_tool(&ctx, short, &args).await {
+                            Ok(v) => Ok(json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false})),
+                            Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
+                        }
+                    } else {
+                        Err((-32602, format!("unknown tool: {}", other)))
+                    }
+                }
             }
         }
         _ => Err((-32601, "Method not found".into())),
@@ -548,5 +623,39 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
     match result {
         Ok(r) => (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": r}))).into_response(),
         Err((code, msg)) => (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool_names() -> Vec<String> {
+        mcp_tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn mcp_exposes_computer_use_tools() {
+        let names = tool_names();
+        for expected in [
+            "wroom_status",
+            "wroom_generate",
+            "wroom_computer_status",
+            "wroom_screenshot",
+            "wroom_cursor_move",
+            "wroom_click",
+            "wroom_type_text",
+            "wroom_press_key",
+        ] {
+            assert!(names.iter().any(|n| n == expected), "missing {expected}");
+        }
+        let screenshot = mcp_tools().as_array().unwrap().iter().find(|t| t["name"] == "wroom_screenshot").cloned().unwrap();
+        assert!(screenshot["description"].as_str().unwrap().contains("screenshot"));
+        assert!(screenshot["inputSchema"]["properties"]["path"].is_object());
     }
 }

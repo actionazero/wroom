@@ -39,6 +39,8 @@ function fakeSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
       concurrencyUiPages: 8,
       language: "fr",
       updateCheck: true,
+      computerEnabled: false,
+      computerScope: "ask",
     },
     engine: { connected: true, uiChangedKinds: [], vibesUiChanged: false, diskFreeBytes: null, diskState: "ok", gpuCompositing: true, osTransparency: true, osReducedMotion: false, version: "0.2.2" },
     capabilities: {} as Snapshot["capabilities"],

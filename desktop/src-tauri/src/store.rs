@@ -58,6 +58,7 @@ pub struct AppState {
     pub api_listening: std::sync::atomic::AtomicBool,
     pub api_port_bound: std::sync::atomic::AtomicU16,
     pub pulls: tokio::sync::Mutex<HashMap<String, Value>>,
+    pub approvals: std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
     pub started: std::time::Instant,
 }
 
@@ -115,6 +116,9 @@ impl AppState {
         if db.settings.global_concurrency < 1 {
             db.settings.global_concurrency = 1;
         }
+        if !matches!(db.settings.computer_scope.as_str(), "ask" | "always") {
+            db.settings.computer_scope = "ask".into();
+        }
         if seed_providers(&mut db) {
             save_db(&paths, &db);
         }
@@ -133,6 +137,7 @@ impl AppState {
             api_listening: std::sync::atomic::AtomicBool::new(false),
             api_port_bound: std::sync::atomic::AtomicU16::new(0),
             pulls: tokio::sync::Mutex::new(HashMap::new()),
+            approvals: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             started: std::time::Instant::now(),
         }
     }
@@ -655,6 +660,19 @@ mod tests {
         assert_eq!(profile_group("workspace/custom-skills/s/SKILL.md"), Some("skills"));
         assert_eq!(profile_group("config/skills.yaml"), Some("config"));
         assert_eq!(profile_group("random/file.txt"), None);
+    }
+
+    #[test]
+    fn settings_include_computer_use_fields() {
+        let db = Db::new("/tmp/lib".into());
+        let v = serde_json::to_value(&db.settings).unwrap();
+        assert_eq!(v["computerEnabled"], false);
+        assert_eq!(v["computerScope"], "ask");
+        // Old state files without the fields still deserialize with safe defaults (disabled, ask).
+        let old = r#"{"onboardingStep":4,"riskAccepted":true,"libraryDir":"/tmp","perAccountConcurrency":1,"globalConcurrency":4,"preSubmitRetries":2,"notifications":true,"launchAtLogin":false,"displayMode":"auto","lastRoute":"/studio","closeToTrayExplained":true,"apiEnabled":false,"apiPort":47821,"apiAccess":"local","apiNamedHost":"","apiDomainEnabled":false,"apiDomainHost":"","apiDomainProxy":"managed","extendMaxSteps":6,"bridgeHttpEnabled":true,"concurrencyUiPages":1,"language":"fr","updateCheck":true}"#;
+        let parsed: Settings = serde_json::from_str(old).unwrap();
+        assert!(!parsed.computer_enabled);
+        assert_eq!(parsed.computer_scope, "ask");
     }
 
     #[test]

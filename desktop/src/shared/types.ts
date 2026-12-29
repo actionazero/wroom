@@ -436,7 +436,13 @@ export interface Settings {
   language: Locale;
   /** Build 3.3 AC-UPD-02 — check the website for a newer version at start and every 12 hours (on by default). */
   updateCheck: boolean;
+  /** Computer Use (Wayland) — disabled by default. */
+  computerEnabled: boolean;
+  /** Computer Use approval scope: ask on every action, or always allow. */
+  computerScope: ComputerScope;
 }
+
+export type ComputerScope = "ask" | "always";
 
 export interface EngineStatus {
   connected: boolean;

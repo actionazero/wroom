@@ -1,5 +1,6 @@
 mod api_server;
 mod commands;
+mod computer;
 mod jobs;
 mod engine;
 mod models;

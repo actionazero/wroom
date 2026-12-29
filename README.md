@@ -1,4 +1,4 @@
-# Wroom 0.3.0
+# Wroom 0.4.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -12,7 +12,7 @@
 - **DeepSeek** et **NVIDIA NIM** : chat via API compatible OpenAI.
 - Tout autre fournisseur **compatible OpenAI** peut être ajouté (URL de base, clé, modèle).
 
-Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexion, activation, modèles, clés stockées localement dans `~/.local/share/wroom/state.json`).
+Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexion, activation, modèles, clés stockées dans le trousseau système).
 
 ## Fonctionnalités
 
@@ -22,11 +22,12 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - **Extension de vidéo (« Prolonger »)** : chaînes d'étapes (par nombre d'étapes ou durée cible, jusqu'à 6 par défaut) avec assemblage automatique source + segment via ffmpeg ; disponible pour les vidéos générées via OpenRouter.
 - **Employés IA** : profils en fichiers Markdown (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`, `memory/`, …), éditeur de fichiers, sauvegardes/restauration, export/import ZIP, tâches assignées et réponses générées via le fournisseur de chat actif.
 - **File d'attente et lots** : suivi des tâches, lots de prompts, export CSV, nombre de générations simultanées réglable (1–8) dans Réglages › File d'attente.
-- **API locale REST + MCP** (axum) : `/v1/status`, `/v1/jobs`, `/v1/jobs/{id}`, `/v1/jobs/{id}/cancel`, `/v1/chat`, `/v1/employees`, `/v1/tasks`, `/mcp` (outils `wroom_status`, `wroom_generate`, `wroom_chat`, `wroom_get_job`, `wroom_list_jobs`, `wroom_cancel_job`, `wroom_list_employees`, `wroom_assign_task`), clés `wsk_…` hachées SHA-256.
+- **Computer Use (Wayland)** : capture d'écran et pilotage clavier/souris pour les agents (5 outils : `screenshot`, `cursor_move`, `click`, `type_text`, `press_key`). Backends : `grim`/`spectacle` pour la capture, `wtype` + `wlrctl` (Hyprland/wlroots) ou `ydotool` (KDE Plasma, repli wlroots). Désactivé par défaut dans **Réglages › Computer Use**, portée d'approbation « demander à chaque action » ou « toujours autoriser », dialogue d'approbation dans l'application, captures confinées à `~/.local/share/wroom/screenshots`. Exposé via REST `/v1/computer/*` et MCP (`wroom_computer_status`, `wroom_screenshot`, `wroom_cursor_move`, `wroom_click`, `wroom_type_text`, `wroom_press_key`), avec clé API de portée `staff`. Voir `docs/COMPUTER_USE.md`.
+- **API locale REST + MCP** (axum) : `/v1/status`, `/v1/jobs`, `/v1/jobs/{id}`, `/v1/jobs/{id}/cancel`, `/v1/chat`, `/v1/employees`, `/v1/tasks`, `/v1/computer/status`, `/v1/computer/tool`, `/mcp` (outils `wroom_status`, `wroom_generate`, `wroom_chat`, `wroom_get_job`, `wroom_list_jobs`, `wroom_cancel_job`, `wroom_list_employees`, `wroom_assign_task`, `wroom_computer_status`, `wroom_screenshot`, `wroom_cursor_move`, `wroom_click`, `wroom_type_text`, `wroom_press_key`), clés `wsk_…` hachées SHA-256.
 - **Skill agent Wroom** : installation dans `~/.claude/skills/wroom` et export ZIP.
 - **Téléchargement de modèles Ollama** depuis l'écran Fournisseurs (progression en direct, modèle défini automatiquement comme modèle de chat).
 - **Mode vidéo « à partir d'une image »** : image de référence envoyée en `input_references` (repli automatique si le modèle refuse `frame_images`), testé en réel avec `meta/muse-video-2`.
-- **Tests automatisés** : 13 tests Rust (`cargo test --lib`) + 13 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
+- **Tests automatisés** : 22 tests Rust (`cargo test --lib`) + 19 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
 - **Guide intégré** en français/anglais.
 - **Clés API sécurisées** : stockées dans le trousseau système (GNOME Keyring / Secret Service), jamais dans `state.json` ; repli fichier `secrets.json` (permissions 600) si le trousseau est indisponible.
 - **API locale simplifiée** : accès « Ce PC uniquement » ou « Réseau local » (les options Cloudflare/tunnel/domaine non prises en charge ont été retirées de l'interface).
@@ -40,13 +41,14 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - Rust (`rustc`/`cargo`), Node.js + npm.
 - Ollama (service `ollama.service`, modèle `gemma4:e2b` installé) pour le chat local ; clé OpenRouter pour les images et vidéos.
 - GStreamer (`gst-plugins-base/good/bad/ugly`, `gst-libav`) pour la lecture vidéo dans l'application.
+- Computer Use (optionnel, Wayland uniquement) : `grim` + `wtype` + `wlrctl` (Hyprland/wlroots) ou `spectacle` + `ydotool` (KDE Plasma). Voir `docs/COMPUTER_USE.md`.
 
 ## Tests
 
 ```bash
 cd desktop
 npm test                      # tests UI / i18n / parseur de lots (Vitest)
-cd src-tauri && cargo test --lib   # tests Rust (fournisseurs, snapshot, jobs, batch, moteur)
+cd src-tauri && cargo test --lib   # tests Rust (fournisseurs, snapshot, jobs, batch, moteur, Computer Use, MCP)
 ```
 
 La CI GitHub Actions (`.github/workflows/ci.yml`) exécute le typecheck, les tests UI, le build frontend et les tests Rust sur chaque push/PR.
@@ -62,14 +64,15 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.3.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.3.0-1.x86_64.rpm`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.4.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.4.0-1.x86_64.rpm`
 
 ## Structure
 
 ```
 wroom/
 ├── agent-kit/wroom/        # skill agent (SKILL.md + références)
+├── docs/COMPUTER_USE.md    # Computer Use Wayland (outils, prérequis, sécurité)
 ├── desktop/
 │   ├── src/renderer/       # UI React (écrans : Studio, File d'attente, Bibliothèque, Employés, Fournisseurs, Réglages, Guide)
 │   ├── src/shared/         # types et règles partagés (TS) + i18n fr/en
@@ -82,6 +85,7 @@ wroom/
 │       ├── src/jobs.rs     # jobs, lots, références, chat, bibliothèque
 │       ├── src/staff.rs    # employés, profils, tâches
 │       ├── src/api_server.rs # serveur REST + MCP (axum)
+│       ├── src/computer.rs # Computer Use Wayland (outils, approbations, backends)
 │       └── src/lib.rs      # setup Tauri, protocole wroom-media, heartbeat
 ├── LICENSE
 └── README.md

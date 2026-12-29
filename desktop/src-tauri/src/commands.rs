@@ -1,4 +1,5 @@
 use crate::api_server;
+use crate::computer;
 use crate::jobs::*;
 use crate::models::*;
 use crate::staff;
@@ -15,6 +16,12 @@ use tauri::{AppHandle, Emitter, Manager};
 pub async fn dispatch(app: AppHandle, state: &AppState, command: &str, input: Value) -> CommandResult {
     if !is_known_command(command) {
         return CommandResult::err("Lệnh không hợp lệ", "unknown_command");
+    }
+    if command == "computer.testScreenshot" {
+        return match computer::run_tool(&app, &state.db, &state.paths, &state.approvals, "screenshot", &input, true).await {
+            Ok(v) => CommandResult::ok(v),
+            Err(e) => CommandResult::err(e, "computer"),
+        };
     }
     let mut db = state.db.lock().await;
     let mut events: Vec<EventItem> = Vec::new();
@@ -49,6 +56,7 @@ fn is_known_command(c: &str) -> bool {
             | "skill.info" | "skill.install" | "skill.saveZip"
             | "employee.detail" | "employee.create" | "employee.importZip" | "employee.update" | "employee.remove" | "employee.detach" | "employee.sync" | "employee.readFile" | "employee.writeFile" | "employee.restore" | "employee.exportZip" | "employee.previewSwap" | "employee.swap" | "employee.retrySwap" | "employee.undoSwap"
             | "task.list" | "task.detail" | "task.assign" | "task.reply" | "task.rerun" | "task.cancel" | "task.remove"
+            | "computer.status" | "computer.resolveApproval" | "computer.testScreenshot"
     )
 }
 
@@ -143,6 +151,17 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
         }
 
         // ------------------------------------------------------------ settings
+        "computer.status" => Ok(computer::status_with(db.settings.computer_enabled, db.settings.computer_scope.clone(), paths)),
+        "computer.resolveApproval" => {
+            let id = get_s(input, "id");
+            let allow = get_b(input, "allow");
+            let tx = state.approvals.lock().await.remove(&id);
+            let resolved = match tx {
+                Some(tx) => tx.send(allow).is_ok(),
+                None => false,
+            };
+            Ok(json!({ "resolved": resolved }))
+        }
         "settings.set" => {
             let key = get_s(input, "key");
             let value = input.get("value").cloned().unwrap_or(Value::Null);
@@ -213,6 +232,14 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                     db.settings.language = v.into();
                 }
                 "updateCheck" => db.settings.update_check = value.as_bool().unwrap_or(true),
+                "computerEnabled" => db.settings.computer_enabled = value.as_bool().unwrap_or(false),
+                "computerScope" => {
+                    let v = value.as_str().unwrap_or("ask");
+                    if !matches!(v, "ask" | "always") {
+                        return Err(CmdError::validation("Giá trị cài đặt không hợp lệ"));
+                    }
+                    db.settings.computer_scope = v.into();
+                }
                 _ => return Err(CmdError::validation("Giá trị cài đặt không hợp lệ")),
             }
             let s = serde_json::to_value(&db.settings).unwrap_or(json!({}));

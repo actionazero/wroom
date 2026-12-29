@@ -1,6 +1,6 @@
 [package]
 name = "wroom"
-version = "0.3.0"
+version = "0.4.0"
 description = "Wroom — AI agent bridge that works with Muse"
 authors = ["actionazero"]
 edition = "2021"

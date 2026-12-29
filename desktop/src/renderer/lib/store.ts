@@ -3,6 +3,7 @@ import { enabledCapabilities, isVibesCapability } from "@shared/capabilities";
 import { mergeResync, upsertByRev } from "@shared/resync";
 import { nextBusyConversations } from "@shared/chat";
 import type { Account, ApiStatus, Asset, Batch, CapabilityKey, EngineStatus, ExtendChain, Job, ProviderView, Proxy, Settings, Snapshot } from "@shared/types";
+import type { ComputerApproval } from "@shared/computer";
 import type { UpdateStatus } from "@shared/updates";
 import type { EmployeeProgress, EmployeeView } from "@shared/employee/types";
 import { t } from "@shared/i18n";
@@ -42,6 +43,8 @@ export interface UiState {
   /** S07c2 — two-step login progress per account (main-process `login` events). */
   logins: Record<string, LoginProgressView>;
   pulls: Record<string, PullProgress>;
+  /** Pending Computer Use approval request (scope « ask »). */
+  approval: ComputerApproval | null;
   live: string; // polite screen-reader announcement
 }
 
@@ -80,6 +83,7 @@ let state: UiState = {
   chainId: null,
   logins: {},
   pulls: {},
+  approval: null,
   live: "",
 };
 
@@ -207,6 +211,10 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
       case "provider.pull": {
         const pull = p as PullProgress;
         setState((s) => ({ pulls: { ...s.pulls, [pull.providerId]: pull } }));
+        break;
+      }
+      case "computer.approval": {
+        setState({ approval: p as ComputerApproval });
         break;
       }
       case "login": {

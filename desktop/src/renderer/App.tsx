@@ -3,6 +3,7 @@ import { getLocale, localeTag, setLocale, type Locale } from "@shared/i18n";
 import type { Snapshot } from "@shared/types";
 import { Sidebar, SystemBanners, TitleBar, Toasts } from "./components/Chrome";
 import { Confirm } from "./components/Overlay";
+import { ComputerApprovalDialog } from "./components/ComputerApproval";
 import { Button, Spinner } from "./components/ui";
 import { cx } from "./lib/ui";
 import { call, hasBridge } from "./lib/api";
@@ -214,6 +215,7 @@ export function App() {
         <ExtendSheet />
       </div>
       <Toasts />
+      <ComputerApprovalDialog />
       <Confirm
         open={!!confirmQuit}
         title={t("Thoát khi còn lượt đang chạy?")}

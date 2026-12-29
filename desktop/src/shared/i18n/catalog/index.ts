@@ -15,11 +15,13 @@ import uiFr from "./fr/ui";
 import updatesFr from "./fr/updates";
 import providers from "./providers";
 import providersFr from "./fr/providers";
+import computer from "./computer";
+import computerFr from "./fr/computer";
 
 // English and French for every Vietnamese UI text, split by where the text lives (renderer, main process, shared
 // rules, agent API). A key may appear in more than one part only with the same translation.
-export const CATALOG_PARTS: Record<string, Catalog> = { shared, main, api, ui, updates, employee, staffUi, providers };
-export const CATALOG: Catalog = Object.assign(Object.create(null) as Catalog, shared, main, api, ui, updates, employee, staffUi, providers);
+export const CATALOG_PARTS: Record<string, Catalog> = { shared, main, api, ui, updates, employee, staffUi, providers, computer };
+export const CATALOG: Catalog = Object.assign(Object.create(null) as Catalog, shared, main, api, ui, updates, employee, staffUi, providers, computer);
 export const CATALOG_FR_PARTS: Record<string, Catalog> = {
   shared: sharedFr,
   main: mainFr,
@@ -29,6 +31,7 @@ export const CATALOG_FR_PARTS: Record<string, Catalog> = {
   employee: employeeFr,
   staffUi: staffUiFr,
   providers: providersFr,
+  computer: computerFr,
 };
 /** French catalog; English is the fallback for any key without a French entry. */
 export const CATALOG_FR: Catalog = Object.assign(
@@ -43,4 +46,6 @@ export const CATALOG_FR: Catalog = Object.assign(
   staffUiFr,
   providers,
   providersFr,
+  computer,
+  computerFr,
 );
