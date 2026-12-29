@@ -18,6 +18,8 @@ export type RouteMatch =
   | { name: "employees"; id?: string; tab?: "tasks"; taskCode?: string }
   | { name: "agent" }
   | { name: "goals" }
+  | { name: "spaces"; id?: string }
+  | { name: "ideas" }
   | { name: "automations" }
   | { name: "connectors" }
   | { name: "activity" };
@@ -32,6 +34,8 @@ export const NAV = [
   { route: "/employees", label: "Nhân viên", key: "8" },
   { route: "/agent", label: "Agent", key: "9" },
   { route: "/goals", label: "Objectifs", key: "0" },
+  { route: "/spaces", label: "Espaces", key: "" },
+  { route: "/ideas", label: "Idées", key: "" },
   { route: "/automations", label: "Automatisations", key: "" },
   { route: "/connectors", label: "Connecteurs", key: "" },
   { route: "/activity", label: "Activité", key: "" },
@@ -67,6 +71,10 @@ export function match(route: string): RouteMatch {
       return { name: "agent" };
     case "goals":
       return { name: "goals" };
+    case "spaces":
+      return b ? { name: "spaces", id: b } : { name: "spaces" };
+    case "ideas":
+      return { name: "ideas" };
     case "automations":
       return { name: "automations" };
     case "connectors":

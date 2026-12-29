@@ -1,4 +1,4 @@
-# Plateforme agent (Wroom 0.5.0)
+# Plateforme agent (Wroom 0.9.0)
 
 Wroom embarque un agent personnel **local-first** : il planifie, appelle des outils,
 demande l'approbation de l'utilisateur pour les actions sensibles et journalise tout
@@ -103,6 +103,32 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 - **Notifications PWA** : bouton 🔔 (Notification API + service worker), sondage des 5 dernières exécutions toutes les 8 s et notification à la fin/échec.
 - **Tunnel public** : `tunnel.start` lance `cloudflared tunnel --url http://127.0.0.1:<port>` (URL `*.trycloudflare.com` extraite automatiquement) ou bascule sur l'IP Tailscale ; `tunnel.stop` arrête le processus (et à la fermeture de Wroom). Utile pour `/app` et `/v1/connectors/whatsapp/webhook`.
 - **Navigateur** : `browser_scroll`, `browser_wait` (sélecteur ou texte), `browser_select`, `browser_new_tab` en plus des outils existants ; mode fenêtre visible.
+
+## Service 24/7 et notifications
+- **Service systemd utilisateur** : bouton « Activer le service 24/7 » dans Connecteurs › Navigateur, voix & agent, ou CLI `wroom --service-install` / `--service-uninstall` / `--service-status`. L'unité `~/.config/systemd/user/wroom.service` lance `wroom --background` (fenêtre masquée) après `graphical-session.target`, avec `Restart=on-failure`. L'agent, les automatisations, le heartbeat et les webhooks continuent de tourner fenêtre fermée ; relancer `wroom` via le lanceur ramène la fenêtre existante au premier plan (IPC `show`).
+- **Notifications Web Push PWA** : clé VAPID générée au premier usage (clé privée au trousseau, publique dans `/v1/push/key`), abonnement stocké via `POST /v1/push/subscribe` (staff), envoi `aes128gcm` vers les appareils abonnés à la fin des exécutions (`notifyPush`, actif par défaut). Le service worker `/app/sw.js` affiche les notifications même PWA fermée (HTTPS ou localhost requis, par ex. via tunnel cloudflared).
+- **Telegram / WhatsApp** : options `notifyTelegram` et `notifyWhatsapp` pour recevoir le résultat des exécutions sur le premier chat autorisé Telegram ou le destinataire WhatsApp par défaut.
+
+## Espaces interactifs (artifacts)
+- Table `spaces` (migration SQLite v3) : `id`, `title`, `description`, `icon`, `html`, `state`. Commandes `space.list/get/save/setState/delete`, onglet **Espaces** (`/spaces`).
+- Le HTML s'exécute dans une iframe `sandbox="allow-scripts allow-forms allow-modals allow-popups"` sans accès à l'origine Wroom. Un pont `window.wroomSpace` expose `state` et `save(objet)` (postMessage → `space.setState`), ce qui permet des trackers/dashboards persistants.
+- Outils agent : `space_list`, `space_get`, `space_create`, `space_update` (HTML ≤ 800 Ko). L'agent peut ainsi produire des interfaces vivantes en plus des documents.
+
+## Idées, mémoire éditable et personnalisation
+- Table `ideas` (statuts `new`, `accepted`, `done`, `dismissed`, sources `manual`/`agent`), onglet **Idées** (`/ideas`). `idea.generate` demande au LLM 3 à 5 idées concrètes à partir des objectifs actifs, souvenirs récents et conversations ; chaque idée peut être confiée à l'agent (lancement d'une exécution), convertie en objectif, marquée terminée ou ignorée. Outils `idea_list`, `idea_add`.
+- **Mémoire éditable** : `memory.add`, `memory.update` (ré-embedding si Ollama embeddings disponible), ajout/modification/suppression dans l'UI.
+- **Persona** : `assistantName` (défaut Wroom) et `assistantPersonality` injectés dans le prompt système.
+
+## Connecteurs étendus
+- **Microsoft 365 / Outlook** : bouton « Se connecter avec Microsoft » (Azure app, redirect `http://localhost`) pour l'e-mail (IMAP/SMTP XOAUTH2 sur `outlook.office365.com` / `smtp.office365.com`) et le calendrier (`authMode=microsoft`, Microsoft Graph `calendarView`/`events`).
+- **Meta Ads** : `meta_ads_insights` (dépenses, impressions, clics, CTR, CPC, CPM, reach, actions) et `meta_ads_campaigns`.
+- **Facebook Page** : `facebook_page_info`, `facebook_page_post` (approbation).
+- **HubSpot CRM** : `hubspot_contacts_search`, `hubspot_deals_list`, `hubspot_create_contact` (approbation).
+- **Xero** : OAuth2 refresh token (rotation automatique du refresh token), `xero_invoices_list`, `xero_contacts_list`.
+
+## Voix continue
+- `voice.listen` accepte `vad: true` : détection de silence ~1 s après la parole (ou libération du micro après ~7 s sans parole) pour un tour de parole plus rapide en mode mains libres.
+- `voice.stopSpeak` coupe immédiatement la lecture Piper/espeak (barge-in depuis l'écran Agent en cliquant sur le bouton vocal).
 
 ## Audit
 Chaque exécution, appel d'outil et décision (politique, approbation, refus, timeout,

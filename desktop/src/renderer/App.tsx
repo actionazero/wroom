@@ -25,6 +25,8 @@ import { Studio } from "./screens/Studio";
 import { Guide } from "./screens/Guide";
 import { Agent } from "./screens/Agent";
 import { Goals } from "./screens/Goals";
+import { Spaces } from "./screens/Spaces";
+import { Ideas } from "./screens/Ideas";
 import { Automations } from "./screens/Automations";
 import { Connectors } from "./screens/Connectors";
 import { Activity } from "./screens/Activity";
@@ -201,6 +203,12 @@ export function App() {
       break;
     case "goals":
       view = <Goals />;
+      break;
+    case "spaces":
+      view = <Spaces initialId={r.id} />;
+      break;
+    case "ideas":
+      view = <Ideas />;
       break;
     case "automations":
       view = <Automations />;

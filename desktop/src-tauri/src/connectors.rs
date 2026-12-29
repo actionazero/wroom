@@ -18,6 +18,8 @@ pub fn secret_fields(kind: &str) -> &'static [&'static str] {
         "email" => &["password", "oauthClientSecret", "oauthRefreshToken"],
         "calendar" => &["caldavPassword", "oauthClientSecret", "oauthRefreshToken"],
         "vm" => &["privateKey"],
+        "metaAds" | "hubspot" => &["token"],
+        "xero" => &["clientSecret", "refreshToken"],
         "discord" | "slack" | "webhook" | "rss" => &[],
         _ => &["token"],
     }
@@ -68,10 +70,10 @@ pub fn kind_schema() -> Value {
                 {"name": "caldavUrl", "label": "URL CalDAV du calendrier (optionnelle, ex. https://nextcloud/.../personal/)", "required": false},
                 {"name": "caldavUser", "label": "CalDAV : utilisateur", "required": false},
                 {"name": "caldavPassword", "label": "CalDAV : mot de passe", "secret": true, "required": false},
-                {"name": "authMode", "label": "Google Calendar : mode (oauth2)", "required": false},
-                {"name": "oauthClientId", "label": "Google OAuth2 : client_id", "required": false},
-                {"name": "oauthClientSecret", "label": "Google OAuth2 : client_secret", "secret": true, "required": false},
-                {"name": "oauthRefreshToken", "label": "Google OAuth2 : refresh_token (via « Se connecter avec Google »)", "secret": true, "required": false},
+                {"name": "authMode", "label": "Calendrier OAuth : mode (oauth2 = Google, microsoft = Microsoft 365)", "required": false},
+                {"name": "oauthClientId", "label": "OAuth2 (Google/Microsoft) : client_id", "required": false},
+                {"name": "oauthClientSecret", "label": "OAuth2 (Google/Microsoft) : client_secret", "secret": true, "required": false},
+                {"name": "oauthRefreshToken", "label": "OAuth2 : refresh_token (via « Se connecter avec Google/Microsoft »)", "secret": true, "required": false},
                 {"name": "calendarId", "label": "Google Calendar : calendarId (défaut primary)", "required": false}
             ]
         },
@@ -86,9 +88,9 @@ pub fn kind_schema() -> Value {
                 {"name": "smtpHost", "label": "Serveur SMTP", "required": true},
                 {"name": "smtpPort", "label": "Port SMTP (465)", "required": false},
                 {"name": "authMode", "label": "Mode d'authentification (password ou oauth2)", "required": false},
-                {"name": "oauthClientId", "label": "OAuth2 : client_id", "required": false},
-                {"name": "oauthClientSecret", "label": "OAuth2 : client_secret", "secret": true, "required": false},
-                {"name": "oauthRefreshToken", "label": "OAuth2 : refresh_token", "secret": true, "required": false},
+                {"name": "oauthClientId", "label": "OAuth2 (Google/Microsoft) : client_id", "required": false},
+                {"name": "oauthClientSecret", "label": "OAuth2 (Google/Microsoft) : client_secret", "secret": true, "required": false},
+                {"name": "oauthRefreshToken", "label": "OAuth2 : refresh_token (via le bouton de connexion)", "secret": true, "required": false},
                 {"name": "oauthTokenEndpoint", "label": "OAuth2 : endpoint token (défaut Google)", "required": false}
             ]
         },
@@ -107,6 +109,38 @@ pub fn kind_schema() -> Value {
             "fields": [
                 {"name": "token", "label": "Jeton d'accès Meta", "secret": true, "required": true},
                 {"name": "igUserId", "label": "Identifiant du compte Instagram Business", "required": true}
+            ]
+        },
+        {
+            "kind": "metaAds", "label": "Meta Ads (Facebook / Instagram Ads)", "description": "Performance publicitaire : insights (dépenses, impressions, clics, CTR, CPC) et campagnes via l'API Marketing de Meta.",
+            "fields": [
+                {"name": "token", "label": "Jeton d'accès Meta (avec accès aux ads)", "secret": true, "required": true},
+                {"name": "adAccountId", "label": "Identifiant du compte publicitaire (act_… ou chiffres)", "required": true},
+                {"name": "apiVersion", "label": "Version Graph API (défaut v20.0)", "required": false}
+            ]
+        },
+        {
+            "kind": "facebook", "label": "Facebook Page", "description": "Publier des messages sur une Page Facebook et lire ses statistiques via l'API Graph.",
+            "fields": [
+                {"name": "token", "label": "Jeton de Page Facebook", "secret": true, "required": true},
+                {"name": "pageId", "label": "Identifiant de la Page", "required": true}
+            ]
+        },
+        {
+            "kind": "hubspot", "label": "HubSpot CRM", "description": "Rechercher des contacts, lister les transactions et créer des contacts via l'API CRM HubSpot.",
+            "fields": [
+                {"name": "token", "label": "Jeton d'application privée HubSpot (pat-…)", "secret": true, "required": true}
+            ]
+        },
+        {
+            "kind": "xero", "label": "Xero (comptabilité)", "description": "Factures et contacts Xero via l'API Accounting (OAuth2 avec refresh_token).",
+            "fields": [
+                {"name": "clientId", "label": "Xero OAuth2 : client_id", "required": true},
+                {"name": "clientSecret", "label": "Xero OAuth2 : client_secret", "secret": true, "required": true},
+                {"name": "refreshToken", "label": "Xero OAuth2 : refresh_token", "secret": true, "required": true},
+                {"name": "tenantId", "label": "Xero : tenantId", "required": true},
+                {"name": "tokenEndpoint", "label": "Endpoint token (défaut https://identity.xero.com/connect/token)", "required": false},
+                {"name": "apiBase", "label": "Base API (défaut https://api.xero.com/api.xro/2.0)", "required": false}
             ]
         },
         {
@@ -135,6 +169,10 @@ pub fn kind_label(kind: &str) -> &'static str {
         "email" => "E-mail",
         "whatsapp" => "WhatsApp Business",
         "instagram" => "Instagram",
+        "metaAds" => "Meta Ads",
+        "facebook" => "Facebook Page",
+        "hubspot" => "HubSpot CRM",
+        "xero" => "Xero",
         "vm" => "VM / Serveur distant",
         _ => "Connecteur",
     }
@@ -837,6 +875,23 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
     if has("whatsapp") {
         defs.push(json!({"name": "whatsapp_send_message", "description": "Envoyer un message WhatsApp via Meta Cloud API.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
     }
+    if has("metaAds") {
+        defs.push(json!({"name": "meta_ads_insights", "description": "Lire les performances publicitaires Meta Ads (dépenses, impressions, clics, CTR, CPC, CPM, actions).", "inputSchema": {"type": "object", "properties": {"date_preset": {"type": "string", "description": "today, yesterday, last_7d, last_30d, this_month…"}, "level": {"type": "string", "description": "account, campaign, adset ou ad"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "meta_ads_campaigns", "description": "Lister les campagnes publicitaires Meta Ads avec leur statut et budget.", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
+    }
+    if has("facebook") {
+        defs.push(json!({"name": "facebook_page_info", "description": "Lire les informations de la Page Facebook (nom, abonnés, catégorie).", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "facebook_page_post", "description": "Publier un message sur la Page Facebook. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}, "connector": {"type": "string"}}, "required": ["message"]}}));
+    }
+    if has("hubspot") {
+        defs.push(json!({"name": "hubspot_contacts_search", "description": "Rechercher ou lister les contacts HubSpot CRM.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "hubspot_deals_list", "description": "Lister les transactions (deals) HubSpot CRM.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "hubspot_create_contact", "description": "Créer un contact HubSpot CRM. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"email": {"type": "string"}, "firstname": {"type": "string"}, "lastname": {"type": "string"}, "phone": {"type": "string"}, "company": {"type": "string"}, "connector": {"type": "string"}}, "required": ["email"]}}));
+    }
+    if has("xero") {
+        defs.push(json!({"name": "xero_invoices_list", "description": "Lister les factures Xero (numéro, contact, total, reste dû, statut, échéance).", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "xero_contacts_list", "description": "Lister les contacts Xero.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+    }
     if has("vm") {
         defs.push(json!({"name": "vm_status", "description": "État de la VM/serveur distant (OS, uptime, disque, CPU/RAM).", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
         defs.push(json!({"name": "vm_exec", "description": "Exécuter une commande shell sur la VM/serveur distant en SSH. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "timeout_s": {"type": "number"}, "connector": {"type": "string"}}, "required": ["command"]}}));
@@ -867,6 +922,15 @@ pub fn is_connector_tool(name: &str) -> bool {
             | "calendar_upcoming"
             | "calendar_add_event"
             | "calendar_delete_event"
+            | "meta_ads_insights"
+            | "meta_ads_campaigns"
+            | "facebook_page_info"
+            | "facebook_page_post"
+            | "hubspot_contacts_search"
+            | "hubspot_deals_list"
+            | "hubspot_create_contact"
+            | "xero_invoices_list"
+            | "xero_contacts_list"
             | "vm_status"
             | "vm_exec"
             | "vm_upload"
@@ -1124,6 +1188,99 @@ async fn run_ssh(
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn ms_graph_naive(raw: &str) -> String {
+    let rfc = to_rfc3339_local(raw);
+    chrono::DateTime::parse_from_rfc3339(&rfc)
+        .map(|d| {
+            d.with_timezone(&chrono::Utc)
+                .format("%Y-%m-%dT%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|_| raw.trim().trim_end_matches('Z').to_string())
+}
+
+async fn xero_access_token(row: &Value) -> Option<String> {
+    let id = row
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let key = format!("xero:{id}");
+    if let Some((tok, exp)) = google_tokens().lock().await.get(&key).cloned() {
+        if exp > crate::models::now_ms() {
+            return Some(tok);
+        }
+    }
+    let client_id = cfg_str(row, "clientId");
+    let client_secret = secret_value(&id, "clientSecret")?;
+    let refresh = secret_value(&id, "refreshToken")?;
+    if client_id.is_empty() || refresh.is_empty() {
+        return None;
+    }
+    let mut endpoint = cfg_str(row, "tokenEndpoint");
+    if endpoint.is_empty() {
+        endpoint = "https://identity.xero.com/connect/token".to_string();
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .ok()?;
+    let resp = client
+        .post(&endpoint)
+        .basic_auth(&client_id, Some(&client_secret))
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+        ])
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: Value = resp.json().await.ok()?;
+    let token = v.get("access_token")?.as_str()?.to_string();
+    if let Some(rotated) = v
+        .get("refresh_token")
+        .and_then(|r| r.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let _ = crate::secrets::set_secret(&format!("connector:{id}:refreshToken"), rotated);
+    }
+    let expires = v
+        .get("expires_in")
+        .and_then(|e| e.as_i64())
+        .unwrap_or(1800)
+        .clamp(60, 3600);
+    google_tokens().lock().await.insert(
+        key,
+        (
+            token.clone(),
+            crate::models::now_ms() + (expires - 60) * 1000,
+        ),
+    );
+    Some(token)
+}
+
+fn facebook_base(row: &Value) -> String {
+    let v = cfg_str(row, "apiVersion");
+    if v.is_empty() {
+        "v20.0".to_string()
+    } else {
+        v
+    }
+}
+
+fn meta_ad_account(row: &Value) -> String {
+    let raw = cfg_str(row, "adAccountId");
+    let raw = raw.trim();
+    if raw.starts_with("act_") {
+        raw.to_string()
+    } else {
+        format!("act_{raw}")
+    }
 }
 
 pub async fn call_tool(
@@ -1429,6 +1586,53 @@ pub async fn call_tool(
             let now = chrono::Utc::now();
             let start = now.to_rfc3339();
             let end = (now + chrono::Duration::days(days)).to_rfc3339();
+            let ms_cal = cfg_str(row, "authMode").eq_ignore_ascii_case("microsoft")
+                || cfg_str(row, "oauthProvider").eq_ignore_ascii_case("microsoft");
+            if ms_cal {
+                let token = google_access_token(row)
+                    .await
+                    .ok_or("Jeton Microsoft Calendar indisponible (reconnectez le connecteur).")?;
+                let resp = http
+                    .get("https://graph.microsoft.com/v1.0/me/calendarView")
+                    .query(&[
+                        ("startDateTime", start.as_str()),
+                        ("endDateTime", end.as_str()),
+                        ("$select", "id,subject,start,end,location,bodyPreview"),
+                        ("$orderby", "start/dateTime"),
+                        ("$top", "50"),
+                    ])
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Microsoft Calendar : {e}"))?;
+                let status = resp.status();
+                let v: Value = resp.json().await.unwrap_or(Value::Null);
+                if !status.is_success() {
+                    return Err(format!(
+                        "Microsoft Calendar HTTP {} : {}",
+                        status.as_u16(),
+                        truncate_chars(&v.to_string(), 200)
+                    ));
+                }
+                let items: Vec<Value> = v["value"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|e| {
+                                json!({
+                                    "summary": e["subject"],
+                                    "start": e["start"]["dateTime"],
+                                    "end": e["end"]["dateTime"],
+                                    "location": e["location"]["displayName"],
+                                    "description": truncate_chars(e["bodyPreview"].as_str().unwrap_or(""), 300),
+                                    "uid": e["id"]
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return Ok(json!({"items": items, "days": days, "source": "microsoft"}));
+            }
             if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
                 || secret_value(id, "oauthRefreshToken").is_some()
             {
@@ -1548,6 +1752,49 @@ pub async fn call_tool(
             }
             let end_raw = args.get("end").and_then(|v| v.as_str()).unwrap_or("");
             let notes = args.get("notes").and_then(|v| v.as_str()).unwrap_or("");
+            let ms_cal = cfg_str(row, "authMode").eq_ignore_ascii_case("microsoft")
+                || cfg_str(row, "oauthProvider").eq_ignore_ascii_case("microsoft");
+            if ms_cal {
+                let token = google_access_token(row)
+                    .await
+                    .ok_or("Jeton Microsoft Calendar indisponible (reconnectez le connecteur).")?;
+                let start_dt = ms_graph_naive(start_raw);
+                let end_dt = if end_raw.trim().is_empty() {
+                    chrono::NaiveDateTime::parse_from_str(&start_dt, "%Y-%m-%dT%H:%M:%S")
+                        .map(|n| {
+                            (n + chrono::Duration::hours(1))
+                                .format("%Y-%m-%dT%H:%M:%S")
+                                .to_string()
+                        })
+                        .unwrap_or_else(|_| start_dt.clone())
+                } else {
+                    ms_graph_naive(end_raw)
+                };
+                let resp = http
+                    .post("https://graph.microsoft.com/v1.0/me/events")
+                    .bearer_auth(&token)
+                    .json(&json!({
+                        "subject": title,
+                        "body": {"contentType": "text", "content": notes},
+                        "start": {"dateTime": start_dt, "timeZone": "UTC"},
+                        "end": {"dateTime": end_dt, "timeZone": "UTC"}
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Microsoft Calendar : {e}"))?;
+                let status = resp.status();
+                let v: Value = resp.json().await.unwrap_or(Value::Null);
+                if !status.is_success() {
+                    return Err(format!(
+                        "Microsoft Calendar HTTP {} : {}",
+                        status.as_u16(),
+                        truncate_chars(&v.to_string(), 200)
+                    ));
+                }
+                return Ok(
+                    json!({"added": true, "title": title, "start": start_dt, "uid": v["id"], "url": v["webLink"], "source": "microsoft"}),
+                );
+            }
             if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
                 || secret_value(id, "oauthRefreshToken").is_some()
             {
@@ -1646,6 +1893,29 @@ pub async fn call_tool(
                 .trim();
             if uid.is_empty() {
                 return Err("UID d'événement manquant.".into());
+            }
+            let ms_cal = cfg_str(row, "authMode").eq_ignore_ascii_case("microsoft")
+                || cfg_str(row, "oauthProvider").eq_ignore_ascii_case("microsoft");
+            if ms_cal {
+                let token = google_access_token(row)
+                    .await
+                    .ok_or("Jeton Microsoft Calendar indisponible.")?;
+                let resp = http
+                    .delete(format!(
+                        "https://graph.microsoft.com/v1.0/me/events/{}",
+                        urlencoding_simple(uid)
+                    ))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Microsoft Calendar : {e}"))?;
+                if !resp.status().is_success() && resp.status().as_u16() != 404 {
+                    return Err(format!(
+                        "Microsoft Calendar HTTP {}",
+                        resp.status().as_u16()
+                    ));
+                }
+                return Ok(json!({"deleted": true, "uid": uid, "source": "microsoft"}));
             }
             if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
                 || secret_value(id, "oauthRefreshToken").is_some()
@@ -1910,6 +2180,352 @@ pub async fn call_tool(
             }
             Ok(json!({"published": true, "mediaId": v2["id"]}))
         }
+        "meta_ads_insights" => {
+            let row = choose(&rows, "metaAds", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Meta Ads manquant.")?;
+            let acct = meta_ad_account(row);
+            let ver = facebook_base(row);
+            let preset = args
+                .get("date_preset")
+                .and_then(|v| v.as_str())
+                .unwrap_or("last_7d");
+            let preset = match preset {
+                "today" | "yesterday" | "last_7d" | "last_14d" | "last_30d" | "this_month"
+                | "last_month" | "maximum" => preset,
+                _ => "last_7d",
+            };
+            let level = args
+                .get("level")
+                .and_then(|v| v.as_str())
+                .unwrap_or("account");
+            let level = match level {
+                "account" | "campaign" | "adset" | "ad" => level,
+                _ => "account",
+            };
+            let resp = http
+                .get(format!("https://graph.facebook.com/{ver}/{acct}/insights"))
+                .query(&[
+                    (
+                        "fields",
+                        "spend,impressions,clicks,ctr,cpc,cpm,reach,actions",
+                    ),
+                    ("date_preset", preset),
+                    ("level", level),
+                    ("limit", "50"),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("Meta Ads : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || v.get("error").is_some() {
+                return Err(format!(
+                    "Meta Ads HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            Ok(
+                json!({"items": v["data"], "datePreset": preset, "level": level, "account": acct, "paging": v["paging"]}),
+            )
+        }
+        "meta_ads_campaigns" => {
+            let row = choose(&rows, "metaAds", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Meta Ads manquant.")?;
+            let acct = meta_ad_account(row);
+            let ver = facebook_base(row);
+            let resp = http
+                .get(format!("https://graph.facebook.com/{ver}/{acct}/campaigns"))
+                .query(&[
+                    ("fields", "id,name,status,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time"),
+                    ("limit", "100"),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("Meta Ads : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || v.get("error").is_some() {
+                return Err(format!(
+                    "Meta Ads HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            Ok(json!({"items": v["data"], "account": acct}))
+        }
+        "facebook_page_info" => {
+            let row = choose(&rows, "facebook", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Facebook manquant.")?;
+            let page = cfg_str(row, "pageId");
+            let ver = facebook_base(row);
+            let resp = http
+                .get(format!("https://graph.facebook.com/{ver}/{page}"))
+                .query(&[
+                    ("fields", "id,name,category,fan_count,followers_count,link"),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("Facebook : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || v.get("error").is_some() {
+                return Err(format!(
+                    "Facebook HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            Ok(v)
+        }
+        "facebook_page_post" => {
+            let row = choose(&rows, "facebook", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Facebook manquant.")?;
+            let page = cfg_str(row, "pageId");
+            let ver = facebook_base(row);
+            let message = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            if message.trim().is_empty() {
+                return Err("Message manquant.".into());
+            }
+            let resp = http
+                .post(format!("https://graph.facebook.com/{ver}/{page}/feed"))
+                .form(&[("message", message), ("access_token", token.as_str())])
+                .send()
+                .await
+                .map_err(|e| format!("Facebook : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || v.get("error").is_some() {
+                return Err(format!(
+                    "Facebook HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            Ok(json!({"published": true, "id": v["id"]}))
+        }
+        "hubspot_contacts_search" => {
+            let row = choose(&rows, "hubspot", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton HubSpot manquant.")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20)
+                .clamp(1, 100);
+            let mut body = json!({
+                "limit": limit,
+                "properties": ["firstname", "lastname", "email", "phone", "company", "lifecyclestage", "hs_lead_status"]
+            });
+            if let Some(q) = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                body["query"] = json!(q);
+            }
+            let resp = http
+                .post("https://api.hubapi.com/crm/v3/objects/contacts/search")
+                .bearer_auth(&token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("HubSpot : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "HubSpot HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            let items: Vec<Value> = v["results"]
+                .as_array()
+                .map(|arr| arr.iter().map(|c| json!({"id": c["id"], "properties": c["properties"], "url": format!("https://app.hubspot.com/contacts/0/contact/{}", c["id"].as_str().unwrap_or(""))})).collect())
+                .unwrap_or_default();
+            Ok(json!({"items": items, "total": v["total"]}))
+        }
+        "hubspot_deals_list" => {
+            let row = choose(&rows, "hubspot", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton HubSpot manquant.")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20)
+                .clamp(1, 100)
+                .to_string();
+            let resp = http
+                .get("https://api.hubapi.com/crm/v3/objects/deals")
+                .query(&[
+                    ("limit", limit.as_str()),
+                    (
+                        "properties",
+                        "dealname,amount,dealstage,pipeline,closedate,dealtype,hs_priority",
+                    ),
+                ])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("HubSpot : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "HubSpot HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            let items: Vec<Value> = v["results"]
+                .as_array()
+                .map(|arr| arr.iter().map(|d| json!({"id": d["id"], "properties": d["properties"], "createdAt": d["createdAt"], "updatedAt": d["updatedAt"]})).collect())
+                .unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "hubspot_create_contact" => {
+            let row = choose(&rows, "hubspot", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton HubSpot manquant.")?;
+            let email = args
+                .get("email")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if email.is_empty() {
+                return Err("E-mail du contact requis.".into());
+            }
+            let mut props = serde_json::Map::new();
+            props.insert("email".into(), json!(email));
+            for key in ["firstname", "lastname", "phone", "company"] {
+                if let Some(v) = args
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    props.insert(key.into(), json!(v));
+                }
+            }
+            let resp = http
+                .post("https://api.hubapi.com/crm/v3/objects/contacts")
+                .bearer_auth(&token)
+                .json(&json!({"properties": Value::Object(props)}))
+                .send()
+                .await
+                .map_err(|e| format!("HubSpot : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "HubSpot HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            Ok(json!({"created": true, "id": v["id"], "properties": v["properties"]}))
+        }
+        "xero_invoices_list" => {
+            let row = choose(&rows, "xero", wanted)?;
+            let token = xero_access_token(row).await.ok_or(
+                "Jeton Xero indisponible (vérifiez client_id, client_secret, refresh_token).",
+            )?;
+            let tenant = cfg_str(row, "tenantId");
+            let base = {
+                let b = cfg_str(row, "apiBase");
+                if b.is_empty() {
+                    "https://api.xero.com/api.xro/2.0".to_string()
+                } else {
+                    b
+                }
+            };
+            let resp = http
+                .get(format!("{}/Invoices", base.trim_end_matches('/')))
+                .header("Xero-tenant-id", &tenant)
+                .header("Accept", "application/json")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Xero : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "Xero HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20)
+                .clamp(1, 100) as usize;
+            let items: Vec<Value> = v["Invoices"]
+                .as_array()
+                .map(|arr| arr.iter().take(limit).map(|inv| json!({
+                    "id": inv["InvoiceID"], "number": inv["InvoiceNumber"], "type": inv["Type"],
+                    "contact": inv["Contact"]["Name"], "status": inv["Status"],
+                    "total": inv["Total"], "amountDue": inv["AmountDue"], "currency": inv["CurrencyCode"],
+                    "date": inv["Date"], "dueDate": inv["DueDate"], "reference": inv["Reference"]
+                })).collect())
+                .unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "xero_contacts_list" => {
+            let row = choose(&rows, "xero", wanted)?;
+            let token = xero_access_token(row)
+                .await
+                .ok_or("Jeton Xero indisponible.")?;
+            let tenant = cfg_str(row, "tenantId");
+            let base = {
+                let b = cfg_str(row, "apiBase");
+                if b.is_empty() {
+                    "https://api.xero.com/api.xro/2.0".to_string()
+                } else {
+                    b
+                }
+            };
+            let resp = http
+                .get(format!("{}/Contacts", base.trim_end_matches('/')))
+                .header("Xero-tenant-id", &tenant)
+                .header("Accept", "application/json")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Xero : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "Xero HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 250)
+                ));
+            }
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(50)
+                .clamp(1, 100) as usize;
+            let items: Vec<Value> = v["Contacts"]
+                .as_array()
+                .map(|arr| arr.iter().take(limit).map(|c| json!({
+                    "id": c["ContactID"], "name": c["Name"], "email": c["EmailAddress"],
+                    "status": c["ContactStatus"], "phones": c["Phones"], "isCustomer": c["IsCustomer"]
+                })).collect())
+                .unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
         "vm_status" => {
             let row = choose(&rows, "vm", wanted)?;
             let remote_dir = cfg_str(row, "remoteDir");
@@ -2137,6 +2753,100 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             let items = parse_feed(&text, 50);
             Ok(format!("{} élément(s) détecté(s)", items.len()))
         }
+        "metaAds" => {
+            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let acct = meta_ad_account(&row);
+            let ver = facebook_base(&row);
+            let resp = http
+                .get(format!("https://graph.facebook.com/{ver}/{acct}"))
+                .query(&[
+                    ("fields", "id,name,account_status,currency"),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if status.is_success() && v.get("name").is_some() {
+                Ok(format!(
+                    "Compte Meta Ads connecté : {}",
+                    v["name"].as_str().unwrap_or(&acct)
+                ))
+            } else {
+                Err(format!(
+                    "Meta Ads HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 160)
+                ))
+            }
+        }
+        "facebook" => {
+            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let page = cfg_str(&row, "pageId");
+            let ver = facebook_base(&row);
+            let resp = http
+                .get(format!("https://graph.facebook.com/{ver}/{page}"))
+                .query(&[("fields", "id,name"), ("access_token", token.as_str())])
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if status.is_success() && v.get("name").is_some() {
+                Ok(format!(
+                    "Page Facebook connectée : {}",
+                    v["name"].as_str().unwrap_or("")
+                ))
+            } else {
+                Err(format!(
+                    "Facebook HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 160)
+                ))
+            }
+        }
+        "hubspot" => {
+            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let resp = http
+                .get("https://api.hubapi.com/crm/v3/objects/contacts?limit=1")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if resp.status().is_success() {
+                Ok("HubSpot CRM connecté".into())
+            } else {
+                Err(format!("HubSpot HTTP {}", resp.status().as_u16()))
+            }
+        }
+        "xero" => {
+            let token = xero_access_token(&row)
+                .await
+                .ok_or("Jeton Xero indisponible")?;
+            let tenant = cfg_str(&row, "tenantId");
+            let base = {
+                let b = cfg_str(&row, "apiBase");
+                if b.is_empty() {
+                    "https://api.xero.com/api.xro/2.0".to_string()
+                } else {
+                    b
+                }
+            };
+            let resp = http
+                .get(format!("{}/Organisation", base.trim_end_matches('/')))
+                .header("Xero-tenant-id", &tenant)
+                .header("Accept", "application/json")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if resp.status().is_success() {
+                Ok("Xero connecté".into())
+            } else {
+                Err(format!("Xero HTTP {}", resp.status().as_u16()))
+            }
+        }
         "vm" => {
             let out = run_ssh(
                 store.path.parent().unwrap_or(Path::new(".")),
@@ -2154,6 +2864,14 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
         }
         "calendar" => {
             let id = row["id"].as_str().unwrap_or("");
+            if cfg_str(&row, "authMode").eq_ignore_ascii_case("microsoft")
+                || cfg_str(&row, "oauthProvider").eq_ignore_ascii_case("microsoft")
+            {
+                return match google_access_token(&row).await {
+                    Some(_) => Ok("Microsoft Calendar OAuth2 connecté".into()),
+                    None => Err("Jeton Microsoft Calendar indisponible".into()),
+                };
+            }
             if cfg_str(&row, "authMode").eq_ignore_ascii_case("oauth2")
                 || secret_value(id, "oauthRefreshToken").is_some()
             {
@@ -2476,6 +3194,10 @@ mod tests {
             "email",
             "whatsapp",
             "instagram",
+            "metaAds",
+            "facebook",
+            "hubspot",
+            "xero",
             "vm",
         ] {
             assert!(kinds.iter().any(|x| x == k), "missing {k}");
@@ -2486,6 +3208,12 @@ mod tests {
         );
         assert_eq!(secret_fields("github"), &["token"]);
         assert!(is_connector_tool("email_send"));
+        assert!(is_connector_tool("meta_ads_insights"));
+        assert!(is_connector_tool("hubspot_contacts_search"));
+        assert!(is_connector_tool("xero_invoices_list"));
+        assert!(is_connector_tool("facebook_page_post"));
+        assert_eq!(secret_fields("metaAds"), &["token"]);
+        assert_eq!(secret_fields("xero"), &["clientSecret", "refreshToken"]);
         assert!(!is_connector_tool("read_file"));
     }
 }

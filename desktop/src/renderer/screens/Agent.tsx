@@ -85,6 +85,7 @@ export function Agent() {
   const [dictating, setDictating] = useState(false);
   const [voiceMode, setVoiceMode] = useState(false);
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const voiceModeRef = useRef(false);
   const listeningRef = useRef(false);
   const listenOnceRef = useRef<() => Promise<void>>(async () => undefined);
@@ -200,20 +201,29 @@ export function Agent() {
     if (listeningRef.current || !voiceModeRef.current) return;
     listeningRef.current = true;
     setListening(true);
+    let handedOff = false;
     try {
-      const r = await call<{ text: string }>("voice.listen", { seconds: 5 }, { quiet: true });
+      // Continuous listening with silence detection: stops ~1 s after speech ends (or after 7 s of silence).
+      const r = await call<{ text: string }>("voice.listen", { seconds: 20, vad: true }, { quiet: true });
       const text = (r.text || "").trim();
-      if (text && voiceModeRef.current) await send(text);
+      if (text && voiceModeRef.current) {
+        handedOff = true;
+        await send(text);
+      }
     } catch (e) {
       pushToast({ tone: "danger", title: (e as Error).message }, 5000);
-      if (voiceModeRef.current) {
-        setTimeout(() => {
-          if (voiceModeRef.current) void listenOnceRef.current();
-        }, 1500);
-      }
+      handedOff = true;
+      setTimeout(() => {
+        if (voiceModeRef.current) void listenOnceRef.current();
+      }, 1500);
     } finally {
       listeningRef.current = false;
       setListening(false);
+      if (!handedOff && voiceModeRef.current) {
+        setTimeout(() => {
+          if (voiceModeRef.current) void listenOnceRef.current();
+        }, 250);
+      }
     }
   };
   listenOnceRef.current = listenOnce;
@@ -226,6 +236,8 @@ export function Agent() {
       setStatusLine(t("Écoute…"));
       void listenOnceRef.current();
     } else {
+      void call("voice.stopSpeak", {}, { quiet: true }).catch(() => undefined);
+      setSpeaking(false);
       setStatusLine("");
     }
   };
@@ -237,13 +249,16 @@ export function Agent() {
       if (latest && latest.status === "completed" && latest.result) {
         const text = latest.result;
         void (async () => {
+          setSpeaking(true);
           try {
             await call("voice.speak", { text: text.slice(0, 1200) }, { quiet: true });
           } catch (e) {
             pushToast({ tone: "danger", title: (e as Error).message }, 5000);
+          } finally {
+            setSpeaking(false);
           }
           if (voiceModeRef.current) {
-            await new Promise((r) => setTimeout(r, 400));
+            await new Promise((r) => setTimeout(r, 250));
             void listenOnceRef.current();
           }
         })();
@@ -420,10 +435,10 @@ export function Agent() {
                   type="button"
                   onClick={toggleVoiceMode}
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 disabled:opacity-50 ${voiceMode ? "bg-accent/15 font-medium text-accent-ink" : "bg-ink/5 text-ink-2 hover:text-ink"}`}
-                  title={t("Conversation vocale mains libres : écoute 5 s, envoie à l'agent, lit la réponse puis réécoute.")}
+                  title={t("Conversation vocale continue : détection de silence, envoi à l'agent, lecture de la réponse (interruptible) puis réécoute automatique.")}
                 >
                   <Volume2 className="size-3.5" aria-hidden />
-                  {voiceMode ? (listening ? t("Écoute…") : t("Mode vocal actif")) : t("Mode vocal")}
+                  {voiceMode ? (speaking ? t("Lecture… (cliquer pour couper)") : listening ? t("Écoute…") : t("Mode vocal actif")) : t("Mode vocal")}
                 </button>
                 <button type="button" onClick={() => void dictate()} disabled={dictating || voiceMode} className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2.5 py-1 text-ink-2 hover:text-ink disabled:opacity-50">
                   <Mic className="size-3.5" aria-hidden />

@@ -1,6 +1,6 @@
 [package]
 name = "wroom"
-version = "0.8.0"
+version = "0.9.0"
 description = "Wroom — studio IA local-first : images, vidéos, chat et employés IA"
 authors = ["actionazero"]
 edition = "2021"
@@ -37,3 +37,5 @@ libc = "0.2"
 rusqlite = "0.44"
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
+web-push = { version = "0.11", default-features = false, features = ["hyper-client"] }
+p256 = { version = "0.13", features = ["ecdsa"] }

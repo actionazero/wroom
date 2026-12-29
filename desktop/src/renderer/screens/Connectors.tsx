@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
-import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, SkillTool, VoiceStatus } from "@shared/agent";
+import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
 import { pushToast, useUi } from "../lib/store";
@@ -20,20 +20,20 @@ interface ConnectorForm {
 function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boolean; kinds: ConnectorKind[]; initial: ConnectorForm; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState<ConnectorForm>(initial);
   const [busy, setBusy] = useState(false);
-  const [oauthBusy, setOauthBusy] = useState(false);
+  const [oauthBusy, setOauthBusy] = useState<"google" | "microsoft" | null>(null);
   const schema = kinds.find((k) => k.kind === form.kind);
 
-  const oauthGoogle = async () => {
+  const oauth = async (provider: "google" | "microsoft") => {
     if (!form.id) return;
-    setOauthBusy(true);
+    setOauthBusy(provider);
     try {
-      await call("connector.oauthGoogle", { id: form.id });
-      pushToast({ tone: "ok", title: t("Connexion Google réussie") }, 4000);
+      await call(provider === "google" ? "connector.oauthGoogle" : "connector.oauthMicrosoft", { id: form.id });
+      pushToast({ tone: "ok", title: provider === "google" ? t("Connexion Google réussie") : t("Connexion Microsoft réussie") }, 4000);
       onSaved();
     } catch (e) {
       pushToast({ tone: "danger", title: (e as Error).message }, 7000);
     } finally {
-      setOauthBusy(false);
+      setOauthBusy(null);
     }
   };
 
@@ -125,11 +125,16 @@ function ConnectorDialog({ open, kinds, initial, onClose, onSaved }: { open: boo
         ))}
         {form.id && (form.kind === "email" || form.kind === "calendar") && (
           <div className="rounded-[12px] bg-ink/5 p-3 text-sm">
-            <div className="font-medium text-ink">{t("Connexion Google OAuth2")}</div>
-            <p className="mt-1 text-xs text-ink-2">{t("Enregistrez d'abord le client_id et le client_secret, puis connectez-vous : Wroom ouvre le navigateur et récupère le refresh_token automatiquement.")}</p>
-            <Button size="sm" variant="secondary" icon={<Globe className="size-3.5" />} loading={oauthBusy} onClick={() => void oauthGoogle()} className="mt-2">
-              {t("Se connecter avec Google")}
-            </Button>
+            <div className="font-medium text-ink">{t("Connexion OAuth2 (Google / Microsoft)")}</div>
+            <p className="mt-1 text-xs text-ink-2">{t("Enregistrez d'abord le client_id et le client_secret, puis connectez-vous : Wroom ouvre le navigateur et récupère le refresh_token automatiquement. Pour Microsoft, ajoutez http://localhost comme URI de redirection dans l'application Azure.")}</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" icon={<Globe className="size-3.5" />} loading={oauthBusy === "google"} disabled={!!oauthBusy} onClick={() => void oauth("google")}>
+                {t("Se connecter avec Google")}
+              </Button>
+              <Button size="sm" variant="secondary" icon={<Globe className="size-3.5" />} loading={oauthBusy === "microsoft"} disabled={!!oauthBusy} onClick={() => void oauth("microsoft")}>
+                {t("Se connecter avec Microsoft")}
+              </Button>
+            </div>
           </div>
         )}
         <label className="flex items-center gap-2 text-sm text-ink-2">
@@ -348,6 +353,64 @@ function SkillDialog({ open, onClose, onSaved }: { open: boolean; onClose: () =>
   );
 }
 
+function MemoryDialog({ open, initial, onClose, onSaved }: { open: boolean; initial: { id?: number; text: string; tags: string }; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setForm(initial);
+      setError(null);
+    }
+  }, [open, initial]);
+
+  const save = async () => {
+    if (!form.text.trim()) {
+      setError(t("Le texte du souvenir est requis."));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (form.id) await call("memory.update", { id: form.id, text: form.text.trim(), tags: form.tags.trim() });
+      else await call("memory.add", { text: form.text.trim(), tags: form.tags.trim() });
+      pushToast({ tone: "ok", title: t("Souvenir enregistré") }, 2500);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={form.id ? t("Modifier le souvenir") : t("Nouveau souvenir")}
+      width={520}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Annuler")}</Button>
+          <Button icon={<Save className="size-4" />} loading={busy} onClick={() => void save()}>{t("Enregistrer")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Field label={t("Souvenir")} htmlFor="memory-text">
+          <textarea id="memory-text" rows={5} value={form.text} onChange={(e) => setForm({ ...form, text: e.target.value })} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+        </Field>
+        <Field label={t("Tags (séparés par des virgules)")} htmlFor="memory-tags">
+          <TextInput id="memory-tags" value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} placeholder="préférences, travail…" />
+        </Field>
+        {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
 function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; onSettings: (s: AgentSettings) => void }) {
   const api = useUi((s) => s.snap?.api);
   const [browser, setBrowser] = useState<BrowserStatus | null>(null);
@@ -365,6 +428,8 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [downloadingPiper, setDownloadingPiper] = useState(false);
   const [tunnel, setTunnel] = useState<{ running: boolean; url?: string; kind?: string; note?: string; hasCloudflared?: boolean; hasTailscale?: boolean } | null>(null);
   const [busyTunnel, setBusyTunnel] = useState(false);
+  const [service, setService] = useState<ServiceStatus | null>(null);
+  const [busyService, setBusyService] = useState(false);
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -433,7 +498,33 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const refresh = useCallback(async () => {
     call<BrowserStatus>("browser.status", {}, { quiet: true }).then(setBrowser, () => undefined);
     call<VoiceStatus>("voice.status", {}, { quiet: true }).then(setVoice, () => undefined);
+    call<ServiceStatus>("agent.serviceStatus", {}, { quiet: true }).then(setService, () => undefined);
   }, []);
+
+  const installService = async () => {
+    setBusyService(true);
+    try {
+      const r = await call<{ message?: string; status?: ServiceStatus }>("agent.serviceInstall", {});
+      if (r.status) setService(r.status);
+      pushToast({ tone: "ok", title: t("Service 24/7 activé"), body: r.message }, 7000);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 7000);
+    } finally {
+      setBusyService(false);
+    }
+  };
+  const uninstallService = async () => {
+    setBusyService(true);
+    try {
+      const r = await call<{ message?: string; status?: ServiceStatus }>("agent.serviceUninstall", {});
+      if (r.status) setService(r.status);
+      pushToast({ tone: "ok", title: t("Service 24/7 désactivé"), body: r.message }, 4000);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 7000);
+    } finally {
+      setBusyService(false);
+    }
+  };
 
   useEffect(() => {
     void refresh();
@@ -610,6 +701,27 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         {listenText && <p className="mt-2 rounded-[10px] bg-ink/5 px-3 py-2 text-sm text-ink">{listenText}</p>}
       </section>
 
+      <section className="glass-card rounded-lg p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-md font-semibold text-ink">{t("Service 24/7 en arrière-plan")}</h2>
+            <p className="mt-1 text-sm text-ink-2">{t("Service systemd utilisateur (Wroom --background, fenêtre masquée) : l'agent, les automatisations, le heartbeat et les webhooks continuent de tourner même quand la fenêtre est fermée, et redémarrent à l'ouverture de session. Relancez Wroom ou exécutez « wroom --background » pour basculer immédiatement.")}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {service?.installed && <Pill tone="ok">{service?.enabled ? t("Activé au démarrage") : t("Installé")}</Pill>}
+            {service?.active && <Pill tone="ok">{t("En cours")}</Pill>}
+            {service?.background && <Pill tone="neutral">{t("Mode service")}</Pill>}
+            {service?.installed ? (
+              <Button size="sm" variant="ghost" loading={busyService} onClick={() => void uninstallService()}>{t("Désactiver le service")}</Button>
+            ) : (
+              <Button size="sm" loading={busyService} onClick={() => void installService()}>{t("Activer le service 24/7")}</Button>
+            )}
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
+          </div>
+        </div>
+        {service?.unitPath && <p className="mt-2 break-all font-mono text-xs text-ink-3">{service.unitPath}</p>}
+      </section>
+
       {draft && (
         <section className="glass-card rounded-lg p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -672,6 +784,33 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
               <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />
             </Field>
+            <Field label={t("Nom de l'assistant")} htmlFor="set-assistant-name">
+              <TextInput id="set-assistant-name" value={draft.assistantName} onChange={(e) => setDraft({ ...draft, assistantName: e.target.value })} placeholder="Wroom" maxLength={60} />
+            </Field>
+            <Field label={t("Personnalité / style de l'assistant (optionnel)")} htmlFor="set-assistant-personality">
+              <TextInput id="set-assistant-personality" value={draft.assistantPersonality} onChange={(e) => setDraft({ ...draft, assistantPersonality: e.target.value })} placeholder={t("Ex. direct, chaleureux, vouvoiement, réponses courtes…")} maxLength={1500} />
+            </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Notifications push PWA (Web Push)")}</div>
+                <div className="text-xs text-ink-2">{t("Envoyer les résultats des exécutions sur les appareils où la PWA a autorisé les notifications, même application fermée (HTTPS ou localhost requis).")}</div>
+              </div>
+              <Switch label={t("Notifications push PWA (Web Push)")} checked={draft.notifyPush} onChange={(v) => setDraft({ ...draft, notifyPush: v })} />
+            </div>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Notifier via Telegram")}</div>
+                <div className="text-xs text-ink-2">{t("Envoie le résultat aux connecteurs Telegram activés (premier chat autorisé).")}</div>
+              </div>
+              <Switch label={t("Notifier via Telegram")} checked={draft.notifyTelegram} onChange={(v) => setDraft({ ...draft, notifyTelegram: v })} />
+            </div>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Notifier via WhatsApp")}</div>
+                <div className="text-xs text-ink-2">{t("Envoie le résultat au destinataire par défaut des connecteurs WhatsApp activés.")}</div>
+              </div>
+              <Switch label={t("Notifier via WhatsApp")} checked={draft.notifyWhatsapp} onChange={(v) => setDraft({ ...draft, notifyWhatsapp: v })} />
+            </div>
             <div className="flex items-end gap-3">
               <div className="flex-1">
                 <div className="text-sm font-medium text-ink">{t("Réflexion mémoire automatique")}</div>
@@ -754,6 +893,7 @@ export function Connectors() {
   const [skills, setSkills] = useState<SkillTool[]>([]);
   const [memories, setMemories] = useState<{ id: number; text: string; tags: string; ts: number; embedded?: boolean }[]>([]);
   const [skillDialog, setSkillDialog] = useState(false);
+  const [memoryDialog, setMemoryDialog] = useState<{ id?: number; text: string; tags: string } | null>(null);
   const [settings, setSettings] = useState<AgentSettings | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ type: "connector" | "mcp" | "skill" | "memory"; id: string; label: string } | null>(null);
   const [filter, setFilter] = useState("");
@@ -871,7 +1011,7 @@ export function Connectors() {
         ) : tab === "connectors" ? (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="min-w-0 flex-1 text-sm text-ink-2">{t("E-mail, calendrier, Telegram, GitHub, Notion, RSS, webhooks, WhatsApp Business…")}</p>
+              <p className="min-w-0 flex-1 text-sm text-ink-2">{t("E-mail, calendrier, Telegram, GitHub, Notion, RSS, webhooks, WhatsApp, Instagram, Meta Ads, HubSpot, Xero…")}</p>
               <Button size="sm" icon={<Plus className="size-4" />} onClick={newConnector}>{t("Nouveau connecteur")}</Button>
             </div>
             {connectors.length === 0 ? (
@@ -984,9 +1124,12 @@ export function Connectors() {
             </section>
 
             <section className="glass-card rounded-lg p-5">
-              <div>
-                <h2 className="text-md font-semibold text-ink">{t("Mémoire long terme")}</h2>
-                <p className="mt-1 text-sm text-ink-2">{t("Souvenirs enregistrés par l'agent (memory_save) et retrouvés par recherche sémantique si le modèle d'embeddings Ollama est disponible, sinon par mots-clés.")}</p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-md font-semibold text-ink">{t("Mémoire long terme")}</h2>
+                  <p className="mt-1 text-sm text-ink-2">{t("Souvenirs enregistrés par l'agent (memory_save), modifiables et retrouvés par recherche sémantique si le modèle d'embeddings Ollama est disponible, sinon par mots-clés.")}</p>
+                </div>
+                <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setMemoryDialog({ text: "", tags: "" })}>{t("Ajouter un souvenir")}</Button>
               </div>
               {memories.length === 0 ? (
                 <p className="mt-3 text-sm text-ink-3">{t("Aucun souvenir enregistré.")}</p>
@@ -998,6 +1141,7 @@ export function Connectors() {
                         <p className="whitespace-pre-wrap text-sm text-ink">{m.text}</p>
                         <p className="mt-0.5 text-xs text-ink-3">{m.tags ? `${m.tags} · ` : ""}{m.embedded ? t("vectorisé") : t("mots-clés")}</p>
                       </div>
+                      <IconButton label={t("Modifier")} size="sm" onClick={() => setMemoryDialog({ id: m.id, text: m.text, tags: m.tags })}><Pencil className="size-4" /></IconButton>
                       <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "memory", id: String(m.id), label: m.text.slice(0, 80) })}><Trash2 className="size-4" /></IconButton>
                     </div>
                   ))}
@@ -1013,6 +1157,7 @@ export function Connectors() {
       {connDialog && <ConnectorDialog open kinds={kinds} initial={connDialog} onClose={() => setConnDialog(null)} onSaved={() => void refresh()} />}
       {mcpDialog && <McpDialog open initial={mcpDialog} onClose={() => setMcpDialog(null)} onSaved={() => void refresh()} />}
       <SkillDialog open={skillDialog} onClose={() => setSkillDialog(false)} onSaved={() => void refresh()} />
+      {memoryDialog && <MemoryDialog open initial={memoryDialog} onClose={() => setMemoryDialog(null)} onSaved={() => void refresh()} />}
       <Confirm
         open={!!deleteTarget}
         title={t("Supprimer cet élément ?")}

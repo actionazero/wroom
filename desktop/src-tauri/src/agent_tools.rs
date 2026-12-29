@@ -56,7 +56,21 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "slack_send_message"
         | "whatsapp_send_message"
         | "instagram_profile"
-        | "instagram_list_media" => "allow",
+        | "instagram_list_media"
+        | "meta_ads_insights"
+        | "meta_ads_campaigns"
+        | "facebook_page_info"
+        | "hubspot_contacts_search"
+        | "hubspot_deals_list"
+        | "xero_invoices_list"
+        | "xero_contacts_list"
+        | "vm_status"
+        | "space_list"
+        | "space_get"
+        | "space_create"
+        | "space_update"
+        | "idea_list"
+        | "idea_add" => "allow",
         "write_file"
         | "delete_file"
         | "run_shell"
@@ -71,7 +85,13 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "webhook_post"
         | "github_create_issue"
         | "notion_create_page"
-        | "instagram_publish_image" => "ask",
+        | "instagram_publish_image"
+        | "calendar_delete_event"
+        | "vm_exec"
+        | "vm_upload"
+        | "vm_download"
+        | "facebook_page_post"
+        | "hubspot_create_contact" => "ask",
         _ if tool.starts_with("computer_") => "ask",
         _ if tool.starts_with("skill_") => "ask",
         _ if tool.starts_with("mcp__") => "ask",
@@ -116,6 +136,12 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("goal_list", "Lister les objectifs suivis par l'utilisateur.", json!({}), &[]),
         spec("goal_add", "Créer un objectif avec jalons.", json!({"title": {"type": "string"}, "description": {"type": "string"}, "milestones": {"type": "array", "items": {"type": "string"}}}), &["title"]),
         spec("goal_update", "Mettre à jour la progression ou le statut d'un objectif.", json!({"id": {"type": "string"}, "progress": {"type": "number"}, "status": {"type": "string"}, "note": {"type": "string"}}), &["id"]),
+        spec("space_list", "Lister les espaces interactifs (dashboards, trackers, guides) de l'utilisateur.", json!({}), &[]),
+        spec("space_get", "Lire le HTML et l'état d'un espace interactif.", json!({"id": {"type": "string"}}), &["id"]),
+        spec("space_create", "Créer un espace interactif affiché dans l'onglet Espaces de Wroom (HTML/CSS/JS sandboxé ; état persistant via wroomSpace.save(state)).", json!({"title": {"type": "string"}, "description": {"type": "string"}, "icon": {"type": "string"}, "html": {"type": "string"}, "state": {"type": "object"}}), &["title", "html"]),
+        spec("space_update", "Mettre à jour un espace interactif existant (titre, description, icône, HTML ou état).", json!({"id": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string"}, "icon": {"type": "string"}, "html": {"type": "string"}, "state": {"type": "object"}}), &["id"]),
+        spec("idea_list", "Lister les idées enregistrées (suggestions de l'agent ou ajoutées par l'utilisateur).", json!({}), &[]),
+        spec("idea_add", "Ajouter une idée ou suggestion dans l'onglet Idées.", json!({"title": {"type": "string"}, "description": {"type": "string"}}), &["title"]),
         spec("workflow_list", "Lister les automatisations configurées.", json!({}), &[]),
         spec("workflow_create", "Créer une automatisation (déclencheur interval, daily, cron, webhook ou rss).", json!({"name": {"type": "string"}, "prompt": {"type": "string"}, "trigger_kind": {"type": "string"}, "trigger_config": {"type": "object"}}), &["name", "prompt", "trigger_kind"]),
         spec("computer_screenshot", "Computer Use — capture d'écran de la session Wayland.", json!({}), &[]),
@@ -827,9 +853,13 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
                     .and_then(|v| v.as_i64())
                     .unwrap_or(5)
                     .clamp(1, 60) as u32;
-                let text =
-                    crate::voice::record_and_transcribe(seconds, ctx.data_dir, model.as_deref())
-                        .await?;
+                let text = crate::voice::record_and_transcribe(
+                    seconds,
+                    ctx.data_dir,
+                    model.as_deref(),
+                    false,
+                )
+                .await?;
                 Ok(json!({"text": text}))
             }
         }
@@ -907,6 +937,103 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
             scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             let items: Vec<Value> = scored.into_iter().take(limit).map(|(_, v)| v).collect();
             Ok(json!({"items": items, "embedded": qemb.is_some()}))
+        }
+        "space_list" => {
+            let items: Vec<Value> = ctx
+                .store
+                .spaces_list()
+                .into_iter()
+                .map(|s| json!({"id": s["id"], "title": s["title"], "description": s["description"], "icon": s["icon"], "updatedAt": s["updatedAt"]}))
+                .collect();
+            Ok(json!({"items": items}))
+        }
+        "space_get" => {
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("id manquant")?;
+            ctx.store
+                .space_get(id)
+                .ok_or_else(|| "Espace introuvable.".into())
+        }
+        "space_create" | "space_update" => {
+            let id_opt = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let existing = id_opt.and_then(|id| ctx.store.space_get(id));
+            if id_opt.is_some() && existing.is_none() {
+                return Err("Espace introuvable.".into());
+            }
+            let pick = |key: &str| {
+                args.get(key)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            };
+            let title = pick("title")
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .and_then(|e| e["title"].as_str().map(String::from))
+                })
+                .ok_or("title manquant")?;
+            let description = pick("description")
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .and_then(|e| e["description"].as_str().map(String::from))
+                })
+                .unwrap_or_default();
+            let icon = pick("icon")
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .and_then(|e| e["icon"].as_str().map(String::from))
+                })
+                .unwrap_or_else(|| "📊".into());
+            let html = pick("html")
+                .or_else(|| existing.as_ref().and_then(|e| e["html"].as_str().map(String::from)))
+                .unwrap_or_else(|| "<div style=\"font-family:system-ui;padding:24px\"><h1>Nouvel espace</h1><p>Modifiez ce contenu ou demandez à l'agent de le créer.</p></div>".into());
+            if html.len() > 800_000 {
+                return Err("HTML trop volumineux (800 Ko maximum).".into());
+            }
+            let state = args.get("state").filter(|v| !v.is_null());
+            let saved = ctx.store.space_save(
+                id_opt,
+                title.trim(),
+                description.trim(),
+                icon.trim(),
+                &html,
+                state,
+            )?;
+            Ok(
+                json!({"space": {"id": saved["id"], "title": saved["title"], "description": saved["description"], "icon": saved["icon"], "updatedAt": saved["updatedAt"]}, "route": format!("/spaces/{}", saved["id"].as_str().unwrap_or("")), "hint": "État persistant : window.wroomSpace.save(objet) dans le HTML."}),
+            )
+        }
+        "idea_list" => Ok(json!({"items": ctx.store.ideas_list()})),
+        "idea_add" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .ok_or("title manquant")?;
+            if title.is_empty() {
+                return Err("title manquant".into());
+            }
+            let description = args
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let idea = ctx.store.idea_save(
+                None,
+                truncate_chars(title, 140).as_str(),
+                &truncate_chars(description, 1200),
+                "new",
+                "agent",
+            )?;
+            Ok(json!({"idea": idea}))
         }
         "goal_list" => Ok(json!({"items": ctx.store.goals_list()})),
         "goal_add" => {

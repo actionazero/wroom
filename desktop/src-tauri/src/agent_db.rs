@@ -144,6 +144,16 @@ CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, text TEXT NOT NULL,
   tags TEXT NOT NULL DEFAULT '', embedding TEXT
 );
+CREATE TABLE IF NOT EXISTS spaces (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT '📊', html TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ideas (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'new', source TEXT NOT NULL DEFAULT 'manual',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
 "#,
         )
         .map_err(|e| format!("SQLite init : {e}"))?;
@@ -181,6 +191,10 @@ CREATE TABLE IF NOT EXISTS memories (
                 );
             }
             let _ = conn.execute_batch("PRAGMA user_version = 2;");
+        }
+        if version < 3 {
+            // Spaces and ideas tables are created above via CREATE TABLE IF NOT EXISTS.
+            let _ = conn.execute_batch("PRAGMA user_version = 3;");
         }
         #[cfg(unix)]
         {
@@ -997,6 +1011,215 @@ CREATE TABLE IF NOT EXISTS memories (
         Ok(())
     }
 
+    pub fn memory_update(
+        &self,
+        id: i64,
+        text: &str,
+        tags: &str,
+        embedding: Option<&[f32]>,
+    ) -> Result<(), String> {
+        let conn = self.conn()?;
+        let emb: Option<String> = embedding.map(|e| serde_json::to_string(e).unwrap_or_default());
+        let changed = conn
+            .execute(
+                "UPDATE memories SET text=?2, tags=?3, embedding=?4 WHERE id=?1",
+                params![id, text, tags, emb],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err("Souvenir introuvable.".into());
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ spaces (interactive artifacts)
+    pub fn spaces_list(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id,title,description,icon,state,created_at,updated_at FROM spaces ORDER BY updated_at DESC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt
+            .query_map([], |r| {
+                let state: String = r.get(4)?;
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
+                    "description": r.get::<_, String>(2)?, "icon": r.get::<_, String>(3)?,
+                    "state": parse(state), "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?
+                }))
+            })
+            .ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn space_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row(
+            "SELECT id,title,description,icon,html,state,created_at,updated_at FROM spaces WHERE id=?1",
+            params![id],
+            |r| {
+                let state: String = r.get(5)?;
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
+                    "description": r.get::<_, String>(2)?, "icon": r.get::<_, String>(3)?,
+                    "html": r.get::<_, String>(4)?, "state": parse(state),
+                    "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?
+                }))
+            },
+        )
+        .ok()
+    }
+
+    pub fn space_save(
+        &self,
+        id: Option<&str>,
+        title: &str,
+        description: &str,
+        icon: &str,
+        html: &str,
+        state: Option<&Value>,
+    ) -> Result<Value, String> {
+        let now = now_ms();
+        let conn = self.conn()?;
+        let id = match id.filter(|s| !s.trim().is_empty()) {
+            Some(existing) => {
+                let current: Option<String> = conn
+                    .query_row(
+                        "SELECT state FROM spaces WHERE id=?1",
+                        params![existing],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if current.is_none() {
+                    return Err("Espace introuvable.".into());
+                }
+                let state_json = state
+                    .map(|v| s(v.clone()))
+                    .unwrap_or_else(|| current.unwrap_or_else(|| "{}".into()));
+                conn.execute(
+                    "UPDATE spaces SET title=?2, description=?3, icon=?4, html=?5, state=?6, updated_at=?7 WHERE id=?1",
+                    params![existing, title, description, icon, html, state_json, now],
+                )
+                .map_err(|e| e.to_string())?;
+                existing.to_string()
+            }
+            None => {
+                let new_id = format!("spc_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+                conn.execute(
+                    "INSERT INTO spaces(id,title,description,icon,html,state,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+                    params![new_id, title, description, icon, html, s(state.cloned().unwrap_or_else(|| json!({}))), now],
+                )
+                .map_err(|e| e.to_string())?;
+                new_id
+            }
+        };
+        self.space_get(&id)
+            .ok_or_else(|| "Espace introuvable après enregistrement.".into())
+    }
+
+    pub fn space_set_state(&self, id: &str, state: &Value) -> Result<(), String> {
+        let conn = self.conn()?;
+        let changed = conn
+            .execute(
+                "UPDATE spaces SET state=?2, updated_at=?3 WHERE id=?1",
+                params![id, s(state.clone()), now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err("Espace introuvable.".into());
+        }
+        Ok(())
+    }
+
+    pub fn space_delete(&self, id: &str) -> Result<(), String> {
+        self.conn()?
+            .execute("DELETE FROM spaces WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ ideas
+    pub fn ideas_list(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id,title,description,status,source,created_at,updated_at FROM ideas ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, updated_at DESC LIMIT 300",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
+                    "description": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?,
+                    "source": r.get::<_, String>(4)?, "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?
+                }))
+            })
+            .ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn idea_get(&self, id: &str) -> Option<Value> {
+        self.ideas_list()
+            .into_iter()
+            .find(|i| i["id"].as_str() == Some(id))
+    }
+
+    pub fn idea_save(
+        &self,
+        id: Option<&str>,
+        title: &str,
+        description: &str,
+        status: &str,
+        source: &str,
+    ) -> Result<Value, String> {
+        let now = now_ms();
+        let conn = self.conn()?;
+        let status = match status {
+            "new" | "accepted" | "done" | "dismissed" => status,
+            _ => "new",
+        };
+        let id = match id.filter(|s| !s.trim().is_empty()) {
+            Some(existing) => {
+                let changed = conn
+                    .execute(
+                        "UPDATE ideas SET title=?2, description=?3, status=?4, updated_at=?5 WHERE id=?1",
+                        params![existing, title, description, status, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                if changed == 0 {
+                    return Err("Idée introuvable.".into());
+                }
+                existing.to_string()
+            }
+            None => {
+                let new_id = format!("idea_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+                conn.execute(
+                    "INSERT INTO ideas(id,title,description,status,source,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",
+                    params![new_id, title, description, status, source, now],
+                )
+                .map_err(|e| e.to_string())?;
+                new_id
+            }
+        };
+        self.idea_get(&id)
+            .ok_or_else(|| "Idée introuvable après enregistrement.".into())
+    }
+
+    pub fn idea_delete(&self, id: &str) -> Result<(), String> {
+        self.conn()?
+            .execute("DELETE FROM ideas WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Deletes messages/audit/runs older than `cutoff_ms` and empty old sessions. Returns counts.
     pub fn prune_before(&self, cutoff_ms: i64, vacuum: bool) -> Result<Value, String> {
         let conn = self.conn()?;
@@ -1178,5 +1401,56 @@ mod tests {
         store.backup_to(&backup).unwrap();
         assert!(backup.is_file() && std::fs::metadata(&backup).unwrap().len() > 0);
         let _ = std::fs::remove_file(&backup);
+    }
+    #[test]
+    fn spaces_ideas_and_memory_update_roundtrip() {
+        let store = temp_store("spaces-ideas");
+        store.init().unwrap();
+        let sp = store
+            .space_save(
+                None,
+                "Tracker",
+                "Suivi",
+                "📊",
+                "<h1>Hi</h1>",
+                Some(&json!({"count": 2})),
+            )
+            .unwrap();
+        let id = sp["id"].as_str().unwrap();
+
+        store.space_set_state(id, &json!({"count": 5})).unwrap();
+        let got = store.space_get(id).unwrap();
+        assert_eq!(got["state"]["count"], 5);
+        assert_eq!(got["html"], "<h1>Hi</h1>");
+        store
+            .space_save(Some(id), "Tracker 2", "Suivi", "📊", "<h1>Bye</h1>", None)
+            .unwrap();
+        assert_eq!(store.space_get(id).unwrap()["title"], "Tracker 2");
+        store.space_delete(id).unwrap();
+        assert!(store.space_get(id).is_none());
+
+        let idea = store
+            .idea_save(None, "Idée", "Desc", "new", "manual")
+            .unwrap();
+        let iid = idea["id"].as_str().unwrap();
+        store
+            .idea_save(Some(iid), "Idée", "Desc", "done", "manual")
+            .unwrap();
+        assert_eq!(store.ideas_list()[0]["status"], "done");
+        store.idea_delete(iid).unwrap();
+
+        let mid = store.memory_add("ancien", "tag", None).unwrap();
+        store
+            .memory_update(mid, "nouveau", "tag2", Some(&[0.1, 0.2]))
+            .unwrap();
+        let mem = store
+            .memories_all()
+            .into_iter()
+            .find(|m| m["id"] == mid)
+            .unwrap();
+        assert_eq!(mem["text"], "nouveau");
+        assert_eq!(mem["tags"], "tag2");
+        assert!(mem["embedding"].is_array());
+        let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
     }
 }

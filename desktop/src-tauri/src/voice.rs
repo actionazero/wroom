@@ -3,8 +3,46 @@ use crate::sandbox::{binary_available, truncate_chars};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 use tokio::process::Command;
+
+static SPEAK_PID: AtomicI32 = AtomicI32::new(0);
+
+/// Stops the current TTS playback immediately (barge-in / interrupt).
+pub fn stop_speaking() {
+    let pid = SPEAK_PID.swap(0, Ordering::SeqCst);
+    if pid > 0 {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+}
+
+async fn run_player(mut cmd: Command, timeout_s: u64) -> Result<std::process::Output, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Lancement audio impossible : {e}"))?;
+    let pid = child.id().unwrap_or(0) as i32;
+    SPEAK_PID.store(pid, Ordering::SeqCst);
+    let res = tokio::time::timeout(Duration::from_secs(timeout_s), child.wait_with_output()).await;
+    if SPEAK_PID.load(Ordering::SeqCst) == pid {
+        SPEAK_PID.store(0, Ordering::SeqCst);
+    }
+    match res {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(e)) => Err(format!("Lecture audio impossible : {e}")),
+        Err(_) => {
+            stop_speaking();
+            Err("Lecture audio interrompue (délai dépassé).".into())
+        }
+    }
+}
 
 pub fn whisper_binary() -> Option<&'static str> {
     for b in ["whisper-cli", "whisper-cpp", "whisper"] {
@@ -196,14 +234,14 @@ pub async fn speak(
                     truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
                 ));
             }
-            // Play with pw-play / paplay / aplay if available.
+            // Play with pw-play / paplay / aplay if available (interruptible via voice.stopSpeak).
             for player in ["pw-play", "paplay", "aplay"] {
                 if binary_available(player) {
                     let mut p = Command::new(player);
                     p.arg(&wav);
-                    let _ = run_with_timeout(p, 60).await;
+                    let _ = run_player(p, 120).await;
                     let _ = std::fs::remove_file(&wav);
-                    return Ok("Lecture audio lancée (Piper).".into());
+                    return Ok("Lecture audio terminée (Piper).".into());
                 }
             }
             return Ok(format!("Audio généré : {}", wav.to_string_lossy()));
@@ -218,10 +256,10 @@ pub async fn speak(
     }
     let mut cmd = Command::new(bin);
     cmd.args(["-v", lang, "-s", "165", text]);
-    let out = run_with_timeout(cmd, 60).await?;
+    let out = run_player(cmd, 120).await?;
     if !out.status.success() {
         return Err(format!(
-            "{bin} a échoué : {}",
+            "{bin} a échoué ou a été interrompu : {}",
             truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
         ));
     }
@@ -272,6 +310,7 @@ pub async fn record_and_transcribe(
     seconds: u32,
     data_dir: &Path,
     configured_model: Option<&str>,
+    vad: bool,
 ) -> Result<String, String> {
     let recorder = recorder_binary().ok_or_else(|| {
         "Aucun enregistreur audio (pw-record, parecord ou arecord) trouvé.".to_string()
@@ -303,7 +342,47 @@ pub async fn record_and_transcribe(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Démarrage de l'enregistrement impossible : {e}"))?;
-    tokio::time::sleep(Duration::from_secs(secs as u64)).await;
+    let mut speech = false;
+    let mut last_voice_tick = 0u32;
+    let max_ticks = secs * 10;
+    let mut tick = 0u32;
+    while tick < max_ticks {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tick += 1;
+        if !vad {
+            continue;
+        }
+        if tick < 3 {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&wav) {
+            if bytes.len() > 44 + 320 {
+                let start = (bytes.len() - 3200).max(44) & !1usize;
+                let mut sum = 0.0f64;
+                let mut n = 0usize;
+                let mut i = start;
+                while i + 1 < bytes.len() {
+                    let sample = i16::from_le_bytes([bytes[i], bytes[i + 1]]) as f64;
+                    sum += sample * sample;
+                    n += 1;
+                    i += 2;
+                }
+                let rms = if n > 0 { (sum / n as f64).sqrt() } else { 0.0 };
+                if rms > 380.0 {
+                    speech = true;
+                    last_voice_tick = tick;
+                }
+                // End of utterance: ~1 s of silence after speech.
+                if speech && tick.saturating_sub(last_voice_tick) >= 10 {
+                    break;
+                }
+                // Idle continuous listening: release the microphone after ~7 s without speech.
+                if !speech && tick >= 70 {
+                    break;
+                }
+            }
+        }
+    }
     let _ = child.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
     if !wav.exists()
@@ -313,9 +392,16 @@ pub async fn record_and_transcribe(
     {
         return Err("Enregistrement vide ou impossible (vérifiez le micro et PipeWire).".into());
     }
+    if vad && !speech {
+        let _ = std::fs::remove_file(&wav);
+        return Ok(String::new());
+    }
     let res = transcribe_file(&wav, data_dir, configured_model).await;
     let _ = std::fs::remove_file(&wav);
-    res
+    match res {
+        Err(e) if vad && e.to_lowercase().contains("aucune parole") => Ok(String::new()),
+        other => other,
+    }
 }
 
 /// Installs Piper (Python venv + piper-tts wheel) and the French medium voice into the data dir.

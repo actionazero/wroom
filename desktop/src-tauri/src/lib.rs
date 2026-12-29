@@ -13,6 +13,7 @@ mod jobs;
 mod mcp_client;
 mod models;
 mod net_guard;
+mod push;
 mod sandbox;
 mod secrets;
 mod staff;
@@ -209,7 +210,7 @@ fn media_protocol<R: tauri::Runtime>(
 
 fn print_help() {
     println!(
-        "Wroom {} — studio IA local-first (Tauri 2 + Rust + React)\n\nUSAGE:\n    wroom [OPTIONS]\n\nOPTIONS:\n    -V, --version    Affiche la version et quitte\n    -h, --help       Affiche cette aide et quitte\n        --quit       Arrête l'instance Wroom en cours d'exécution\n\nSans option, lance Wroom ou ramène la fenêtre existante au premier plan.",
+        "Wroom {} — studio IA local-first (Tauri 2 + Rust + React)\n\nUSAGE:\n    wroom [OPTIONS]\n\nOPTIONS:\n    -V, --version    Affiche la version et quitte\n    -h, --help       Affiche cette aide et quitte\n        --quit       Arrête l'instance Wroom en cours d'exécution\n        --background Démarre Wroom en arrière-plan (fenêtre masquée, service 24/7)\n        --service-install   Installe et active le service systemd utilisateur Wroom 24/7\n        --service-uninstall Désactive et supprime le service systemd utilisateur\n        --service-status    Affiche l'état du service 24/7\n\nSans option, lance Wroom ou ramène la fenêtre existante au premier plan.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -293,6 +294,31 @@ pub fn run() {
         print_help();
         return;
     }
+    let background = args.iter().any(|a| a == "--background");
+    if args.iter().any(|a| a == "--service-install") {
+        match crate::agent::service_install() {
+            Ok(v) => println!("{}", v["message"].as_str().unwrap_or("Service installé.")),
+            Err(e) => {
+                eprintln!("Erreur service : {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--service-uninstall") {
+        match crate::agent::service_uninstall() {
+            Ok(v) => println!("{}", v["message"].as_str().unwrap_or("Service désactivé.")),
+            Err(e) => {
+                eprintln!("Erreur service : {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--service-status") {
+        println!("{}", crate::agent::service_status_value());
+        return;
+    }
     #[cfg(unix)]
     {
         if args.iter().any(|a| a == "--quit") {
@@ -316,7 +342,7 @@ pub fn run() {
     tauri::Builder::default()
         .register_uri_scheme_protocol("wroom-media", media_protocol)
         .invoke_handler(tauri::generate_handler![muse_cmd])
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(unix)]
             spawn_ipc_listener(app.handle().clone());
             let paths = AppPaths::detect();
@@ -340,6 +366,11 @@ pub fn run() {
                 };
                 api_server::sync_api_server(&handle, &state, enabled, port, &access).await;
             });
+            if background {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             // Heartbeat: the renderer treats a gap > 1.5 s as a lost connection (AC-APP-05).
             let hb = app.handle().clone();
             tauri::async_runtime::spawn(async move {

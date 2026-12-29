@@ -26,6 +26,8 @@ pub async fn dispatch(
         || command.starts_with("goal.")
         || command.starts_with("workflow.")
         || command.starts_with("connector.")
+        || command.starts_with("space.")
+        || command.starts_with("idea.")
         || command.starts_with("mcpServer.")
         || command.starts_with("skill.")
         || command.starts_with("browser.")

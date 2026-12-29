@@ -179,6 +179,11 @@ export interface AgentSettings {
   maxTokensPerRun: number;
   purchaseGuard: boolean;
   blockedDomains: string;
+  assistantName: string;
+  assistantPersonality: string;
+  notifyPush: boolean;
+  notifyTelegram: boolean;
+  notifyWhatsapp: boolean;
   inboundWebhookSecret: string;
 }
 
@@ -210,4 +215,39 @@ export interface VoiceStatus {
 export interface AgentEvent {
   type: string;
   payload: unknown;
+}
+
+export interface SpaceSummary {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  state?: Record<string, unknown>;
+  updatedAt?: number;
+  createdAt?: number;
+}
+
+export interface Space extends SpaceSummary {
+  html: string;
+}
+
+export interface Idea {
+  id: string;
+  title: string;
+  description: string;
+  status: "new" | "accepted" | "done" | "dismissed" | string;
+  source: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface ServiceStatus {
+  installed: boolean;
+  enabled: boolean;
+  active: boolean;
+  state?: string;
+  enabledState?: string;
+  unitPath?: string;
+  background?: boolean;
+  message?: string;
 }

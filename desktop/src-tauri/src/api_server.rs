@@ -169,6 +169,9 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/app/manifest.webmanifest", get(pwa_manifest))
         .route("/app/sw.js", get(pwa_sw))
         .route("/app/icon.png", get(pwa_icon))
+        .route("/v1/push/key", get(push_key))
+        .route("/v1/push/subscribe", post(push_subscribe))
+        .route("/v1/push/unsubscribe", post(push_unsubscribe))
         .route("/mcp", post(mcp))
         .with_state(ctx)
 }
@@ -305,6 +308,9 @@ async fn openapi() -> Json<Value> {
             "/v1/hooks/{secret}": {"post": {"summary": "Incoming webhook that starts an agent run or workflow"}},
             "/v1/connectors/whatsapp/webhook": {"get": {"summary": "Meta WhatsApp webhook verification"}, "post": {"summary": "Incoming WhatsApp messages -> agent runs"}},
             "/app": {"get": {"summary": "Installable mobile PWA interface for the agent"}},
+            "/v1/push/key": {"get": {"summary": "VAPID public key for Web Push subscriptions"}},
+            "/v1/push/subscribe": {"post": {"summary": "Register a PWA Web Push subscription (staff)"}},
+            "/v1/push/unsubscribe": {"post": {"summary": "Remove a PWA Web Push subscription (staff)"}},
             "/mcp": {"post": {"summary": "MCP endpoint (JSON-RPC)"}}
         },
         "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}}
@@ -1373,11 +1379,19 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
 });
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { if (e.data) d = { body: e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Wroom', {
+    body: d.body || '', icon: d.icon || '/app/icon.png', badge: '/app/icon.png', tag: d.tag || 'wroom', data: { url: d.url || '/app' }
+  }));
+});
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
+  const target = (e.notification.data && e.notification.data.url) || '/app';
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
     for (const c of cs) { if (c.url.includes('/app') && 'focus' in c) return c.focus(); }
-    return self.clients.openWindow('/app');
+    return self.clients.openWindow(target);
   }));
 });
 "##;
@@ -1484,11 +1498,34 @@ function updateBell() {
   const ok = ('Notification' in window) && Notification.permission === 'granted';
   $('notifBtn').textContent = ok ? '🔔' : '🔕';
 }
+function urlB64ToU8(s) {
+  const pad = '='.repeat((4 - s.length % 4) % 4);
+  const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+async function subscribePush() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    const k = await api('/v1/push/key');
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToU8(k.publicKey) });
+  }
+  await api('/v1/push/subscribe', { method: 'POST', body: JSON.stringify(sub.toJSON()) });
+  return true;
+}
 $('notifBtn').onclick = async () => {
   if (!('Notification' in window)) { alert('Notifications non prises en charge par ce navigateur.'); return; }
   const p = await Notification.requestPermission();
   updateBell();
-  if (p === 'granted') { try { new Notification('Wroom', { body: 'Notifications activées sur cet appareil.', icon: '/app/icon.png' }); } catch (e) {} }
+  if (p === 'granted') {
+    let pushed = false;
+    try { pushed = await subscribePush(); } catch (e) { pushed = false; }
+    try { new Notification('Wroom', { body: pushed ? 'Notifications push activées sur cet appareil.' : 'Notifications activées sur cet appareil.', icon: '/app/icon.png' }); } catch (e) {}
+    if (pushed) $('notifBtn').title = 'Notifications push actives';
+  }
 };
 async function notify(title, body, tag) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -1533,6 +1570,80 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/app/sw.js')
 </body>
 </html>
 "##;
+
+async fn push_key(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/push/key", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let store = crate::agent_db::AgentStore::new(&ctx.paths.data_dir);
+    match crate::push::public_key(&store) {
+        Ok(public_key) => {
+            log_request(&ctx, Some(key), "GET", "/v1/push/key", 200).await;
+            (StatusCode::OK, Json(json!({"publicKey": public_key}))).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "push_key_failed", "message": e})),
+        )
+            .into_response(),
+    }
+}
+
+async fn push_subscribe(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/push/subscribe", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let store = crate::agent_db::AgentStore::new(&ctx.paths.data_dir);
+    match crate::push::subscribe(&store, &body) {
+        Ok(count) => {
+            log_request(&ctx, Some(key), "POST", "/v1/push/subscribe", 200).await;
+            (
+                StatusCode::OK,
+                Json(json!({"subscribed": true, "subscriptions": count})),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_subscription", "message": e})),
+        )
+            .into_response(),
+    }
+}
+
+async fn push_unsubscribe(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/push/unsubscribe", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let endpoint = body.get("endpoint").and_then(|v| v.as_str()).unwrap_or("");
+    let store = crate::agent_db::AgentStore::new(&ctx.paths.data_dir);
+    match crate::push::unsubscribe(&store, endpoint) {
+        Ok(count) => {
+            log_request(&ctx, Some(key), "POST", "/v1/push/unsubscribe", 200).await;
+            (
+                StatusCode::OK,
+                Json(json!({"unsubscribed": true, "subscriptions": count})),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "unsubscribe_failed", "message": e})),
+        )
+            .into_response(),
+    }
+}
 
 fn mcp_tools() -> Value {
     json!([
@@ -2025,5 +2136,12 @@ mod security_tests {
         assert!(constant_time_eq("secret-123", "secret-123"));
         assert!(!constant_time_eq("secret-123", "secret-124"));
         assert!(!constant_time_eq("short", "longer"));
+    }
+    #[test]
+    fn pwa_exposes_web_push_subscription() {
+        assert!(PWA_SW.contains("addEventListener('push'"));
+        assert!(PWA_HTML.contains("subscribePush"));
+        assert!(PWA_HTML.contains("/v1/push/subscribe"));
+        assert!(PWA_HTML.contains("/v1/push/key"));
     }
 }

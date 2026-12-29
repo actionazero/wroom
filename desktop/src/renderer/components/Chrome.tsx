@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, Bot, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, Minus, Plug, PlugZap, RefreshCw, ScrollText, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, BookOpen, Bot, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
@@ -24,6 +24,8 @@ const NAV_ICON: Record<(typeof NAV)[number]["route"], LucideIcon> = {
   "/employees": IdCard,
   "/agent": Bot,
   "/goals": Target,
+  "/spaces": LayoutDashboard,
+  "/ideas": Lightbulb,
   "/automations": Workflow,
   "/connectors": PlugZap,
   "/activity": ScrollText,

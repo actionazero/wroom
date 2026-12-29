@@ -41,3 +41,7 @@ Computer Use tools are disabled by default (Wroom › Réglages › Computer Use
 - Calendar: `calendar_upcoming`, `calendar_add_event`, `calendar_delete_event` (local, ICS, CalDAV, Google OAuth2).
 - Browser: `browser_scroll`, `browser_wait`, `browser_select`, `browser_new_tab`.
 - Workflow triggers: `email` (unread mail) and `calendar` (upcoming events).
+
+- Spaces (interactive HTML artifacts): `space_list`, `space_get`, `space_create`, `space_update`.
+- Ideas: `idea_list`, `idea_add`.
+- Extended connectors: `meta_ads_insights`, `meta_ads_campaigns`, `facebook_page_info`, `facebook_page_post`, `hubspot_contacts_search`, `hubspot_deals_list`, `hubspot_create_contact`, `xero_invoices_list`, `xero_contacts_list`. Microsoft 365/Outlook uses the email/calendar tools with Microsoft OAuth2 (Graph).
