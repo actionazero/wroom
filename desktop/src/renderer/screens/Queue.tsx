@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowRightToLine, Search, X } from "lucide-react";
+import { ArrowRightToLine, Search, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { allowedActions } from "@shared/jobMachine";
 import { isTaskTurnRequest } from "@shared/employee/tasks";
@@ -45,6 +45,9 @@ export function Queue() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<Job[] | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const accounts = useUi((s) => s.snap?.accounts ?? []);
   const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a] as [string, Account])), [accounts]);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -84,7 +87,7 @@ export function Queue() {
     const refresh = () => void call<Record<string, number>>("job.stateCounts", { search: q || undefined }, { quiet: true }).then(setCounts, () => undefined);
     refresh();
     const off = onEntity((type) => {
-      if (type !== "job") return;
+      if (type !== "job" && type !== "job.deleted") return;
       if (cur) clearTimeout(cur);
       cur = setTimeout(refresh, 400);
     });
@@ -198,6 +201,32 @@ export function Queue() {
   // A turn of an employee's task is never re-sent from here (AC-TSK-06): it is left out rather than refused one by one.
   const canRetry = selJobs.filter((j) => !isTaskTurnRequest(j.clientRequestId) && (allowedActions(j.state, { errorClass: j.errorClass }).includes("retry") || j.state === "cancelled"));
   const canPrio = selJobs.filter((j) => j.state === "queued");
+  const canDelete = selJobs.filter(
+    (j) =>
+      ["completed", "failed", "cancelled"].includes(j.state) &&
+      !isTaskTurnRequest(j.clientRequestId) &&
+      !(j.chainId && activeChains.some((c) => c.id === j.chainId && chainActive(c))),
+  );
+  const finishedCount = countOf("failed") + countOf("completed") + countOf("cancelled");
+
+  const clearFinished = async () => {
+    if (clearing) return;
+    setClearing(true);
+    try {
+      const r = await call<{ deleted: number; skipped: number }>("job.clearFinished", { search: q || undefined });
+      pushToast({
+        tone: r.deleted > 0 ? "ok" : "info",
+        title: t("{count} tâches terminées supprimées", { count: formatNumber(r.deleted) }),
+        body: r.skipped > 0 ? t("{count} conservées (tâches d'employés ou prolongations en cours)", { count: formatNumber(r.skipped) }) : undefined,
+      }, 4000);
+      setSelected(new Set());
+    } catch {
+      /* toast shown */
+    } finally {
+      setClearing(false);
+      setConfirmClear(false);
+    }
+  };
 
   const bulk = async (cmd: string, jobs: Job[], label: string) => {
     let ok = 0;
@@ -236,7 +265,18 @@ export function Queue() {
             </button>
           ))}
         </div>
-        <div className="relative ml-auto w-[240px]">
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Trash2 className="size-4" />}
+          disabled={finishedCount === 0 || list.loading}
+          onClick={() => setConfirmClear(true)}
+          className="ml-auto h-9"
+          title={t("Supprimer de la file toutes les tâches terminées (réussies, en échec ou annulées) sans toucher aux fichiers de la Bibliothèque.")}
+        >
+          {t("Supprimer les terminées")}{finishedCount > 0 ? ` (${formatNumber(finishedCount)})` : ""}
+        </Button>
+        <div className="relative w-[240px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
           <input
             ref={searchRef}
@@ -281,6 +321,9 @@ export function Queue() {
           </Button>
           <Button size="sm" disabled={!canPrio.length} onClick={() => void bulk("job.prioritize", canPrio, t("Đã ưu tiên"))}>
             {t("Ưu tiên ({canPrioCount})", { canPrioCount: canPrio.length })}
+          </Button>
+          <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />} disabled={!canDelete.length} onClick={() => setConfirmDelete(canDelete)}>
+            {t("Supprimer ({count})", { count: canDelete.length })}
           </Button>
           <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setSelected(new Set())}>
             {t("Bỏ chọn")}
@@ -383,6 +426,29 @@ export function Queue() {
           setConfirmCancel(false);
           void bulk("job.cancel", canCancel, t("Đã huỷ"));
         }}
+      />
+      <Confirm
+        open={!!confirmDelete}
+        title={t("Supprimer {count} tâches ?", { count: formatNumber(confirmDelete?.length ?? 0) })}
+        body={t("Les entrées seront retirées de la file d'attente. Les fichiers générés restent dans la Bibliothèque.")}
+        confirmLabel={t("Supprimer")}
+        danger
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          const jobs = confirmDelete ?? [];
+          setConfirmDelete(null);
+          if (jobs.length) void bulk("job.delete", jobs, t("Supprimé"));
+        }}
+      />
+      <Confirm
+        open={confirmClear}
+        title={t("Supprimer les tâches terminées ?")}
+        body={t("{count} tâches terminées (réussies, en échec ou annulées) seront retirées de la file. Les fichiers de la Bibliothèque sont conservés ; les tâches d'employés et prolongations en cours sont épargnées.", { count: formatNumber(finishedCount) })}
+        confirmLabel={t("Supprimer les terminées")}
+        danger
+        busy={clearing}
+        onCancel={() => setConfirmClear(false)}
+        onConfirm={() => void clearFinished()}
       />
     </div>
   );

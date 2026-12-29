@@ -90,6 +90,16 @@ export function useJobList(
             const item = { ...j, assets: [] };
             return order === "desc" ? [item, ...prev] : [...prev, item];
           });
+        } else if (type === "job.deleted") {
+          const d = payload as { id?: string; cleared?: boolean; ids?: string[]; jobIds?: string[] };
+          const ids = new Set<string>([...(d.ids ?? []), ...(d.jobIds ?? []), ...(d.id ? [d.id] : [])]);
+          if (ids.size === 0 && !d.cleared) return;
+          setItems((prev) => {
+            const next = d.cleared && ids.size === 0 ? [] : prev.filter((x) => !ids.has(x.id));
+            const removed = prev.length - next.length;
+            if (removed > 0) setTotal((t) => Math.max(0, t - removed));
+            return removed ? next : prev;
+          });
         } else if (type === "asset") {
           const a = payload as Asset;
           setItems((prev) => {

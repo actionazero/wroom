@@ -423,4 +423,13 @@ export default {
   "{count} modèles détectés — saisissez ou choisissez dans la liste": "{count} modèles détectés — saisissez ou choisissez dans la liste",
   "{n} modèles image détectés (laisser vide si non utilisé)": "{n} modèles image détectés (laisser vide si non utilisé)",
   "{n} modèles vidéo détectés (laisser vide si non utilisé)": "{n} modèles vidéo détectés (laisser vide si non utilisé)",
+  "Les entrées seront retirées de la file d'attente. Les fichiers générés restent dans la Bibliothèque.": "Les entrées seront retirées de la file d'attente. Les fichiers générés restent dans la Bibliothèque.",
+  "Supprimer ({count})": "Supprimer ({count})",
+  "Supprimer de la file toutes les tâches terminées (réussies, en échec ou annulées) sans toucher aux fichiers de la Bibliothèque.": "Supprimer de la file toutes les tâches terminées (réussies, en échec ou annulées) sans toucher aux fichiers de la Bibliothèque.",
+  "Supprimer les terminées": "Supprimer les terminées",
+  "Supprimer les tâches terminées ?": "Supprimer les tâches terminées ?",
+  "Supprimer {count} tâches ?": "Supprimer {count} tâches ?",
+  "{count} conservées (tâches d'employés ou prolongations en cours)": "{count} conservées (tâches d'employés ou prolongations en cours)",
+  "{count} tâches terminées (réussies, en échec ou annulées) seront retirées de la file. Les fichiers de la Bibliothèque sont conservés ; les tâches d'employés et prolongations en cours sont épargnées.": "{count} tâches terminées (réussies, en échec ou annulées) seront retirées de la file. Les fichiers de la Bibliothèque sont conservés ; les tâches d'employés et prolongations en cours sont épargnées.",
+  "{count} tâches terminées supprimées": "{count} tâches terminées supprimées",
 } satisfies Catalog;

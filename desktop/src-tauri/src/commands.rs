@@ -104,6 +104,8 @@ fn is_known_command(c: &str) -> bool {
             | "job.query"
             | "job.stateCounts"
             | "job.markFailedSeen"
+            | "job.delete"
+            | "job.clearFinished"
             | "batch.parse"
             | "batch.pickFile"
             | "batch.saveDraft"
@@ -527,6 +529,8 @@ async fn run(
         "job.query" => cmd_job_query(db, input),
         "job.stateCounts" => cmd_job_state_counts(db, input),
         "job.markFailedSeen" => cmd_job_mark_failed_seen(db, events),
+        "job.delete" => cmd_job_delete(db, events, input),
+        "job.clearFinished" => cmd_job_clear_finished(db, events, input),
 
         // ------------------------------------------------------------ batches
         "batch.parse" => cmd_batch_parse(db, input),

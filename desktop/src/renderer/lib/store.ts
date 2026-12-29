@@ -112,7 +112,7 @@ export function useUi<T>(sel: (s: UiState) => T): T {
 // ---------------------------------------------------------------- entity event bus (job/asset lists live in screens)
 type EntityListener = (type: string, payload: unknown) => void;
 /** Events the screens' own paged lists and detail panels follow (the snapshot does not hold these records). */
-const ENTITY_EVENTS: ReadonlySet<string> = new Set(["job", "asset", "chain", "employee", "employee.deleted", "employee.swap", "task", "task.deleted", "task.event", "agent.run", "agent.message", "agent.tool", "agent.tool_result", "agent.status", "agent.plan"]);
+const ENTITY_EVENTS: ReadonlySet<string> = new Set(["job", "job.deleted", "asset", "chain", "employee", "employee.deleted", "employee.swap", "task", "task.deleted", "task.event", "agent.run", "agent.message", "agent.tool", "agent.tool_result", "agent.status", "agent.plan"]);
 const entitySubs = new Set<EntityListener>();
 export function onEntity(cb: EntityListener): () => void {
   entitySubs.add(cb);
@@ -243,6 +243,13 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
       }
       case "agent.tool": {
         setState({ streamText: "", streamRunId: null });
+        break;
+      }
+      case "job.deleted": {
+        const d = p as { id?: string; cleared?: boolean; ids?: string[]; jobIds?: string[] };
+        const ids = new Set<string>([...(d.ids ?? []), ...(d.jobIds ?? []), ...(d.id ? [d.id] : [])]);
+        if (state.detailJobId && (ids.has(state.detailJobId) || d.cleared)) setState({ detailJobId: null });
+        if (state.lightbox && ids.has(state.lightbox.assetId)) setState({ lightbox: null });
         break;
       }
       case "approval.resolved": {

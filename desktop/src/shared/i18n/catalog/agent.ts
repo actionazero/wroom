@@ -423,4 +423,13 @@ export default {
   "{count} modèles détectés — saisissez ou choisissez dans la liste": "{count} models detected — type or pick from the list",
   "{n} modèles image détectés (laisser vide si non utilisé)": "{n} image models detected (leave empty if unused)",
   "{n} modèles vidéo détectés (laisser vide si non utilisé)": "{n} video models detected (leave empty if unused)",
+  "Les entrées seront retirées de la file d'attente. Les fichiers générés restent dans la Bibliothèque.": "The entries will be removed from the queue. Generated files remain in the Library.",
+  "Supprimer ({count})": "Delete ({count})",
+  "Supprimer de la file toutes les tâches terminées (réussies, en échec ou annulées) sans toucher aux fichiers de la Bibliothèque.": "Remove all finished tasks (completed, failed or cancelled) from the queue without touching Library files.",
+  "Supprimer les terminées": "Delete finished",
+  "Supprimer les tâches terminées ?": "Delete finished tasks?",
+  "Supprimer {count} tâches ?": "Delete {count} tasks?",
+  "{count} conservées (tâches d'employés ou prolongations en cours)": "{count} kept (employee tasks or running extensions)",
+  "{count} tâches terminées (réussies, en échec ou annulées) seront retirées de la file. Les fichiers de la Bibliothèque sont conservés ; les tâches d'employés et prolongations en cours sont épargnées.": "{count} finished tasks (completed, failed or cancelled) will be removed from the queue. Library files are kept; employee tasks and running extensions are spared.",
+  "{count} tâches terminées supprimées": "{count} finished tasks deleted",
 } satisfies Catalog;

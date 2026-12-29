@@ -289,6 +289,115 @@ pub fn cmd_job_get(db: &Db, input: &Value) -> Result<Value, CmdError> {
     job_detail(db, &get_s(input, "jobId"))
 }
 
+fn job_deletable(db: &Db, j: &Job) -> Result<(), String> {
+    if !matches!(j.state.as_str(), "completed" | "failed" | "cancelled") {
+        return Err(
+            "Seules les tâches terminées (réussies, en échec ou annulées) peuvent être supprimées."
+                .into(),
+        );
+    }
+    if is_task_turn_job(j) {
+        return Err("Cette entrée appartient à une tâche d'employé et ne peut pas être supprimée depuis la file.".into());
+    }
+    if let Some(cid) = &j.chain_id {
+        if let Some(ch) = db.chains.iter().find(|c| &c.id == cid) {
+            if ch.status == "running" {
+                return Err(
+                    "Impossible de supprimer une étape d'une prolongation en cours.".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_task_turn_job(j: &Job) -> bool {
+    j.client_request_id
+        .as_deref()
+        .map(|s| s.starts_with("staff-turn:"))
+        .unwrap_or(false)
+}
+
+/// Deletes one finished job from the queue (generated library files are kept).
+pub fn cmd_job_delete(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "jobId");
+    let Some(idx) = db.jobs.iter().position(|j| j.id == id) else {
+        return Err(CmdError::not_found("Tâche introuvable"));
+    };
+    let job = db.jobs[idx].clone();
+    if let Err(msg) = job_deletable(db, &job) {
+        return Err(CmdError::validation(msg));
+    }
+    let kept_assets = db
+        .assets
+        .iter()
+        .filter(|a| a.job_id == id && a.trashed_at.is_none())
+        .count();
+    db.jobs.remove(idx);
+    emit(db, events, "job.deleted", json!({"id": id}));
+    emit_counts(db, events);
+    Ok(json!({"deleted": true, "jobId": id, "assetsKept": kept_assets}))
+}
+
+/// Deletes all finished jobs (completed, failed, cancelled) from the queue, optionally matching a prompt search.
+/// Generated library files are kept. Protected task-turn jobs and running chain steps are skipped.
+pub fn cmd_job_clear_finished(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let search = get_opt_s(input, "search").map(|s| s.to_lowercase());
+    let mut deleted_ids: Vec<String> = Vec::new();
+    let mut skipped = 0i64;
+    let mut kept = Vec::with_capacity(db.jobs.len());
+    let chain_running: std::collections::HashSet<String> = db
+        .chains
+        .iter()
+        .filter(|c| c.status == "running")
+        .map(|c| c.id.clone())
+        .collect();
+    for j in db.jobs.drain(..) {
+        let matches = search
+            .as_deref()
+            .map(|s| j.prompt.to_lowercase().contains(s))
+            .unwrap_or(true);
+        if !matches {
+            kept.push(j);
+            continue;
+        }
+        let finished = matches!(j.state.as_str(), "completed" | "failed" | "cancelled");
+        if !finished {
+            kept.push(j);
+            continue;
+        }
+        let protected = is_task_turn_job(&j)
+            || j.chain_id
+                .as_ref()
+                .map(|cid| chain_running.contains(cid))
+                .unwrap_or(false);
+        if protected {
+            skipped += 1;
+            kept.push(j);
+            continue;
+        }
+        deleted_ids.push(j.id);
+    }
+    db.jobs = kept;
+    for id in &deleted_ids {
+        emit(db, events, "job.deleted", json!({"id": id}));
+    }
+    emit_counts(db, events);
+    Ok(json!({
+        "deleted": deleted_ids.len(),
+        "skipped": skipped,
+        "jobIds": deleted_ids
+    }))
+}
+
 pub fn cmd_job_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let states: Vec<String> = get_strs(input, "states");
     let chain_id = get_opt_s(input, "chainId");
@@ -1997,5 +2106,43 @@ mod tests {
         assert_eq!(j.video_duration_s, Some(8));
         assert_eq!(j.video_resolution.as_deref(), Some("1080p"));
         assert_eq!(j.video_aspect.as_deref(), Some("9:16"));
+    }
+    #[test]
+    fn job_delete_and_clear_only_finished() {
+        let mut db = Db::new("/tmp/lib".into());
+        seed_providers(&mut db);
+        let mut events = Vec::new();
+        let ids = cmd_job_create(&mut db, &mut events, &json!({"kind": "image", "mode": "text", "prompt": "A", "repeat": 3, "accountPref": "auto", "clientRequestId": "req-del-1"})).unwrap();
+        let ids: Vec<String> = ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+        // Cannot delete a queued job.
+        assert!(cmd_job_delete(&mut db, &mut events, &json!({"jobId": ids[1]})).is_err());
+        // Mark one completed and cancel another.
+        if let Some(j) = db.jobs.iter_mut().find(|j| j.id == ids[0]) {
+            j.state = "completed".into();
+        }
+        cmd_job_cancel(&mut db, &mut events, &json!({"jobId": ids[2]})).unwrap();
+        let del = cmd_job_delete(&mut db, &mut events, &json!({"jobId": ids[0]})).unwrap();
+        assert_eq!(del["deleted"], true);
+        assert_eq!(db.jobs.len(), 2);
+        // Clear finished removes the cancelled job and keeps the queued one.
+        let cleared =
+            cmd_job_clear_finished(&mut db, &mut events, &json!({"search": "a"})).unwrap();
+        assert_eq!(cleared["deleted"], 1);
+        assert_eq!(db.jobs.len(), 1);
+        assert_eq!(db.jobs[0].id, ids[1]);
+        // Protected employee task turns are skipped.
+        if let Some(j) = db.jobs.iter_mut().find(|j| j.id == ids[1]) {
+            j.state = "completed".into();
+            j.client_request_id = Some("staff-turn:1-1-x".into());
+        }
+        let cleared2 = cmd_job_clear_finished(&mut db, &mut events, &json!({})).unwrap();
+        assert_eq!(cleared2["deleted"], 0);
+        assert_eq!(cleared2["skipped"], 1);
+        assert_eq!(db.jobs.len(), 1);
     }
 }
