@@ -28,6 +28,12 @@ pub async fn dispatch(app: AppHandle, state: &AppState, command: &str, input: Va
             Err(e) => CommandResult::err(e, "computer"),
         };
     }
+    if command == "computer.preview" {
+        return match computer::preview_data_url(&state.paths).await {
+            Ok(data_url) => CommandResult::ok(json!({ "dataUrl": data_url })),
+            Err(e) => CommandResult::err(e, "computer"),
+        };
+    }
     let mut db = state.db.lock().await;
     let mut events: Vec<EventItem> = Vec::new();
     let res = run(&app, state, &mut db, &mut events, command, &input).await;
@@ -61,7 +67,7 @@ fn is_known_command(c: &str) -> bool {
             | "skill.info" | "skill.install" | "skill.saveZip"
             | "employee.detail" | "employee.create" | "employee.importZip" | "employee.update" | "employee.remove" | "employee.detach" | "employee.sync" | "employee.readFile" | "employee.writeFile" | "employee.restore" | "employee.exportZip" | "employee.previewSwap" | "employee.swap" | "employee.retrySwap" | "employee.undoSwap"
             | "task.list" | "task.detail" | "task.assign" | "task.reply" | "task.rerun" | "task.cancel" | "task.remove"
-            | "computer.status" | "computer.resolveApproval" | "computer.testScreenshot"
+            | "computer.status" | "computer.resolveApproval" | "computer.testScreenshot" | "computer.preview"
     )
 }
 
@@ -280,6 +286,10 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
             let opts = zip::write::SimpleFileOptions::default();
             zipw.start_file("state.json", opts).map_err(|e| CmdError::internal(e.to_string()))?;
             let _ = zipw.write_all(serde_json::to_string_pretty(db).unwrap_or_default().as_bytes());
+            if let Ok(bytes) = fs::read(paths.data_dir.join("agent.db")) {
+                zipw.start_file("agent.db", opts).map_err(|e| CmdError::internal(e.to_string()))?;
+                let _ = zipw.write_all(&bytes);
+            }
             if let Ok(rd) = fs::read_dir(&paths.logs_dir) {
                 for e in rd.flatten() {
                     if e.path().is_file() {

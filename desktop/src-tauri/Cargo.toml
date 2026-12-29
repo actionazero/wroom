@@ -1,6 +1,6 @@
 [package]
 name = "wroom"
-version = "0.5.0"
+version = "0.6.0"
 description = "Wroom — studio IA local-first : images, vidéos, chat et employés IA"
 authors = ["actionazero"]
 edition = "2021"
@@ -33,6 +33,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 notify-rust = "4"
+libc = "0.2"
 rusqlite = "0.44"
 tokio-tungstenite = "0.30"
 futures-util = "0.3"

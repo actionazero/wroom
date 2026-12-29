@@ -157,6 +157,6 @@ export default {
   "Modèle téléchargé : {model}": "Model downloaded: {model}",
   "Échec du téléchargement": "Download failed",
   "Le modèle sera installé dans Ollama (service local) et défini comme modèle de chat de ce fournisseur.": "The model will be installed in Ollama (local service) and set as this provider's chat model.",
-  "Modèles suggérés : gemma4:e2b (rapide, français), gemma3:4b, qwen3:4b, mistral:7b.": "Suggested models: gemma4:e2b (fast, French), gemma3:4b, qwen3:4b, mistral:7b.",
+  "Modèles suggérés : gemma4:e2b (rapide, français), gemma3:4b, qwen3:4b, mistral:7b, nomic-embed-text (mémoire/embeddings).": "Suggested models: gemma4:e2b (fast, French), gemma3:4b, qwen3:4b, mistral:7b, nomic-embed-text (memory/embeddings).",
   "Fermer": "Close",
 } satisfies Catalog;

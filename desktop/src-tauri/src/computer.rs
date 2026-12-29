@@ -615,12 +615,21 @@ pub async fn screenshot(paths: &AppPaths, requested: Option<&str>) -> Result<Str
     Ok(text)
 }
 
+/// Captures the current screen and returns a PNG data URL for the approval preview.
+pub async fn preview_data_url(paths: &AppPaths) -> Result<String, String> {
+    let path = screenshot(paths, Some("approval-preview.png")).await?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("Lecture aperçu : {e}"))?;
+    use base64::Engine;
+    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 /// Requests user approval in the Wroom window (scope « ask »). Waits up to 120 s.
 pub async fn request_approval(app: &AppHandle, approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>, tool: &str, arguments: &Value) -> Result<(), String> {
     let id = format!("apr_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().await.insert(id.clone(), tx);
-    let payload = json!({"id": id, "tool": tool, "arguments": arguments});
+    let payload = json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments});
+    crate::agent::alert_approval(app, tool, arguments);
     let _ = app.emit("muse:events", &vec![EventItem { kind: "computer.approval".into(), payload, rev: 0 }]);
     match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
         Ok(Ok(true)) => Ok(()),

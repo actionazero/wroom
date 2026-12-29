@@ -2,7 +2,7 @@
 //! and IPC command handlers for the agent platform.
 use crate::agent_db::AgentStore;
 use crate::agent_tools::ToolCtx;
-use crate::models::{now_ms, CommandResult, EventItem, Provider};
+use crate::models::{now_ms, CommandResult, EventItem};
 use crate::store::AppState;
 use chrono::{Datelike, TimeZone, Timelike};
 use serde_json::{json, Value};
@@ -52,17 +52,46 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "voiceLang": kv_str(store, "voiceLang", "fr"),
         "browserPort": kv_i64(store, "browserPort", crate::browser::DEFAULT_PORT as i64),
         "allowUnsandboxed": kv_bool(store, "allowUnsandboxed", false),
+        "allowPrivateNetwork": kv_bool(store, "allowPrivateNetwork", false),
         "inboundWebhookSecret": inbound_secret(store),
     })
 }
 
 // ---------------------------------------------------------------- approvals
 
+/// Brings Wroom to the front and raises a critical system notification so an approval is not missed.
+pub fn alert_approval(app: &AppHandle, tool: &str, arguments: &Value) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    let detail = crate::sandbox::truncate_chars(&format!("{tool} {}", arguments), 120);
+    let _ = notify_rust::Notification::new()
+        .summary("Wroom — approbation requise")
+        .body(&detail)
+        .urgency(notify_rust::Urgency::Critical)
+        .timeout(notify_rust::Timeout::Milliseconds(15000))
+        .show();
+}
+
+async fn wait_cancelled(mut rx: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 pub async fn request_approval(app: &AppHandle, approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>, tool: &str, arguments: &Value) -> Result<(), String> {
     let id = format!("apr_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().await.insert(id.clone(), tx);
     let payload = json!({"id": id, "kind": "agent", "tool": tool, "arguments": arguments});
+    alert_approval(app, tool, arguments);
     emit_agent(app, "agent.approval", payload);
     match tokio::time::timeout(Duration::from_secs(120), rx).await {
         Ok(Ok(true)) => Ok(()),
@@ -194,11 +223,13 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         (state.agent.clone(), state.paths.clone(), db.providers.clone(), db.settings.notifications, db.settings.language.clone(), db.settings.computer_enabled)
     };
     let Some(run) = store.run_get(&run_id) else { return };
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    app.state::<AppState>().run_cancels.lock().await.insert(run_id.clone(), cancel_tx);
     let session_id = run["sessionId"].as_str().unwrap_or("").to_string();
     let goal = run["goal"].as_str().unwrap_or("").to_string();
     let session = store.session_get(&session_id).unwrap_or(Value::Null);
     let employee_id = session["employeeId"].as_str().map(|s| s.to_string());
-    let mut provider_id = run["providerId"].as_str().map(|s| s.to_string());
+    let provider_id = run["providerId"].as_str().map(|s| s.to_string());
     let mut model = run["model"].as_str().map(|s| s.to_string());
 
     let user_msg = json!({"role": "user", "content": goal, "sessionId": session_id, "runId": run_id});
@@ -229,7 +260,13 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             break;
         }
         emit_agent(&app, "agent.status", json!({"runId": run_id, "sessionId": session_id, "status": "thinking"}));
-        let reply = crate::agent_llm::chat_with_tools(&providers, provider_id.as_deref(), model.as_deref(), &llm_messages, &tool_specs).await;
+        let reply = tokio::select! {
+            r = crate::agent_llm::chat_with_tools(&providers, provider_id.as_deref(), model.as_deref(), &llm_messages, &tool_specs) => r,
+            _ = wait_cancelled(cancel_rx.clone()) => {
+                cancelled = true;
+                break;
+            }
+        };
         let reply = match reply {
             Ok((r, _label, used_model)) => {
                 model = Some(used_model);
@@ -263,7 +300,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         let _ = store.message_add(&session_id, Some(&run_id), "assistant", &reply.content, Some(&Value::Array(calls_json.clone())), None, None);
         emit_agent(&app, "agent.message", json!({"runId": run_id, "sessionId": session_id, "message": {"role": "assistant", "content": reply.content, "toolCalls": calls_json}}));
         llm_messages.push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
-        for call in &reply.tool_calls {
+        'calls: for call in &reply.tool_calls {
             if store.run_cancelled(&run_id) {
                 cancelled = true;
                 break;
@@ -297,7 +334,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                 let reason = denied_reason.unwrap_or_else(|| "Action refusée.".into());
                 store.audit_add(Some(&run_id), Some(&session_id), "approval", Some(&call.name), Some(&call.arguments), Some(decision), "denied", Some(&reason), None);
                 let tool_msg = json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": format!("Action non exécutée : {reason}")});
-                let _ = store.message_add(&session_id, Some(&run_id), "tool", &format!("Action non exécutée : {reason}"), None, Some(&call.id), Some(&call.name));
+                let _ = store.message_add_status(&session_id, Some(&run_id), "tool", &format!("Action non exécutée : {reason}"), None, Some(&call.id), Some(&call.name), Some(false));
                 llm_messages.push(tool_msg);
                 steps_done += 1;
                 let _ = store.run_update(&run_id, &[("steps", json!(steps_done))]);
@@ -305,8 +342,14 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                 continue;
             }
             let started = std::time::Instant::now();
-            let ctx = ToolCtx { app: &app, store: &store, data_dir: &paths.data_dir, providers: &providers, run_id: &run_id, session_id: &session_id };
-            let outcome = tokio::time::timeout(Duration::from_secs(200), crate::agent_tools::execute(&ctx, &call.name, &call.arguments)).await;
+            let ctx = ToolCtx { app: &app, store: &store, data_dir: &paths.data_dir, providers: &providers, run_id: &run_id };
+            let outcome = tokio::select! {
+                r = tokio::time::timeout(Duration::from_secs(200), crate::agent_tools::execute(&ctx, &call.name, &call.arguments)) => r,
+                _ = wait_cancelled(cancel_rx.clone()) => {
+                    cancelled = true;
+                    break 'calls;
+                }
+            };
             let (ok, value) = match outcome {
                 Ok(Ok(v)) => (true, v),
                 Ok(Err(e)) => (false, json!({"error": e})),
@@ -316,7 +359,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             let result_text = crate::sandbox::truncate_chars(&result_text, 12_000);
             let dur = started.elapsed().as_millis() as i64;
             store.audit_add(Some(&run_id), Some(&session_id), "tool", Some(&call.name), Some(&call.arguments), Some(decision), if ok { "ok" } else { "error" }, Some(&result_text), Some(dur));
-            let _ = store.message_add(&session_id, Some(&run_id), "tool", &result_text, None, Some(&call.id), Some(&call.name));
+            let _ = store.message_add_status(&session_id, Some(&run_id), "tool", &result_text, None, Some(&call.id), Some(&call.name), Some(ok));
             llm_messages.push(json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": result_text}));
             steps_done += 1;
             let _ = store.run_update(&run_id, &[("steps", json!(steps_done))]);
@@ -352,6 +395,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     } else {
         store.audit_add(Some(&run_id), Some(&session_id), "run", None, None, Some(status), status, final_result.as_deref(), None);
     }
+    app.state::<AppState>().run_cancels.lock().await.remove(&run_id);
     let run_json = store.run_get(&run_id).unwrap_or(Value::Null);
     emit_agent(&app, "agent.run", json!({"run": run_json, "sessionId": session_id}));
     if let Some(origin) = run_json["origin"].as_str() {
@@ -701,6 +745,9 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         "agent.cancel" => {
             let id = input.get("runId").and_then(|v| v.as_str()).unwrap_or("");
             let cancelled = store.run_cancel(id).unwrap_or(false);
+            if let Some(tx) = state.run_cancels.lock().await.get(id) {
+                let _ = tx.send(true);
+            }
             Some(ok(Ok(json!({"cancelled": cancelled}))))
         }
         "agent.resolveApproval" => {
@@ -772,6 +819,24 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
             std::fs::write(&path, csv).map_err(|e| format!("Export audit : {e}"))?;
             Ok(json!({"path": path.to_string_lossy(), "count": items.len()}))
         })())),
+        "agent.rotateWebhookSecret" => Some(ok((|| {
+            let s = uuid::Uuid::new_v4().simple().to_string()[..24].to_string();
+            store.kv_set("inboundWebhookSecret", &s)?;
+            Ok(json!({"secret": s}))
+        })())),
+        "agent.backup" => Some(ok((|| {
+            let dir = data_dir.join("backups");
+            let dest = dir.join(format!("agent-{}.db", now_ms()));
+            store.backup_to(&dest)?;
+            let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            Ok(json!({"path": dest.to_string_lossy(), "bytes": size}))
+        })())),
+        "memory.list" => Some(ok(Ok(json!({"items": store.memories_all().into_iter().map(|m| json!({"id": m["id"], "ts": m["ts"], "text": m["text"], "tags": m["tags"], "embedded": m["embedding"].is_array()})).collect::<Vec<_>>()})))),
+        "memory.delete" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_i64()).ok_or("Identifiant mémoire manquant.")?;
+            store.memory_delete(id)?;
+            Ok(json!({"deleted": true}))
+        })())),
         "agent.tools" => {
             let defs = crate::agent_tools::all_defs(&store);
             Some(ok(Ok(json!({"items": defs}))))
@@ -801,7 +866,7 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                     let n = value.as_i64().or_else(|| sval.parse().ok()).unwrap_or(12).clamp(1, 40);
                     store.kv_set(key, &n.to_string())?;
                 }
-                "heartbeatEnabled" | "allowUnsandboxed" => {
+                "heartbeatEnabled" | "allowUnsandboxed" | "allowPrivateNetwork" => {
                     let b = value.as_bool().unwrap_or(sval == "true");
                     store.kv_set(key, if b { "true" } else { "false" })?;
                 }
@@ -979,7 +1044,9 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                 if let Some(s) = args_val.as_str() {
                     args_val = serde_json::from_str(s).unwrap_or_else(|_| json!(s.split_whitespace().map(|x| json!(x)).collect::<Vec<_>>()));
                 }
-                let env_val = input.get("env").cloned().unwrap_or_else(|| json!({}));
+                let env_in = input.get("env").cloned().unwrap_or_else(|| json!({}));
+                let existing_env = if existing_id.is_some() { store2.mcp_get(&id).map(|s| s["env"].clone()) } else { None };
+                let env_val = crate::mcp_client::save_env(&id, &env_in, existing_env.as_ref())?;
                 let headers = input.get("headers");
                 let has_headers = crate::mcp_client::save_headers(&id, headers)?;
                 let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -997,6 +1064,7 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         "mcpServer.remove" => Some(ok((|| {
             let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
             crate::secrets::delete_secret(&crate::mcp_client::headers_secret_id(id));
+            crate::secrets::delete_secret(&crate::mcp_client::env_secret_id(id));
             store.mcp_delete(id)?;
             Ok(json!({"deleted": true}))
         })())),
@@ -1050,8 +1118,11 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         }
         "browser.open" => {
             let url = input.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            let res = crate::browser::open(&data_dir, url).await;
-            Some(ok(res))
+            let allow_private = crate::net_guard::allow_private(&store);
+            match crate::net_guard::check_url(url, allow_private).await {
+                Ok(safe) => Some(ok(crate::browser::open(&data_dir, safe.as_str()).await)),
+                Err(e) => Some(ok(Err(e))),
+            }
         }
         "voice.status" => {
             let model = store.kv_get("voiceModelPath");
@@ -1062,6 +1133,42 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
             let lang = input.get("lang").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| store.kv_get("voiceLang")).unwrap_or_else(|| "fr".into());
             let piper = store.kv_get("voicePiperModel");
             Some(ok(crate::voice::speak(text, &lang, piper.as_deref()).await.map(|m| json!({"message": m}))))
+        }
+        "voice.downloadModel" => {
+            let dest = crate::voice::default_model_path(&data_dir);
+            let res: Result<Value, String> = async {
+                if dest.is_file() && std::fs::metadata(&dest).map(|m| m.len() > 10_000_000).unwrap_or(false) {
+                    return Ok(json!({"path": dest.to_string_lossy(), "already": true}));
+                }
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("Dossier modèle : {e}"))?;
+                }
+                let client = reqwest::Client::builder().timeout(Duration::from_secs(600)).user_agent("Wroom/0.6").build().map_err(|e| e.to_string())?;
+                let resp = client.get("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin").send().await.map_err(|e| format!("Téléchargement Whisper : {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("Téléchargement Whisper HTTP {}", resp.status().as_u16()));
+                }
+                let tmp = dest.with_extension("bin.part");
+                let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| format!("Fichier modèle : {e}"))?;
+                use futures_util::StreamExt;
+                use tokio::io::AsyncWriteExt;
+                let mut stream = resp.bytes_stream();
+                let mut total: u64 = 0;
+                while let Some(chunk) = stream.next().await {
+                    let bytes = chunk.map_err(|e| format!("Téléchargement Whisper interrompu : {e}"))?;
+                    file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+                    total += bytes.len() as u64;
+                }
+                let _ = file.flush().await;
+                drop(file);
+                if total < 10_000_000 {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err("Modèle Whisper invalide ou incomplet.".into());
+                }
+                std::fs::rename(&tmp, &dest).map_err(|e| format!("Installation du modèle : {e}"))?;
+                Ok(json!({"path": dest.to_string_lossy(), "bytes": total}))
+            }.await;
+            Some(ok(res))
         }
         "voice.listen" => {
             let seconds = input.get("seconds").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 60) as u32;

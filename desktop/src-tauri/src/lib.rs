@@ -15,6 +15,7 @@ mod browser;
 mod connectors;
 mod documents;
 mod mcp_client;
+mod net_guard;
 mod sandbox;
 mod voice;
 
@@ -269,6 +270,8 @@ pub fn run() {
             let paths = AppPaths::detect();
             let state = AppState::load(paths);
             app.manage(state);
+            let dd = app.state::<AppState>().paths.data_dir.clone();
+            browser::cleanup_orphan(&dd);
             engine::spawn_worker(app.handle().clone());
             agent::spawn_scheduler(app.handle().clone());
             let handle = app.handle().clone();

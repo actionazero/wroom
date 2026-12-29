@@ -3,7 +3,6 @@
 //! Secrets live in the OS keyring; non-secret configuration lives in SQLite.
 use crate::agent_db::AgentStore;
 use crate::sandbox::{binary_available, truncate_chars};
-use base64::Engine;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Stdio;
@@ -139,6 +138,23 @@ pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String
             }
         }
         config.remove(*field);
+    }
+    if let Some(kdef) = kind_schema().as_array().and_then(|a| a.iter().find(|k| k["kind"] == kind.as_str())).cloned() {
+        if let Some(fields) = kdef["fields"].as_array() {
+            for f in fields {
+                if f["required"].as_bool() != Some(true) {
+                    continue;
+                }
+                let name = f["name"].as_str().unwrap_or("");
+                if f["secret"].as_bool() == Some(true) {
+                    if secret_value(&temp_id, name).map(|s| s.is_empty()).unwrap_or(true) {
+                        return Err(format!("Champ requis manquant : {}", f["label"].as_str().unwrap_or(name)));
+                    }
+                } else if config.get(name).and_then(|v| v.as_str()).map(|s| s.trim().is_empty()).unwrap_or(true) {
+                    return Err(format!("Champ requis manquant : {}", f["label"].as_str().unwrap_or(name)));
+                }
+            }
+        }
     }
     let (id, _) = persist_connector(store, id_opt.as_deref().or(Some(temp_id.as_str())), &kind, &label, &Value::Object(config), enabled)?;
     let row = store.connector_get(&id).ok_or("Connecteur introuvable après enregistrement")?;
@@ -350,15 +366,29 @@ fn ics_escape(s: &str) -> String {
 
 fn ics_stamp(raw: &str) -> String {
     // Accept "2026-12-30T14:00" / "2026-12-30 14:00" / ISO with Z; output basic ICS UTC-ish local format.
-    let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() && *c != 'T' && *c != 't').collect();
     let cleaned = cleaned.trim_end_matches('Z').trim_end_matches('z').to_string();
-    if cleaned.len() >= 12 {
-        format!("{}T{}", &cleaned[0..8], &cleaned[8..12])
-    } else if cleaned.len() == 8 {
-        cleaned
+    if cleaned.len() == 12 {
+        format!("{}T{}00", &cleaned[0..8], &cleaned[8..12])
+    } else if cleaned.len() >= 14 {
+        format!("{}T{}", &cleaned[0..8], &cleaned[8..14])
     } else {
         cleaned
     }
+}
+
+fn ics_to_ms(raw: &str) -> Option<i64> {
+    let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() && *c != 'T' && *c != 't').collect();
+    let cleaned = cleaned.trim_end_matches('Z').trim_end_matches('z').to_string();
+    if cleaned.len() >= 14 {
+        let naive = chrono::NaiveDateTime::parse_from_str(&cleaned[..14], "%Y%m%d%H%M%S").ok()?;
+        return Some(naive.and_utc().timestamp_millis());
+    }
+    if cleaned.len() >= 8 {
+        let date = chrono::NaiveDate::parse_from_str(&cleaned[..8], "%Y%m%d").ok()?;
+        return Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis());
+    }
+    None
 }
 
 fn calendar_file(data_dir: &Path, id: &str) -> std::path::PathBuf {
@@ -393,7 +423,12 @@ def decode_h(v):
     try: return str(make_header(decode_header(v)))
     except Exception: return str(v)
 
-if action == "list":
+if action == "test":
+    host = cfg.get("imapHost", ""); port = int(cfg.get("imapPort") or 993)
+    M = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=15)
+    M.login(user, pw); M.select("INBOX", readonly=True); M.logout()
+    print(json.dumps({"ok": True, "message": "Connexion IMAP réussie"}))
+elif action == "list":
     host = cfg.get("imapHost", ""); port = int(cfg.get("imapPort") or 993)
     limit = int(req.get("limit") or 10)
     unseen = bool(req.get("unseen"))
@@ -545,7 +580,8 @@ pub fn is_connector_tool(name: &str) -> bool {
 pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &Value) -> Result<Value, String> {
     let rows = store.connectors_list(true)?;
     let wanted = args.get("connector").and_then(|v| v.as_str());
-    let http = client(25);
+    let allow_private = crate::net_guard::allow_private(store);
+    let http = crate::net_guard::client(25, allow_private);
     match name {
         "telegram_send_message" => {
             let row = choose(&rows, "telegram", wanted)?;
@@ -565,7 +601,7 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
         }
         "discord_send_message" => {
             let row = choose(&rows, "discord", wanted)?;
-            let url = cfg_str(row, "webhookUrl");
+            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private).await?.to_string();
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let resp = http.post(&url).json(&json!({"content": content})).send().await.map_err(|e| format!("Discord : {e}"))?;
             if !resp.status().is_success() {
@@ -575,7 +611,7 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
         }
         "slack_send_message" => {
             let row = choose(&rows, "slack", wanted)?;
-            let url = cfg_str(row, "webhookUrl");
+            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private).await?.to_string();
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let resp = http.post(&url).json(&json!({"text": text})).send().await.map_err(|e| format!("Slack : {e}"))?;
             if !resp.status().is_success() {
@@ -585,7 +621,7 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
         }
         "webhook_post" => {
             let row = choose(&rows, "webhook", wanted)?;
-            let url = cfg_str(row, "url");
+            let url = crate::net_guard::check_url(&cfg_str(row, "url"), allow_private).await?.to_string();
             let payload = args.get("payload").cloned().unwrap_or_else(|| json!({"text": args.get("text").cloned().unwrap_or(json!(""))}));
             let resp = http.post(&url).json(&payload).send().await.map_err(|e| format!("Webhook : {e}"))?;
             Ok(json!({"sent": true, "status": resp.status().as_u16()}))
@@ -680,8 +716,9 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
         "rss_latest" => {
             let row = choose(&rows, "rss", wanted)?;
             let url = args.get("url").and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| cfg_str(row, "url"));
+            let safe = crate::net_guard::check_url(&url, allow_private).await?;
             let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 50) as usize;
-            let resp = http.get(&url).send().await.map_err(|e| format!("Flux RSS : {e}"))?;
+            let resp = http.get(safe).send().await.map_err(|e| format!("Flux RSS : {e}"))?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if !status.is_success() {
@@ -694,19 +731,26 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let mut events = ics_parse_events(&read_calendar(data_dir, row));
             let url = cfg_str(row, "icsUrl");
             if !url.is_empty() {
-                if let Ok(resp) = http.get(&url).send().await {
+                if let Ok(safe) = crate::net_guard::check_url(&url, allow_private).await {
+                if let Ok(resp) = http.get(safe).send().await {
                     if resp.status().is_success() {
                         if let Ok(text) = resp.text().await {
                             events.extend(ics_parse_events(&text));
                         }
                     }
                 }
+                }
             }
-            events.sort_by(|a, b| a["start"].as_str().unwrap_or("").cmp(b["start"].as_str().unwrap_or("")));
             let days = args.get("days").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 365);
-            let _ = days;
+            let now = chrono::Utc::now().timestamp_millis();
+            let horizon = now + days * 86_400_000;
+            events.retain(|ev| match ev["start"].as_str().and_then(ics_to_ms) {
+                Some(ts) => ts >= now - 86_400_000 && ts <= horizon,
+                None => true,
+            });
+            events.sort_by_key(|ev| ev["start"].as_str().and_then(ics_to_ms).unwrap_or(i64::MAX));
             events.truncate(50);
-            Ok(json!({"items": events}))
+            Ok(json!({"items": events, "days": days}))
         }
         "calendar_add_event" => {
             let row = choose(&rows, "calendar", wanted)?;
@@ -784,7 +828,8 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
 pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
     let row = store.connector_get(id).ok_or("Connecteur introuvable")?;
     let kind = row["kind"].as_str().unwrap_or("").to_string();
-    let http = client(15);
+    let allow_private = crate::net_guard::allow_private(store);
+    let http = crate::net_guard::client(15, allow_private);
     let result: Result<String, String> = match kind.as_str() {
         "telegram" => {
             let token = secret_value(id, "token").ok_or("Jeton manquant")?;
@@ -795,7 +840,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
         "discord" | "slack" | "webhook" => {
             let url = cfg_str(&row, "webhookUrl");
             let url = if url.is_empty() { cfg_str(&row, "url") } else { url };
-            if url.starts_with("https://") || url.starts_with("http://") { Ok("URL de webhook valide".to_string()) } else { Err("URL de webhook invalide".into()) }
+            crate::net_guard::check_url(&url, allow_private).await.map(|_| "URL de webhook valide".to_string())
         }
         "github" => {
             let token = secret_value(id, "token").ok_or("Jeton manquant")?;
@@ -811,8 +856,8 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             if status.is_success() { Ok("Intégration Notion connectée".into()) } else { Err(format!("Notion HTTP {}", status.as_u16())) }
         }
         "rss" => {
-            let url = cfg_str(&row, "url");
-            let resp = http.get(&url).send().await.map_err(|e| e.to_string())?;
+            let url = crate::net_guard::check_url(&cfg_str(&row, "url"), allow_private).await?;
+            let resp = http.get(url).send().await.map_err(|e| e.to_string())?;
             if !resp.status().is_success() { return Err(format!("Flux HTTP {}", resp.status().as_u16())); }
             let text = resp.text().await.unwrap_or_default();
             let items = parse_feed(&text, 50);
@@ -823,7 +868,8 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             if url.is_empty() {
                 Ok("Calendrier local prêt".into())
             } else {
-                let resp = http.get(&url).send().await.map_err(|e| e.to_string())?;
+                let safe = crate::net_guard::check_url(&url, allow_private).await?;
+                let resp = http.get(safe).send().await.map_err(|e| e.to_string())?;
                 if !resp.status().is_success() { return Err(format!("Flux ICS HTTP {}", resp.status().as_u16())); }
                 let text = resp.text().await.unwrap_or_default();
                 Ok(format!("{} événement(s) dans le flux ICS", ics_parse_events(&text).len()))
@@ -837,7 +883,10 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             } else if secret_value(id, "password").is_none() {
                 Err("Mot de passe manquant".into())
             } else {
-                Ok("Configuration e-mail complète (test de connexion effectué à la première lecture)".into())
+                match email_action(&row, "test", json!({})).await {
+                    Ok(_) => Ok("Connexion IMAP réussie".into()),
+                    Err(e) => Err(e),
+                }
             }
         }
         "whatsapp" => {
@@ -897,10 +946,6 @@ pub async fn telegram_poll(store: &AgentStore) -> Vec<(String, String, String)> 
     out
 }
 
-pub fn base64_encode(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -928,6 +973,26 @@ mod tests {
         assert_eq!(ev[0]["summary"], "Réunion");
         assert_eq!(ev[0]["start"], "20261230T140000");
         assert_eq!(ev[0]["description"], "Point équipe");
+    }
+
+    #[test]
+    fn parses_ics_dates_and_rejects_invalid() {
+        assert_eq!(ics_to_ms("20261230T140000Z"), ics_to_ms("20261230T140000"));
+        assert!(ics_to_ms("20261230T140000Z").is_some());
+        assert!(ics_to_ms("20261230").is_some());
+        assert!(ics_to_ms("n/a").is_none());
+    }
+
+    #[test]
+    fn required_connector_fields_are_validated() {
+        let base = std::env::temp_dir().join(format!("wroom-con-test-{}-{}", std::process::id(), crate::models::now_ms()));
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let err = save_connector(&store, &serde_json::json!({"kind": "webhook", "label": "Test", "config": {}})).unwrap_err();
+        assert!(err.contains("Champ requis manquant"), "{err}");
+        let err = save_connector(&store, &serde_json::json!({"kind": "rss", "label": "Flux", "config": {}})).unwrap_err();
+        assert!(err.contains("Champ requis manquant"), "{err}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

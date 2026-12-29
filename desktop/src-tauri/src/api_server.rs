@@ -1,7 +1,7 @@
 use crate::jobs::{emit, new_id};
 use crate::models::*;
 use crate::store::*;
-use axum::extract::{Path as AxPath, Query, State};
+use axum::extract::{DefaultBodyLimit, Path as AxPath, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,6 +18,51 @@ pub struct ApiCtx {
     pub paths: AppPaths,
     pub app: AppHandle,
     pub approvals: Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    pub rate: Arc<tokio::sync::Mutex<HashMap<String, (f64, i64)>>>,
+}
+
+/// Token bucket: capacity 240 requests, refilled at 240/min (4/s). Returns true when a token was consumed.
+pub fn take_token(tokens: f64, last_ms: i64, now_ms: i64) -> (bool, f64) {
+    const CAP: f64 = 240.0;
+    let elapsed = (now_ms - last_ms).max(0) as f64;
+    let refilled = (tokens + elapsed * (CAP / 60_000.0)).min(CAP);
+    if refilled >= 1.0 {
+        (true, refilled - 1.0)
+    } else {
+        (false, refilled)
+    }
+}
+
+/// Constant-time string equality for webhook secrets.
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut diff = (ab.len() ^ bb.len()) as u8;
+    let n = ab.len().max(bb.len());
+    for i in 0..n {
+        let x = ab.get(i).copied().unwrap_or(0);
+        let y = bb.get(i).copied().unwrap_or(0);
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Pure Rust HMAC-SHA256 (hex), used to verify incoming webhook signatures.
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    const BLOCK: usize = 64;
+    let mut k = if key.len() > BLOCK { Sha256::digest(key).to_vec() } else { key.to_vec() };
+    k.resize(BLOCK, 0);
+    let mut ipad = Vec::with_capacity(BLOCK + msg.len());
+    let mut opad = Vec::with_capacity(BLOCK + 32);
+    for i in 0..BLOCK {
+        ipad.push(k[i] ^ 0x36);
+        opad.push(k[i] ^ 0x5c);
+    }
+    ipad.extend_from_slice(msg);
+    let inner = Sha256::digest(&ipad);
+    opad.extend_from_slice(&inner);
+    hex::encode(Sha256::digest(&opad))
 }
 
 pub async fn sync_api_server(app: &AppHandle, state: &AppState, enabled: bool, port: u16, access: &str) {
@@ -43,7 +88,7 @@ pub async fn sync_api_server(app: &AppHandle, state: &AppState, enabled: bool, p
     let addr = format!("{}:{}", bind_addr, port);
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {
-            let ctx = Arc::new(ApiCtx { db: state.db.clone(), paths: state.paths.clone(), app: app.clone(), approvals: state.approvals.clone() });
+            let ctx = Arc::new(ApiCtx { db: state.db.clone(), paths: state.paths.clone(), app: app.clone(), approvals: state.approvals.clone(), rate: Arc::new(tokio::sync::Mutex::new(HashMap::new())) });
             let router = build_router(ctx);
             let h = tauri::async_runtime::spawn(async move {
                 let _ = axum::serve(listener, router).await;
@@ -73,12 +118,17 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/v1/computer/tool", post(computer_tool))
         .route("/v1/agent/runs", get(list_agent_runs).post(create_agent_run))
         .route("/v1/agent/runs/{id}", get(get_agent_run))
+        .route("/v1/agent/runs/{id}/cancel", post(cancel_agent_run))
+        .route("/v1/agent/sessions", get(list_agent_sessions))
+        .route("/v1/agent/sessions/{id}", axum::routing::delete(delete_agent_session))
         .route("/v1/agent/tools", get(list_agent_tools))
         .route("/v1/agent/audit", get(list_agent_audit))
         .route("/v1/goals", get(list_goals).post(create_goal))
+        .route("/v1/goals/{id}", axum::routing::delete(delete_goal))
         .route("/v1/workflows", get(list_workflows).post(create_workflow))
+        .route("/v1/workflows/{id}", axum::routing::delete(delete_workflow))
         .route("/v1/workflows/{id}/run", post(run_workflow))
-        .route("/v1/hooks/{secret}", post(inbound_hook))
+        .route("/v1/hooks/{secret}", post(inbound_hook).layer(DefaultBodyLimit::max(64 * 1024)))
         .route("/mcp", post(mcp))
         .with_state(ctx)
 }
@@ -144,8 +194,18 @@ async fn auth(ctx: &ApiCtx, headers: &HeaderMap, method: &str, route: &str, need
     if let Some(k) = db.api_keys.iter_mut().find(|k| k.id == key.id) {
         k.last_used_at = Some(now_ms());
     }
+    let key_id = key.id.clone();
     let _ = &ctx.paths;
     drop(db);
+    let now = now_ms();
+    let mut rate = ctx.rate.lock().await;
+    let (tokens, last) = rate.get(&key_id).copied().unwrap_or((240.0, now));
+    let (allowed, remaining) = take_token(tokens, last, now);
+    rate.insert(key_id, (remaining, now));
+    drop(rate);
+    if !allowed {
+        return Err((StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "rate_limited", "message": "Trop de requêtes — réessayez dans un instant"}))).into_response());
+    }
     Ok(key.name)
 }
 
@@ -166,10 +226,15 @@ async fn openapi() -> Json<Value> {
             "/v1/computer/tool": {"post": {"summary": "Run a Computer Use tool (staff scope, approval required unless scope is always)"}},
             "/v1/agent/runs": {"get": {"summary": "List agent runs"}, "post": {"summary": "Start an agent run (staff scope)"}},
             "/v1/agent/runs/{id}": {"get": {"summary": "Read one agent run and its messages"}},
+            "/v1/agent/runs/{id}/cancel": {"post": {"summary": "Cancel an agent run (staff)"}},
+            "/v1/agent/sessions": {"get": {"summary": "List agent sessions"}},
+            "/v1/agent/sessions/{id}": {"delete": {"summary": "Delete an agent session (staff)"}},
             "/v1/agent/tools": {"get": {"summary": "List agent tools and policies"}},
             "/v1/agent/audit": {"get": {"summary": "List the audit log"}},
             "/v1/goals": {"get": {"summary": "List goals"}, "post": {"summary": "Create or update a goal (staff)"}},
+            "/v1/goals/{id}": {"delete": {"summary": "Delete a goal (staff)"}},
             "/v1/workflows": {"get": {"summary": "List workflows"}, "post": {"summary": "Create or update a workflow (staff)"}},
+            "/v1/workflows/{id}": {"delete": {"summary": "Delete a workflow (staff)"}},
             "/v1/workflows/{id}/run": {"post": {"summary": "Run a workflow now (staff)"}},
             "/v1/hooks/{secret}": {"post": {"summary": "Incoming webhook that starts an agent run or workflow"}},
             "/mcp": {"post": {"summary": "MCP endpoint (JSON-RPC)"}}
@@ -530,6 +595,81 @@ async fn get_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPat
     }
 }
 
+async fn cancel_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/agent/runs/{id}/cancel", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let cancelled = state.agent.run_cancel(&id).unwrap_or(false);
+    if let Some(tx) = state.run_cancels.lock().await.get(&id) {
+        let _ = tx.send(true);
+    }
+    drop(state);
+    let status = if cancelled { 200 } else { 404 };
+    log_request(&ctx, Some(key), "POST", "/v1/agent/runs/{id}/cancel", status).await;
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), Json(json!({"cancelled": cancelled, "runId": id}))).into_response()
+}
+
+async fn list_agent_sessions(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/agent/sessions", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(50);
+    let items = state.agent.sessions_list(limit).unwrap_or_default();
+    drop(state);
+    log_request(&ctx, Some(key), "GET", "/v1/agent/sessions", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn delete_agent_session(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "DELETE", "/v1/agent/sessions/{id}", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = state.agent.session_delete(&id);
+    drop(state);
+    match res {
+        Ok(()) => {
+            log_request(&ctx, Some(key), "DELETE", "/v1/agent/sessions/{id}", 200).await;
+            (StatusCode::OK, Json(json!({"deleted": true, "sessionId": id}))).into_response()
+        }
+        Err(e) => {
+            log_request(&ctx, Some(key), "DELETE", "/v1/agent/sessions/{id}", 400).await;
+            (StatusCode::BAD_REQUEST, Json(json!({"error": "agent", "message": e}))).into_response()
+        }
+    }
+}
+
+async fn delete_goal(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "DELETE", "/v1/goals/{id}", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = state.agent.goal_delete(&id);
+    drop(state);
+    let ok = res.is_ok();
+    log_request(&ctx, Some(key), "DELETE", "/v1/goals/{id}", if ok { 200 } else { 400 }).await;
+    if ok { (StatusCode::OK, Json(json!({"deleted": true, "id": id}))).into_response() } else { (StatusCode::BAD_REQUEST, Json(json!({"error": "agent"}))).into_response() }
+}
+
+async fn delete_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "DELETE", "/v1/workflows/{id}", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = state.agent.workflow_delete(&id);
+    drop(state);
+    let ok = res.is_ok();
+    log_request(&ctx, Some(key), "DELETE", "/v1/workflows/{id}", if ok { 200 } else { 400 }).await;
+    if ok { (StatusCode::OK, Json(json!({"deleted": true, "id": id}))).into_response() } else { (StatusCode::BAD_REQUEST, Json(json!({"error": "agent"}))).into_response() }
+}
+
 async fn list_agent_tools(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/agent/tools", "read").await {
         Ok(k) => k,
@@ -618,12 +758,20 @@ async fn run_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath
     cmd_result_response(res, StatusCode::ACCEPTED)
 }
 
-async fn inbound_hook(State(ctx): State<Arc<ApiCtx>>, AxPath(secret): AxPath<String>, Json(body): Json<Value>) -> Response {
+async fn inbound_hook(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(secret): AxPath<String>, Json(body): Json<Value>) -> Response {
     let state = ctx.app.state::<crate::store::AppState>();
     let expected = crate::agent::inbound_secret(&state.agent);
-    if secret != expected {
+    if !constant_time_eq(&secret, &expected) {
         drop(state);
         return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Secret de webhook invalide"}))).into_response();
+    }
+    if let Some(sig) = headers.get("x-wroom-signature").and_then(|v| v.to_str().ok()) {
+        let raw = sig.trim().strip_prefix("sha256=").unwrap_or(sig.trim()).to_ascii_lowercase();
+        let expected_sig = hmac_sha256_hex(expected.as_bytes(), body.to_string().as_bytes());
+        if !constant_time_eq(&raw, &expected_sig) {
+            drop(state);
+            return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Signature HMAC invalide"}))).into_response();
+        }
     }
     let result = if let Some(wid) = body.get("workflow_id").or_else(|| body.get("workflowId")).and_then(|v| v.as_str()) {
         crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": wid})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"))
@@ -661,6 +809,7 @@ fn mcp_tools() -> Value {
         {"name": "wroom_press_key", "description": "Computer Use — press a key or combination such as enter, tab, ctrl+l, ctrl+shift+t, f5.", "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}},
         {"name": "wroom_agent_run", "description": "Start a Wroom agent run with tools (web, files, browser, documents, connectors…). Requires staff scope.", "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}, "session_id": {"type": "string"}, "employee_id": {"type": "string"}}, "required": ["prompt"]}},
         {"name": "wroom_agent_status", "description": "Read one agent run (run_id) or list recent runs.", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}}},
+        {"name": "wroom_agent_cancel", "description": "Cancel a running agent run (staff scope).", "inputSchema": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}},
         {"name": "wroom_audit", "description": "Read the agent audit log.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}}}},
         {"name": "wroom_goal_list", "description": "List tracked goals.", "inputSchema": {"type": "object", "properties": {}}},
         {"name": "wroom_goal_add", "description": "Create a goal.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "description": {"type": "string"}}, "required": ["title"]}},
@@ -810,6 +959,19 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                         Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
                     }
                 }
+                "wroom_agent_cancel" => {
+                    if !has_staff(&ctx, &headers).await {
+                        return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Cancelling a run requires an API key with the staff scope."}], "isError": true}}))).into_response();
+                    }
+                    let rid = args.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let state = ctx.app.state::<crate::store::AppState>();
+                    let cancelled = state.agent.run_cancel(rid).unwrap_or(false);
+                    if let Some(tx) = state.run_cancels.lock().await.get(rid) {
+                        let _ = tx.send(true);
+                    }
+                    drop(state);
+                    Ok(json!({"content": [{"type": "text", "text": json!({"cancelled": cancelled, "runId": rid}).to_string()}], "isError": false}))
+                }
                 "wroom_agent_status" => {
                     let state = ctx.app.state::<crate::store::AppState>();
                     let store = state.agent.clone();
@@ -935,5 +1097,36 @@ mod tests {
         let screenshot = mcp_tools().as_array().unwrap().iter().find(|t| t["name"] == "wroom_screenshot").cloned().unwrap();
         assert!(screenshot["description"].as_str().unwrap().contains("screenshot"));
         assert!(screenshot["inputSchema"]["properties"]["path"].is_object());
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn token_bucket_limits_and_refills() {
+        let (ok, rem) = take_token(240.0, 0, 0);
+        assert!(ok);
+        assert!((rem - 239.0).abs() < 1e-6);
+        let (ok, rem) = take_token(0.0, 0, 1000);
+        assert!(ok, "4/s refill should allow a request after 1s");
+        assert!((rem - 3.0).abs() < 1e-6, "4 tokens refilled minus one consumed");
+        let (ok, _) = take_token(0.0, 0, 100);
+        assert!(!ok);
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_vector() {
+        // RFC 4231 test case 2
+        let mac = hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(mac, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    }
+
+    #[test]
+    fn constant_time_comparison() {
+        assert!(constant_time_eq("secret-123", "secret-123"));
+        assert!(!constant_time_eq("secret-123", "secret-124"));
+        assert!(!constant_time_eq("short", "longer"));
     }
 }

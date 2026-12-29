@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, CircleStop, Mic, Plus, RefreshCw, Send, Settings2, Sparkles, Trash2, Wrench } from "lucide-react";
-import type { AgentMessage, AgentRun, AgentSession, AgentSettings, AgentToolCall } from "@shared/agent";
+import type { AgentMessage, AgentRun, AgentSession, AgentToolCall } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
+import { navigate } from "../lib/router";
 import { onEntity, pushToast, useUi } from "../lib/store";
 import { Confirm } from "../components/Overlay";
-import { Button, IconButton, Pill, SectionTitle, Spinner, Switch, TextInput } from "../components/ui";
+import { Button, IconButton, Pill, SectionTitle, Spinner } from "../components/ui";
+import { AnswerBody } from "./ChatResult";
 import { cx } from "../lib/ui";
 
 const SUGGESTIONS = [
@@ -18,7 +20,7 @@ const SUGGESTIONS = [
 function ToolResult({ msg, calls }: { msg: AgentMessage; calls: Map<string, AgentToolCall> }) {
   const callInfo = msg.toolCallId ? calls.get(msg.toolCallId) : undefined;
   const trimmed = msg.content.trimStart();
-  const failed = trimmed === "" || !trimmed.startsWith("{") || trimmed.includes("\"error\"") || trimmed.startsWith("Action non exécutée");
+  const failed = msg.ok === false || (msg.ok == null && (trimmed === "" || !trimmed.startsWith("{") || trimmed.includes("\"error\"") || trimmed.startsWith("Action non exécutée")));
   return (
     <details className="glass-card rounded-lg px-3 py-2 text-sm">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-ink-2">
@@ -47,7 +49,7 @@ function MessageBubble({ msg, calls }: { msg: AgentMessage; calls: Map<string, A
     return (
       <div className="flex justify-start">
         <div className="max-w-[88%] rounded-[16px] bg-surface/80 px-4 py-2.5 text-base text-ink shadow-sm">
-          {msg.content ? <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div> : null}
+          {msg.content ? <AnswerBody text={msg.content} clamp={false} /> : null}
           {msg.toolCalls && msg.toolCalls.length > 0 && (
             <div className={cx("flex flex-wrap gap-1.5", msg.content && "mt-2")}>
               {msg.toolCalls.map((c) => (
@@ -67,17 +69,19 @@ function MessageBubble({ msg, calls }: { msg: AgentMessage; calls: Map<string, A
 
 export function Agent() {
   const employees = useUi((s) => s.snap?.employees) ?? [];
+  const providers = useUi((s) => s.snap?.providers) ?? [];
+  const chatProviders = useMemo(() => providers.filter((p) => p.enabled && p.chatModel), [providers]);
+  const [providerId, setProviderId] = useState("");
+  const selectedProvider = chatProviders.find((p) => p.id === providerId);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [runs, setRuns] = useState<AgentRun[]>([]);
-  const [settings, setSettings] = useState<AgentSettings | null>(null);
   const [prompt, setPrompt] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [sending, setSending] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [statusLine, setStatusLine] = useState("");
-  const [showSettings, setShowSettings] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -111,7 +115,6 @@ export function Agent() {
       if (items.length > 0) setSessionId((cur) => cur ?? items[0].id);
       setLoading(false);
     })();
-    call<AgentSettings>("agent.settings", {}, { quiet: true }).then(setSettings, () => undefined);
   }, [refreshSessions]);
 
   useEffect(() => {
@@ -170,6 +173,8 @@ export function Agent() {
         prompt: text,
         sessionId: sessionId ?? undefined,
         employeeId: employeeId || undefined,
+        providerId: providerId || undefined,
+        model: selectedProvider?.chatModel || undefined,
       });
       if (res.sessionId !== sessionId) setSessionId(res.sessionId);
       else void loadSession(res.sessionId);
@@ -217,15 +222,6 @@ export function Agent() {
     void refreshSessions();
   };
 
-  const updateSetting = async (key: keyof AgentSettings, value: unknown) => {
-    try {
-      const next = await call<AgentSettings>("agent.settingsSet", { key, value }, { quiet: true });
-      setSettings(next);
-    } catch (e) {
-      pushToast({ tone: "danger", title: (e as Error).message });
-    }
-  };
-
   return (
     <div className="flex h-full min-h-0 flex-col px-8 pt-6">
       <SectionTitle
@@ -234,7 +230,7 @@ export function Agent() {
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshSessions().then((items) => { if (sessionId) void loadSession(sessionId); else if (items[0]) setSessionId(items[0].id); })}>
               {t("Actualiser")}
             </Button>
-            <Button size="sm" variant={showSettings ? "primary" : "secondary"} icon={<Settings2 className="size-4" />} onClick={() => setShowSettings((v) => !v)}>
+            <Button size="sm" variant="secondary" icon={<Settings2 className="size-4" />} onClick={() => navigate("/connectors")}>
               {t("Réglages agent")}
             </Button>
           </>
@@ -243,28 +239,6 @@ export function Agent() {
         {t("Agent")}
       </SectionTitle>
       <p className="mt-1 text-sm text-ink-2">{t("Votre agent local : il planifie, utilise des outils (web, fichiers, navigateur, documents, connecteurs) et demande votre accord avant les actions sensibles.")}</p>
-
-      {showSettings && settings && (
-        <div className="glass-card mt-4 grid grid-cols-2 gap-x-6 gap-y-3 rounded-lg p-4 text-sm md:grid-cols-4">
-          <label className="flex flex-col gap-1">
-            <span className="text-ink-2">{t("Étapes max par exécution")}</span>
-            <TextInput type="number" min={1} max={40} value={settings.maxSteps} onChange={(e) => void updateSetting("maxSteps", Number(e.target.value))} className="h-9" />
-          </label>
-          <div className="flex flex-col gap-1">
-            <span className="text-ink-2">{t("Proactivité (heartbeat)")}</span>
-            <Switch label={t("Proactivité (heartbeat)")} checked={settings.heartbeatEnabled} onChange={(v) => void updateSetting("heartbeatEnabled", v)} />
-          </div>
-          <label className="flex flex-col gap-1">
-            <span className="text-ink-2">{t("Intervalle heartbeat (min)")}</span>
-            <TextInput type="number" min={5} max={1440} value={settings.heartbeatIntervalMin} onChange={(e) => void updateSetting("heartbeatIntervalMin", Number(e.target.value))} className="h-9" />
-          </label>
-          <div className="flex items-end gap-2">
-            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => call<AgentSettings>("agent.settings", {}, { quiet: true }).then(setSettings, () => undefined)}>
-              {t("Recharger")}
-            </Button>
-          </div>
-        </div>
-      )}
 
       <div className="mt-4 flex min-h-0 flex-1 gap-4 pb-5">
         <aside className="glass-card flex w-[240px] shrink-0 flex-col rounded-lg p-3">
@@ -375,6 +349,17 @@ export function Agent() {
                   <Mic className="size-3.5" aria-hidden />
                   {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
                 </button>
+                {chatProviders.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>{t("Modèle")}</span>
+                    <select value={providerId} onChange={(e) => setProviderId(e.target.value)} className="rounded-md border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink">
+                      <option value="">{t("Automatique (local prioritaire)")}</option>
+                      {chatProviders.map((p) => (
+                        <option key={p.id} value={p.id}>{p.label} · {p.chatModel}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {employees.length > 0 && (
                   <label className="inline-flex items-center gap-1.5">
                     <span>{t("Profil employé")}</span>

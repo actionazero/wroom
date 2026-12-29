@@ -799,7 +799,7 @@ pub fn cmd_reference_from_asset(db: &mut Db, paths: &AppPaths, input: &Value) ->
 pub fn cmd_chat_pick_attachment(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
     let _ = input;
     let Some(file) = rfd::FileDialog::new().add_filter("Tệp", &["png", "jpg", "jpeg", "webp", "mp4", "csv", "txt", "md", "json", "pdf"]).pick_file() else { return Ok(Value::Null) };
-    let p = file.to_string_lossy().to_string();
+    let _p = file.to_string_lossy().to_string();
     let meta = fs::metadata(&file).map_err(|_| CmdError::validation("Không tìm thấy tệp"))?;
     if meta.len() > 20 * 1024 * 1024 {
         return Err(CmdError::new("Tệp đính kèm lớn hơn 20 MB", "attachment_limit"));
@@ -989,7 +989,7 @@ pub fn cmd_chain_list(db: &Db) -> Result<Value, CmdError> {
 pub fn cmd_chain_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let now = now_ms();
-    let mut current_job: Option<String> = None;
+    let current_job: Option<String>;
     let c = {
         let c = db.chains.iter_mut().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
         current_job = c.current_job_id.clone();

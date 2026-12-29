@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, run_id TEXT,
   role TEXT NOT NULL, content TEXT NOT NULL DEFAULT '',
-  tool_calls TEXT, tool_call_id TEXT, tool_name TEXT, created_at INTEGER NOT NULL
+  tool_calls TEXT, tool_call_id TEXT, tool_name TEXT, ok INTEGER, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
 CREATE TABLE IF NOT EXISTS runs (
@@ -106,6 +106,29 @@ CREATE TABLE IF NOT EXISTS memories (
 "#,
         )
         .map_err(|e| format!("SQLite init : {e}"))?;
+        // Migrations (PRAGMA user_version).
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
+        if version < 1 {
+            let has_ok = conn.prepare("PRAGMA table_info(messages)").ok().and_then(|mut s| {
+                let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                Some(rows.filter_map(|x| x.ok()).any(|c| c == "ok"))
+            }).unwrap_or(false);
+            if !has_ok {
+                let _ = conn.execute("ALTER TABLE messages ADD COLUMN ok INTEGER", []);
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 1;");
+        }
+        Ok(())
+    }
+
+    /// Consistent copy of the SQLite database (secrets never live here).
+    pub fn backup_to(&self, dest: &std::path::Path) -> Result<(), String> {
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_file(dest);
+        let conn = self.conn()?;
+        conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy().to_string()]).map_err(|e| format!("Sauvegarde SQLite : {e}"))?;
         Ok(())
     }
 
@@ -180,11 +203,15 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     pub fn message_add(&self, session_id: &str, run_id: Option<&str>, role: &str, content: &str, tool_calls: Option<&Value>, tool_call_id: Option<&str>, tool_name: Option<&str>) -> Result<i64, String> {
+        self.message_add_status(session_id, run_id, role, content, tool_calls, tool_call_id, tool_name, None)
+    }
+
+    pub fn message_add_status(&self, session_id: &str, run_id: Option<&str>, role: &str, content: &str, tool_calls: Option<&Value>, tool_call_id: Option<&str>, tool_name: Option<&str>, ok: Option<bool>) -> Result<i64, String> {
         let conn = self.conn()?;
         let tc = tool_calls.map(sv);
         conn.execute(
-            "INSERT INTO messages(session_id,run_id,role,content,tool_calls,tool_call_id,tool_name,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![session_id, run_id, role, content, tc, tool_call_id, tool_name, now_ms()],
+            "INSERT INTO messages(session_id,run_id,role,content,tool_calls,tool_call_id,tool_name,ok,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![session_id, run_id, role, content, tc, tool_call_id, tool_name, ok.map(|b| if b { 1 } else { 0 }), now_ms()],
         )
         .map_err(|e| e.to_string())?;
         Ok(conn.last_insert_rowid())
@@ -198,18 +225,18 @@ CREATE TABLE IF NOT EXISTS memories (
                 "id": r.get::<_, i64>(0)?, "sessionId": r.get::<_, String>(1)?, "runId": r.get::<_, Option<String>>(2)?,
                 "role": r.get::<_, String>(3)?, "content": r.get::<_, String>(5)?,
                 "toolCalls": tc.map(parse).unwrap_or(Value::Null), "toolCallId": r.get::<_, Option<String>>(6)?,
-                "toolName": r.get::<_, Option<String>>(7)?, "createdAt": r.get::<_, i64>(8)?
+                "toolName": r.get::<_, Option<String>>(7)?, "ok": r.get::<_, Option<i64>>(8)?.map(|v| v != 0), "createdAt": r.get::<_, i64>(9)?
             }))
         };
         let mut out = Vec::new();
         if let Some(rid) = run_id {
-            let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,created_at FROM messages WHERE session_id=?1 AND (run_id=?2 OR run_id IS NULL) ORDER BY id ASC").map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,ok,created_at FROM messages WHERE session_id=?1 AND (run_id=?2 OR run_id IS NULL) ORDER BY id ASC").map_err(|e| e.to_string())?;
             let rows = stmt.query_map(params![session_id, rid], map_row).map_err(|e| e.to_string())?;
             for x in rows.flatten() {
                 out.push(x);
             }
         } else {
-            let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,created_at FROM messages WHERE session_id=?1 ORDER BY id ASC").map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,ok,created_at FROM messages WHERE session_id=?1 ORDER BY id ASC").map_err(|e| e.to_string())?;
             let rows = stmt.query_map(params![session_id], map_row).map_err(|e| e.to_string())?;
             for x in rows.flatten() {
                 out.push(x);
@@ -337,6 +364,7 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     // ------------------------------------------------------------ policies
+    #[allow(dead_code)]
     pub fn policies_all(&self) -> Vec<(String, String)> {
         let Ok(conn) = self.conn() else { return Vec::new() };
         let Ok(mut stmt) = conn.prepare("SELECT tool,policy FROM tool_policies") else { return Vec::new() };
@@ -389,6 +417,7 @@ CREATE TABLE IF NOT EXISTS memories (
         }).optional().ok().flatten()
     }
 
+    #[allow(dead_code)]
     pub fn connector_save(&self, id: Option<&str>, kind: &str, label: &str, config: &Value, enabled: bool) -> Result<String, String> {
         let conn = self.conn()?;
         let now = now_ms();
@@ -718,5 +747,9 @@ mod tests {
         assert_eq!(store.memories_all().len(), 1);
         store.memory_delete(mid).unwrap();
         assert!(store.memories_all().is_empty());
+        let backup = std::env::temp_dir().join(format!("wroom-agentdb-backup-{}.db", now_ms()));
+        store.backup_to(&backup).unwrap();
+        assert!(backup.is_file() && std::fs::metadata(&backup).unwrap().len() > 0);
+        let _ = std::fs::remove_file(&backup);
     }
 }

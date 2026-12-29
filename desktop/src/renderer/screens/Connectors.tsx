@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
+import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
 import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
@@ -239,7 +239,7 @@ function McpDialog({ open, initial, onClose, onSaved }: { open: boolean; initial
             <Field label={t("Arguments (tableau JSON ou séparés par des espaces)")} htmlFor="mcp-args">
               <TextInput id="mcp-args" value={form.args} onChange={(e) => setForm({ ...form, args: e.target.value })} placeholder='["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]' />
             </Field>
-            <Field label={t("Variables d'environnement (objet JSON)")} htmlFor="mcp-env">
+            <Field label={t("Variables d'environnement (objet JSON ; les clés sensibles vont au trousseau)")} htmlFor="mcp-env">
               <TextInput id="mcp-env" value={form.env} onChange={(e) => setForm({ ...form, env: e.target.value })} placeholder='{"KEY": "value"}' />
             </Field>
           </>
@@ -335,8 +335,59 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [busyVoice, setBusyVoice] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentSettings | null>(settings);
   const [saving, setSaving] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [backing, setBacking] = useState(false);
+  const [downloadingModel, setDownloadingModel] = useState(false);
 
   useEffect(() => setDraft(settings), [settings]);
+
+  const copyText = (text: string, label: string) => {
+    void navigator.clipboard.writeText(text).then(
+      () => pushToast({ tone: "ok", title: label }, 2500),
+      () => pushToast({ tone: "danger", title: t("Copie impossible") }, 4000),
+    );
+  };
+
+  const rotateSecret = async () => {
+    setRotating(true);
+    try {
+      await call("agent.rotateWebhookSecret", {});
+      const next = await call<AgentSettings>("agent.settings", {}, { quiet: true });
+      onSettings(next);
+      setDraft(next);
+      pushToast({ tone: "ok", title: t("Secret webhook renouvelé") }, 3000);
+    } catch {
+      // toast
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  const backupDb = async () => {
+    setBacking(true);
+    try {
+      const r = await call<{ path: string; bytes: number }>("agent.backup");
+      pushToast({ tone: "ok", title: t("Base agent sauvegardée"), body: r.path }, 6000);
+    } catch {
+      // toast
+    } finally {
+      setBacking(false);
+    }
+  };
+
+  const downloadModel = async () => {
+    setDownloadingModel(true);
+    pushToast({ tone: "info", title: t("Téléchargement du modèle Whisper (142 Mo)…") }, 4000);
+    try {
+      await call("voice.downloadModel", {});
+      pushToast({ tone: "ok", title: t("Modèle Whisper installé") }, 3500);
+      await refresh();
+    } catch {
+      // toast
+    } finally {
+      setDownloadingModel(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     call<BrowserStatus>("browser.status", {}, { quiet: true }).then(setBrowser, () => undefined);
@@ -427,7 +478,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-md font-semibold text-ink">{t("Navigateur piloté (Chromium / CDP)")}</h2>
-            <p className="mt-1 text-sm text-ink-2">{t("Navigateur isolé headless avec profil persistant : l'agent navigue, lit la page, clique, saisit et capture des écrans. Prise en main visible possible via Chromium.")}</p>
+            <p className="mt-1 text-sm text-ink-2">{t("Navigateur isolé headless avec profil persistant : l'agent navigue, lit la page, clique, saisit et capture des écrans.")}</p>
           </div>
           <Pill tone={browser?.running ? "ok" : "neutral"} icon={browser?.running ? <CheckCircle2 className="size-3.5" aria-hidden /> : <XCircle className="size-3.5" aria-hidden />}>{browser?.running ? t("En cours") : t("Arrêté")}</Pill>
         </div>
@@ -457,7 +508,14 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           <Pill tone={voice?.ttsBinary ? "ok" : "neutral"}>{`TTS: ${voice?.ttsBinary ?? "absent"}`}</Pill>
           <Pill tone={voice?.recorderBinary ? "ok" : "neutral"}>{`micro: ${voice?.recorderBinary ?? "absent"}`}</Pill>
         </div>
-        {!voice?.modelPath && <p className="mt-2 break-all text-xs text-ink-3">{t("Modèle attendu :")} <code>{voice?.defaultModelPath}</code> ({t("téléchargez ggml-base.bin depuis whisper.cpp")})</p>}
+        {!voice?.modelPath && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+            <span className="break-all">{t("Modèle attendu :")} <code>{voice?.defaultModelPath}</code></span>
+            <Button size="sm" variant="secondary" icon={<Download className="size-3.5" />} loading={downloadingModel} onClick={() => void downloadModel()}>
+              {t("Télécharger ggml-base.bin (142 Mo)")}
+            </Button>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <TextInput value={ttsText} onChange={(e) => setTtsText(e.target.value)} className="h-9 min-w-[220px] flex-1" placeholder={t("Texte à lire à voix haute")} />
           <Button size="sm" icon={<Volume2 className="size-3.5" />} loading={busyVoice === "speak"} onClick={() => void speak()}>{t("Lire")}</Button>
@@ -519,11 +577,26 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
               </div>
               <Switch label={t("Autoriser l'exécution sans sandbox")} checked={draft.allowUnsandboxed} onChange={(v) => setDraft({ ...draft, allowUnsandboxed: v })} />
             </div>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Autoriser le réseau local / privé")}</div>
+                <div className="text-xs text-ink-2">{t("Par défaut, les outils web et connecteurs refusent localhost et les adresses privées (anti-SSRF). Activez uniquement pour un service local de confiance.")}</div>
+              </div>
+              <Switch label={t("Autoriser le réseau local / privé")} checked={draft.allowPrivateNetwork} onChange={(v) => setDraft({ ...draft, allowPrivateNetwork: v })} />
+            </div>
           </div>
           <div className="mt-4 rounded-[12px] bg-ink/5 p-3 text-sm text-ink-2">
-            <div className="font-medium text-ink">{t("Webhook entrant")}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-medium text-ink">{t("Webhook entrant")}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} disabled={!webhookUrl} onClick={() => copyText(webhookUrl, t("URL copiée"))}>{t("Copier")}</Button>
+                <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={rotating} onClick={() => void rotateSecret()}>{t("Renouveler le secret")}</Button>
+                <Button size="sm" variant="ghost" icon={<Save className="size-3.5" />} loading={backing} onClick={() => void backupDb()}>{t("Sauvegarder la base")}</Button>
+              </div>
+            </div>
             <p className="mt-1">{t("Activez l'API (Réglages › API & agent), puis POSTez {prompt} ou {workflow_id} sur cette URL.")}</p>
             <code className="mt-2 block break-all rounded bg-surface px-2 py-1.5 font-mono text-xs text-ink">{webhookUrl || "(API désactivée)"}</code>
+            <p className="mt-1.5 text-xs text-ink-3">{t("Signature optionnelle : en-tête X-Wroom-Signature = HMAC-SHA256(secret, corps JSON brut) en hexadécimal.")}</p>
           </div>
         </section>
       )}
@@ -541,20 +614,22 @@ export function Connectors() {
   const [mcpDialog, setMcpDialog] = useState<McpForm | null>(null);
   const [tools, setTools] = useState<AgentTool[]>([]);
   const [skills, setSkills] = useState<SkillTool[]>([]);
+  const [memories, setMemories] = useState<{ id: number; text: string; tags: string; ts: number; embedded?: boolean }[]>([]);
   const [skillDialog, setSkillDialog] = useState(false);
   const [settings, setSettings] = useState<AgentSettings | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ type: "connector" | "mcp" | "skill"; id: string; label: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ type: "connector" | "mcp" | "skill" | "memory"; id: string; label: string } | null>(null);
   const [filter, setFilter] = useState("");
 
   const refresh = useCallback(async () => {
     try {
-      const [k, c, ms, tl, sk, st] = await Promise.all([
+      const [k, c, ms, tl, sk, st, mem] = await Promise.all([
         call<{ items: ConnectorKind[] }>("connector.kinds", {}, { quiet: true }),
         call<{ items: Connector[] }>("connector.list", {}, { quiet: true }),
         call<{ items: McpServer[] }>("mcpServer.list", {}, { quiet: true }),
         call<{ items: AgentTool[] }>("agent.tools", {}, { quiet: true }),
         call<{ items: SkillTool[] }>("skill.list", {}, { quiet: true }),
         call<AgentSettings>("agent.settings", {}, { quiet: true }),
+        call<{ items: { id: number; text: string; tags: string; ts: number; embedded?: boolean }[] }>("memory.list", {}, { quiet: true }),
       ]);
       setKinds(k.items ?? []);
       setConnectors(c.items ?? []);
@@ -562,6 +637,7 @@ export function Connectors() {
       setTools(tl.items ?? []);
       setSkills(sk.items ?? []);
       setSettings(st);
+      setMemories(mem.items ?? []);
     } catch {
       // ignore
     } finally {
@@ -624,6 +700,7 @@ export function Connectors() {
     if (deleteTarget.type === "connector") await call("connector.remove", { id: deleteTarget.id }, { quiet: true }).catch(() => undefined);
     if (deleteTarget.type === "mcp") await call("mcpServer.remove", { id: deleteTarget.id }, { quiet: true }).catch(() => undefined);
     if (deleteTarget.type === "skill") await call("skill.delete", { id: deleteTarget.id }, { quiet: true }).catch(() => undefined);
+    if (deleteTarget.type === "memory") await call("memory.delete", { id: Number(deleteTarget.id) }, { quiet: true }).catch(() => undefined);
     setDeleteTarget(null);
     void refresh();
   };
@@ -656,8 +733,8 @@ export function Connectors() {
           <div className="flex justify-center py-12"><Spinner label={t("Chargement…")} /></div>
         ) : tab === "connectors" ? (
           <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <p className="text-sm text-ink-2">{t("E-mail, calendrier, Telegram, GitHub, Notion, RSS, webhooks, WhatsApp Business…")}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 flex-1 text-sm text-ink-2">{t("E-mail, calendrier, Telegram, GitHub, Notion, RSS, webhooks, WhatsApp Business…")}</p>
               <Button size="sm" icon={<Plus className="size-4" />} onClick={newConnector}>{t("Nouveau connecteur")}</Button>
             </div>
             {connectors.length === 0 ? (
@@ -684,8 +761,8 @@ export function Connectors() {
           </div>
         ) : tab === "mcp" ? (
           <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <p className="text-sm text-ink-2">{t("Connectez des serveurs MCP externes (HTTP JSON-RPC ou stdio). Leurs outils sont préfixés mcp__ et soumis à approbation par défaut.")}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0 flex-1 text-sm text-ink-2">{t("Connectez des serveurs MCP externes (HTTP JSON-RPC ou stdio). Leurs outils sont préfixés mcp__ et soumis à approbation par défaut.")}</p>
               <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setMcpDialog(EMPTY_MCP)}>{t("Nouveau serveur MCP")}</Button>
             </div>
             {mcpServers.length === 0 ? (
@@ -763,6 +840,28 @@ export function Connectors() {
                         <p className="text-xs text-ink-2">{s.description}</p>
                       </div>
                       <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "skill", id: s.id, label: `skill_${s.name}` })}><Trash2 className="size-4" /></IconButton>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="glass-card rounded-lg p-5">
+              <div>
+                <h2 className="text-md font-semibold text-ink">{t("Mémoire long terme")}</h2>
+                <p className="mt-1 text-sm text-ink-2">{t("Souvenirs enregistrés par l'agent (memory_save) et retrouvés par recherche sémantique si le modèle d'embeddings Ollama est disponible, sinon par mots-clés.")}</p>
+              </div>
+              {memories.length === 0 ? (
+                <p className="mt-3 text-sm text-ink-3">{t("Aucun souvenir enregistré.")}</p>
+              ) : (
+                <div className="mt-3 flex flex-col divide-y divide-line/60">
+                  {memories.slice(0, 50).map((m) => (
+                    <div key={m.id} className="flex items-start gap-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="whitespace-pre-wrap text-sm text-ink">{m.text}</p>
+                        <p className="mt-0.5 text-xs text-ink-3">{m.tags ? `${m.tags} · ` : ""}{m.embedded ? t("vectorisé") : t("mots-clés")}</p>
+                      </div>
+                      <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "memory", id: String(m.id), label: m.text.slice(0, 80) })}><Trash2 className="size-4" /></IconButton>
                     </div>
                   ))}
                 </div>

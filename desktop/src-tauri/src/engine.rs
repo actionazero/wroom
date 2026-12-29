@@ -10,12 +10,6 @@ use std::process::Command;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-fn http() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
 
 fn http_timeout(secs: u64) -> reqwest::Client {
     reqwest::Client::builder()

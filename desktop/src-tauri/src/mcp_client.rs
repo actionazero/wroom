@@ -1,6 +1,5 @@
 //! Minimal MCP client (HTTP JSON-RPC and stdio) used by the agent to plug external tool servers.
 use crate::agent_db::AgentStore;
-use crate::connectors::base64_encode;
 use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::Duration;
@@ -8,6 +7,64 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub fn headers_secret_id(id: &str) -> String {
     format!("mcp:{id}:headers")
+}
+
+pub fn env_secret_id(id: &str) -> String {
+    format!("mcp:{id}:env")
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    ["token", "key", "secret", "password", "passwd", "auth", "credential"].iter().any(|p| k.contains(p))
+}
+
+/// Splits env vars into non-sensitive (safe for SQLite) and sensitive (stored in the OS keyring).
+pub fn split_env(env: &Value) -> (Value, Value) {
+    let mut normal = serde_json::Map::new();
+    let mut secret = serde_json::Map::new();
+    if let Some(map) = env.as_object() {
+        for (k, v) in map {
+            if is_sensitive_key(k) {
+                secret.insert(k.clone(), v.clone());
+            } else {
+                normal.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    (Value::Object(normal), Value::Object(secret))
+}
+
+pub fn hydrate_env(server: &Value) -> Value {
+    let mut merged = server.get("env").and_then(|e| e.as_object()).cloned().unwrap_or_default();
+    let id = server.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if let Some(raw) = crate::secrets::get_secret(&env_secret_id(id)) {
+        if let Ok(Value::Object(secret)) = serde_json::from_str::<Value>(&raw) {
+            for (k, v) in secret {
+                merged.insert(k, v);
+            }
+        }
+    }
+    Value::Object(merged)
+}
+
+pub fn save_env(id: &str, env: &Value, existing: Option<&Value>) -> Result<Value, String> {
+    let has_input = env.as_object().map(|m| !m.is_empty()).unwrap_or(false);
+    if !has_input {
+        return Ok(existing.cloned().unwrap_or_else(|| json!({})));
+    }
+    let (normal, secret) = split_env(env);
+    let mut merged_secret = crate::secrets::get_secret(&env_secret_id(id)).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    if let Some(map) = secret.as_object() {
+        for (k, v) in map {
+            merged_secret.insert(k.clone(), v.clone());
+        }
+    }
+    if merged_secret.is_empty() {
+        crate::secrets::delete_secret(&env_secret_id(id));
+    } else {
+        crate::secrets::set_secret(&env_secret_id(id), &Value::Object(merged_secret).to_string())?;
+    }
+    Ok(normal)
 }
 
 fn parse_headers(raw: Option<String>) -> serde_json::Map<String, Value> {
@@ -33,12 +90,16 @@ async fn parse_rpc_response(resp: reqwest::Response) -> Result<(Value, Option<St
     let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if ct.contains("text/event-stream") {
-        for line in text.lines().rev() {
-            if let Some(data) = line.trim().strip_prefix("data:") {
-                if let Ok(v) = serde_json::from_str::<Value>(data.trim()) {
-                    if v.get("result").is_some() || v.get("error").is_some() || v.get("id").is_some() {
-                        return Ok((v, session));
-                    }
+        // Events are separated by blank lines; each event may span several `data:` lines.
+        for block in text.replace("\r\n", "\n").split("\n\n").collect::<Vec<_>>().into_iter().rev() {
+            let data_lines: Vec<&str> = block.lines().filter_map(|l| l.trim().strip_prefix("data:")).map(|s| s.trim()).collect();
+            if data_lines.is_empty() {
+                continue;
+            }
+            let joined = data_lines.join("\n");
+            if let Ok(v) = serde_json::from_str::<Value>(&joined) {
+                if v.get("result").is_some() || v.get("error").is_some() || v.get("id").is_some() {
+                    return Ok((v, session));
                 }
             }
         }
@@ -117,8 +178,8 @@ async fn stdio_session(server: &Value, requests: Vec<Value>) -> Result<Vec<Value
     let args: Vec<String> = server.get("args").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
     let mut cmd = tokio::process::Command::new(command);
     cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    if let Some(env) = server.get("env").and_then(|e| e.as_object()) {
-        for (k, v) in env {
+    if let Some(env) = hydrate_env(server).as_object().cloned() {
+        for (k, v) in &env {
             if let Some(s) = v.as_str() {
                 cmd.env(k, s);
             }
@@ -272,10 +333,6 @@ pub fn save_headers(id: &str, headers: Option<&Value>) -> Result<bool, String> {
     }
 }
 
-pub fn _unused_b64() -> String {
-    base64_encode(b"")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +372,16 @@ for line in sys.stdin:
         assert_eq!(tools[0].0, "echo");
         let res = call_tool(&server, "echo", &json!({"text": "bonjour"})).await.unwrap();
         assert_eq!(res["text"], "echo:bonjour");
+    }
+
+    #[test]
+    fn splits_sensitive_env_vars() {
+        let (normal, secret) = split_env(&json!({"NODE_ENV": "production", "API_TOKEN": "abc", "db_password": "x", "PATH": "/usr/bin"}));
+        assert!(normal.get("NODE_ENV").is_some());
+        assert!(normal.get("PATH").is_some());
+        assert!(normal.get("API_TOKEN").is_none());
+        assert_eq!(secret["API_TOKEN"], "abc");
+        assert_eq!(secret["db_password"], "x");
     }
 
     #[test]

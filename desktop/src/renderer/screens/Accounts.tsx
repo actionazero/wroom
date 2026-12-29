@@ -229,12 +229,12 @@ function PullDialog({ provider, onClose }: { provider: ProviderView; onClose: ()
         <Field label={t("Nom du modèle (ex. gemma4:e2b)")} htmlFor="pull-model">
           <TextInput id="pull-model" value={model} onChange={(e) => setModel(e.target.value)} list="ollama-models" disabled={active} autoComplete="off" spellCheck={false} />
           <datalist id="ollama-models">
-            {["gemma4:e2b", "gemma3:4b", "qwen3:4b", "mistral:7b", "llama3.2:3b"].map((m) => (
+            {["gemma4:e2b", "gemma3:4b", "qwen3:4b", "mistral:7b", "llama3.2:3b", "nomic-embed-text"].map((m) => (
               <option key={m} value={m} />
             ))}
           </datalist>
         </Field>
-        <p className="text-xs text-ink-3">{t("Modèles suggérés : gemma4:e2b (rapide, français), gemma3:4b, qwen3:4b, mistral:7b.")}</p>
+        <p className="text-xs text-ink-3">{t("Modèles suggérés : gemma4:e2b (rapide, français), gemma3:4b, qwen3:4b, mistral:7b, nomic-embed-text (mémoire/embeddings).")}</p>
         {progress && (
           <div className="rounded-[12px] bg-surface/70 p-3 ring-1 ring-line">
             {progress.error ? (

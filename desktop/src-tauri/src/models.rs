@@ -11,6 +11,7 @@ pub fn now_ms() -> i64 {
 pub const API_DEFAULT_PORT: u16 = 47821;
 pub const API_KEY_PREFIX: &str = "wsk_";
 pub const BRAND_ID: &str = "wroom";
+#[allow(dead_code)]
 pub const BRAND_NAME: &str = "Wroom";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -128,6 +129,7 @@ fn default_max_concurrent() -> i64 { 10 }
 fn default_ui_max_concurrent() -> i64 { 2 }
 
 impl Account {
+    #[allow(dead_code)]
     pub fn new(alias: &str, avatar: i64, proxy_id: Option<String>) -> Self {
         let now = now_ms();
         Account {

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { Agent } from "../src/renderer/screens/Agent";
 import { Goals } from "../src/renderer/screens/Goals";
 import { Activity } from "../src/renderer/screens/Activity";
+import { Automations } from "../src/renderer/screens/Automations";
 import { ComputerApprovalDialog } from "../src/renderer/components/ComputerApproval";
 import { setState } from "../src/renderer/lib/store";
 
@@ -30,7 +31,7 @@ describe("Agent screen", () => {
     const textarea = screen.getByPlaceholderText(/Décrivez votre objectif/);
     fireEvent.change(textarea, { target: { value: "Résume mes objectifs" } });
     fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", { prompt: "Résume mes objectifs", sessionId: undefined, employeeId: undefined }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", { prompt: "Résume mes objectifs", sessionId: undefined, employeeId: undefined, providerId: undefined, model: undefined }));
   });
 });
 
@@ -84,7 +85,39 @@ describe("Agent approval dialog", () => {
     expect(screen.getByText("Approbation d'outil")).toBeInTheDocument();
     expect(screen.getByText("Exécuter une commande")).toBeInTheDocument();
     expect(screen.getByTestId("computer-approval-args")).toHaveTextContent("ls -la");
+    expect(screen.getByText(/sandbox/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Autoriser" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("computer.resolveApproval", { id: "apr_tool", allow: true }));
+  });
+
+  it("can always allow an agent tool from the dialog", async () => {
+    const invoke = setInvoke(async () => ({ ok: true, data: { resolved: true } }));
+    setState({ approval: { id: "apr_always", kind: "agent", tool: "write_file", arguments: { path: "a.txt", content: "x" } } });
+    render(<ComputerApprovalDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "Toujours autoriser cet outil" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.policySet", { tool: "write_file", policy: "allow" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("computer.resolveApproval", { id: "apr_always", allow: true }));
+  });
+
+  it("clears the approval when the server signals resolution", async () => {
+    setState({ approval: { id: "apr_gone", kind: "agent", tool: "run_shell", arguments: {} } });
+    const { applyEvents } = await import("../src/renderer/lib/store");
+    applyEvents([{ type: "approval.resolved", payload: { id: "apr_gone" }, rev: 0 }]);
+    expect((await import("../src/renderer/lib/store")).getState().approval).toBeNull();
+  });
+});
+
+describe("Automations screen", () => {
+  it("shows the empty state and opens the creation dialog", async () => {
+    setInvoke(async (command) => {
+      if (command === "workflow.list") return { ok: true, data: { items: [] } };
+      if (command === "agent.settings") return { ok: true, data: { maxSteps: 12, heartbeatEnabled: false, heartbeatIntervalMin: 60, heartbeatQuietStart: "22:00", heartbeatQuietEnd: "08:00", searxUrl: "", embeddingModel: "nomic-embed-text", voiceModelPath: "", voicePiperModel: "", voiceLang: "fr", browserPort: 9333, allowUnsandboxed: false, allowPrivateNetwork: false, inboundWebhookSecret: "secret" } };
+      return { ok: true, data: {} };
+    });
+    render(<Automations />);
+    expect(await screen.findByText("Aucune automatisation")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Nouvelle automatisation" })[0]!);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByLabelText("Prompt exécuté par l'agent")).toBeInTheDocument();
   });
 });

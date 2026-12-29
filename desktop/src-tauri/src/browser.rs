@@ -15,11 +15,63 @@ pub const DEFAULT_PORT: u16 = 9333;
 struct BrowserState {
     child: Option<Child>,
     port: u16,
+    data_dir: Option<PathBuf>,
 }
 
 fn state() -> &'static tokio::sync::Mutex<BrowserState> {
     static STATE: OnceLock<tokio::sync::Mutex<BrowserState>> = OnceLock::new();
-    STATE.get_or_init(|| tokio::sync::Mutex::new(BrowserState { child: None, port: DEFAULT_PORT }))
+    STATE.get_or_init(|| tokio::sync::Mutex::new(BrowserState { child: None, port: DEFAULT_PORT, data_dir: None }))
+}
+
+fn pid_marker(data_dir: &Path) -> PathBuf {
+    data_dir.join("browser.pid")
+}
+
+fn pid_alive(pid: i32) -> bool {
+    pid > 1 && unsafe { libc::kill(pid, 0) } == 0
+}
+
+fn cmdline_has_profile(pid: i32, profile: &Path) -> bool {
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+    let text = String::from_utf8_lossy(&raw).replace('\0', " ");
+    text.contains(&format!("--user-data-dir={}", profile.to_string_lossy()))
+}
+
+fn read_marker(data_dir: &Path) -> Option<(i32, u16)> {
+    let raw = std::fs::read_to_string(pid_marker(data_dir)).ok()?;
+    let (pid, port) = raw.trim().split_once(':')?;
+    Some((pid.parse().ok()?, port.parse().ok()?))
+}
+
+fn write_marker(data_dir: &Path, pid: u32, port: u16) {
+    let _ = std::fs::write(pid_marker(data_dir), format!("{pid}:{port}"));
+}
+
+fn free_local_port() -> Option<u16> {
+    std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok().map(|a| a.port()))
+}
+
+fn kill_pid(pid: i32, sig: i32) {
+    if pid > 1 {
+        unsafe {
+            libc::kill(pid, sig);
+        }
+    }
+}
+
+/// Kills a browser left over from a previous Wroom crash (marker file + matching profile command line).
+pub fn cleanup_orphan(data_dir: &Path) {
+    if let Some((pid, _port)) = read_marker(data_dir) {
+        let profile = data_dir.join("browser-profile");
+        if pid_alive(pid) && cmdline_has_profile(pid, &profile) {
+            kill_pid(pid, libc::SIGTERM);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if pid_alive(pid) {
+                kill_pid(pid, libc::SIGKILL);
+            }
+        }
+        let _ = std::fs::remove_file(pid_marker(data_dir));
+    }
 }
 
 pub fn chromium_binary() -> Option<&'static str> {
@@ -106,19 +158,40 @@ async fn eval_js(port: u16, expression: &str) -> Result<Value, String> {
 }
 
 pub async fn start(data_dir: &Path, port: Option<u16>) -> Result<Value, String> {
-    let port = port.unwrap_or(DEFAULT_PORT);
-    if let Some(v) = version_info(port).await {
-        let mut st = state().lock().await;
-        st.port = port;
-        return Ok(json!({"running": true, "port": port, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}));
-    }
-    let bin = chromium_binary().ok_or_else(|| "Chromium introuvable : installez chromium (pacman -S chromium).".to_string())?;
     let profile: PathBuf = data_dir.join("browser-profile");
+    // 1. Reuse our own running browser recorded in the marker file.
+    if let Some((pid, marker_port)) = read_marker(data_dir) {
+        if pid_alive(pid) && cmdline_has_profile(pid, &profile) {
+            if let Some(v) = version_info(marker_port).await {
+                let mut st = state().lock().await;
+                st.port = marker_port;
+                st.data_dir = Some(data_dir.to_path_buf());
+                return Ok(json!({"running": true, "port": marker_port, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}));
+            }
+        }
+        // Stale marker or orphan: clean it up before starting.
+        if pid_alive(pid) && cmdline_has_profile(pid, &profile) {
+            kill_pid(pid, libc::SIGTERM);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if pid_alive(pid) {
+                kill_pid(pid, libc::SIGKILL);
+            }
+        }
+        let _ = std::fs::remove_file(pid_marker(data_dir));
+    }
+    // 2. Never attach to a Chromium we did not launch.
+    let requested = port.unwrap_or(DEFAULT_PORT);
+    let use_port = if version_info(requested).await.is_some() {
+        free_local_port().ok_or_else(|| format!("Port CDP {requested} occupé et aucun port libre trouvé."))?
+    } else {
+        requested
+    };
+    let bin = chromium_binary().ok_or_else(|| "Chromium introuvable : installez chromium (pacman -S chromium).".to_string())?;
     std::fs::create_dir_all(&profile).map_err(|e| format!("Profil navigateur : {e}"))?;
-    let child = tokio::process::Command::new(bin)
-        .args([
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args([
             "--headless=new",
-            &format!("--remote-debugging-port={port}"),
+            &format!("--remote-debugging-port={use_port}"),
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-dev-shm-usage",
@@ -134,31 +207,38 @@ pub async fn start(data_dir: &Path, port: Option<u16>) -> Result<Value, String> 
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Lancement de Chromium impossible : {e}"))?;
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().map_err(|e| format!("Lancement de Chromium impossible : {e}"))?;
+    let pid = child.id().unwrap_or(0);
+    write_marker(data_dir, pid, use_port);
     {
         let mut st = state().lock().await;
         st.child = Some(child);
-        st.port = port;
+        st.port = use_port;
+        st.data_dir = Some(data_dir.to_path_buf());
     }
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if let Some(v) = version_info(port).await {
-            let _ = page_target(port).await;
-            return Ok(json!({"running": true, "port": port, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}));
+        if let Some(v) = version_info(use_port).await {
+            let _ = page_target(use_port).await;
+            return Ok(json!({"running": true, "port": use_port, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}));
         }
     }
+    let _ = std::fs::remove_file(pid_marker(data_dir));
     Err("Chromium n'a pas démarré à temps (port CDP indisponible).".into())
 }
 
 pub async fn ensure_started(data_dir: &Path) -> Result<u16, String> {
     let port = { state().lock().await.port };
-    if version_info(port).await.is_some() {
-        return Ok(port);
-    }
-    let _ = start(data_dir, Some(port)).await?;
-    Ok(port)
+    let v = start(data_dir, Some(port)).await?;
+    Ok(v.get("port").and_then(|p| p.as_u64()).unwrap_or(port as u64) as u16)
 }
 
 pub async fn stop() {
@@ -167,6 +247,9 @@ pub async fn stop() {
         let _ = child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
     }
+    if let Some(dir) = &st.data_dir {
+        let _ = std::fs::remove_file(pid_marker(dir));
+    }
 }
 
 /// Synchronous cleanup called on application exit.
@@ -174,6 +257,9 @@ pub fn stop_now() {
     if let Ok(mut st) = state().try_lock() {
         if let Some(mut child) = st.child.take() {
             let _ = child.start_kill();
+        }
+        if let Some(dir) = &st.data_dir {
+            let _ = std::fs::remove_file(pid_marker(dir));
         }
     }
 }

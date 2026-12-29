@@ -99,11 +99,13 @@ pub async fn run_command(workspace: &Path, command: &str, timeout_s: u64, networ
         if network {
             c.arg("--share-net");
         }
-        c.arg("--").arg("/bin/sh").arg("-lc").arg(command);
+        let limited = format!("ulimit -t {} 2>/dev/null; ulimit -u 256 2>/dev/null; ulimit -f 102400 2>/dev/null; {}", timeout, command);
+        c.arg("--").arg("/bin/sh").arg("-lc").arg(limited);
         c
     } else if allow_unsandboxed {
         let mut c = Command::new("/bin/sh");
-        c.arg("-lc").arg(command).current_dir(workspace);
+        let limited = format!("ulimit -t {} 2>/dev/null; ulimit -u 256 2>/dev/null; ulimit -f 102400 2>/dev/null; {}", timeout, command);
+        c.arg("-lc").arg(limited).current_dir(workspace);
         c
     } else {
         return Err("bubblewrap (`bwrap`) est introuvable : installez-le (pacman -S bubblewrap) pour exécuter des commandes sandboxées.".into());

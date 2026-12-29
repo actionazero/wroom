@@ -46,7 +46,10 @@ Les alias sans préfixe (`screenshot`, `cursor_move`, `click`, `type_text`,
 
 Les outils Computer Use exigent une clé API de portée **staff** (`wsk_…`).
 Lorsque Computer Use est désactivé, l'exécution est refusée avec un message
-explicite. Avec la portée d'approbation « Demander à chaque action », la
+explicite. Depuis la 0.6.0, la modale d'approbation affiche un **aperçu de l'écran**
+pour les actions clavier/souris, ramène la fenêtre au premier plan avec une
+notification critique, et propose « Toujours autoriser cet outil » pour les appels
+passés par l'agent. Avec la portée d'approbation « Demander à chaque action », la
 requête attend la décision de l'utilisateur dans la fenêtre Wroom (fenêtre
 modale d'approbation, délai maximal 120 s ; un refus ou un délai dépassé
 renvoie une erreur).

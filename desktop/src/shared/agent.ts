@@ -27,6 +27,7 @@ export interface AgentMessage {
   toolCalls?: AgentToolCall[] | null;
   toolCallId?: string | null;
   toolName?: string | null;
+  ok?: boolean | null;
   createdAt?: number;
 }
 
@@ -172,6 +173,7 @@ export interface AgentSettings {
   voiceLang: "fr" | "en" | string;
   browserPort: number;
   allowUnsandboxed: boolean;
+  allowPrivateNetwork: boolean;
   inboundWebhookSecret: string;
 }
 

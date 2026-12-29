@@ -13,15 +13,17 @@ dans un audit local. Les données de l'agent vivent dans
    - puis fournisseurs compatibles OpenAI (`/chat/completions` : OpenRouter, DeepSeek, NVIDIA…).
 3. Le modèle peut appeler `update_plan` puis des outils ; chaque appel est :
    - vérifié par la **politique d'outil** (`allow`, `ask`, `deny`),
-   - approuvé dans la fenêtre Wroom si nécessaire (portée « demander »),
-   - exécuté avec timeout, puis journalisé dans `audit` et renvoyé au modèle.
+   - approuvé dans la fenêtre Wroom si nécessaire : modale avec indice de risque, **aperçu d'écran** pour Computer Use, notification système critique + fenêtre ramenée au premier plan, et bouton **« Toujours autoriser cet outil »** (politique `allow`),
+   - exécuté avec timeout et **annulation immédiate** (`agent.cancel` / `POST /v1/agent/runs/{id}/cancel` coupe l'appel LLM ou l'outil en cours), puis journalisé dans `audit` (avec statut `ok/error` structuré) et renvoyé au modèle.
 4. La boucle continue jusqu'à la réponse finale, l'annulation, le nombre maximal
    d'étapes (`maxSteps`, 12 par défaut) ou une erreur. Une réponse vide est relancée
-   jusqu'à deux fois avant échec explicite.
+   jusqu'à deux fois avant échec explicite. Le fournisseur/modèle peut être choisi
+   dans l'écran Agent (par défaut : Ollama local prioritaire).
 5. Le résultat est notifié (notification système) et, pour Telegram, renvoyé dans le chat.
 
 L'écran **Agent** montre les sessions, le plan (cases à cocher), les appels d'outils
-(arguments/résultats) et permet d'arrêter une exécution ou de dicter 5 s.
+(arguments/résultats, statut OK/Erreur) et les réponses rendues en Markdown, et permet
+de choisir le fournisseur/modèle, d'arrêter une exécution ou de dicter 5 s.
 
 ## Outils intégrés
 
@@ -31,11 +33,11 @@ L'écran **Agent** montre les sessions, le plan (cases à cocher), les appels d'
 | Fichiers (workspace `~/.local/share/wroom/workspace`) | `list_files`, `read_file`, `write_file`, `delete_file` |
 | Sandbox (`bubblewrap`, réseau coupé par défaut) | `run_shell`, `run_python` |
 | Web | `web_fetch`, `web_search` (DuckDuckGo ou SearXNG configuré) |
-| Navigateur Chromium/CDP | `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_key`, `browser_screenshot` |
+| Navigateur Chromium/CDP | `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_key`, `browser_screenshot`, `browser_tabs` |
 | Documents (`~/.local/share/wroom/documents`) | `create_document` (md, html, pdf, docx, xlsx, pptx, txt) |
-| OCR | `ocr_image` (tesseract) |
+| OCR | `ocr_image` (tesseract, `fra+eng` si disponible) |
 | Voix | `voice_transcribe` (whisper.cpp), `voice_speak` (espeak-ng / Piper) |
-| Mémoire | `memory_save`, `memory_search` (embeddings Ollama, repli mots-clés) |
+| Mémoire | `memory_save`, `memory_search` (embeddings Ollama `nomic-embed-text`, repli mots-clés) + gestion/suppression dans Connecteurs › Outils & skills |
 | Objectifs & automatisations | `goal_list`, `goal_add`, `goal_update`, `workflow_list`, `workflow_create` |
 | Computer Use | `computer_screenshot`, `computer_cursor_move`, `computer_click`, `computer_type_text`, `computer_press_key` |
 | Outils personnalisés | `skill_create` → outil `skill_<nom>` (script bash/python sandboxé avec `SKILL_INPUT`) |
@@ -49,6 +51,17 @@ shell/Python, clic/saisie navigateur, Computer Use, envoi d'e-mails/messages, cr
 d'issue/page, webhooks, skills et outils MCP. Une politique `deny` bloque l'outil.
 Réglable dans **Connecteurs › Outils & skills**. L'approbation se fait dans la modale
 globale (120 s max ; timeout → refus + fermeture automatique de la modale).
+
+## Sécurité réseau & webhooks
+- **Anti-SSRF** : `web_fetch`, le navigateur, les flux RSS/webhooks/calendriers et les redirections refusent par défaut `localhost`, `.local`/`.internal` et les adresses privées/link-local/CGNAT (résolution DNS vérifiée). Option « Autoriser le réseau local / privé » dans Connecteurs › Navigateur, voix & agent pour un service local de confiance.
+- **Webhook entrant** : comparaison du secret en temps constant, en-tête optionnel `X-Wroom-Signature: sha256=<HMAC-SHA256(secret, corps brut)>`, corps limité à 64 Ko, rotation du secret depuis l'UI, URL copiable.
+- **API locale** : rate-limit par clé (240 requêtes/min, token bucket), endpoints `POST /v1/agent/runs/{id}/cancel`, `GET/DELETE /v1/agent/sessions`, `DELETE /v1/goals/{id}`, `DELETE /v1/workflows/{id}`.
+- **Navigateur** : Chromium est lancé avec `PR_SET_PDEATHSIG` (meurt avec Wroom), un fichier marqueur PID/port empêche de s'attacher à un Chromium tiers, et les orphelins d'un crash précédent sont nettoyés au démarrage. Profil isolé, mode headless uniquement (pas de prise en main visible pour l'instant).
+
+## Sauvegarde, diagnostics et voix
+- `agent.backup` (bouton « Sauvegarder la base ») crée une copie SQLite cohérente dans `~/.local/share/wroom/backups/`.
+- L'export de diagnostics ZIP inclut `state.json`, `agent.db` et les journaux (sans les secrets du trousseau).
+- Le modèle Whisper (`ggml-base.bin`, 142 Mo) se télécharge depuis Connecteurs › Navigateur, voix & agent ; OCR français via `tesseract-data-fra`.
 
 ## Audit
 Chaque exécution, appel d'outil et décision (politique, approbation, refus, timeout,
@@ -106,19 +119,23 @@ l'application arrêtent Chromium.
 ## API REST / MCP pour agents externes
 - REST (portée `staff` pour les actions, `read` pour la lecture) :
   - `POST /v1/agent/runs` `{prompt, session_id?, employee_id?, provider_id?}`
-  - `GET /v1/agent/runs`, `GET /v1/agent/runs/{id}`
+  - `GET /v1/agent/runs`, `GET /v1/agent/runs/{id}`, `POST /v1/agent/runs/{id}/cancel`
+  - `GET /v1/agent/sessions`, `DELETE /v1/agent/sessions/{id}`
   - `GET /v1/agent/tools`, `GET /v1/agent/audit`
-  - `GET/POST /v1/goals`, `GET/POST /v1/workflows`, `POST /v1/workflows/{id}/run`
-  - `POST /v1/hooks/{secret}` (sans Bearer, secret dédié)
-- MCP (`/mcp`) : `wroom_agent_run`, `wroom_agent_status`, `wroom_audit`,
+  - `GET/POST /v1/goals`, `DELETE /v1/goals/{id}`
+  - `GET/POST /v1/workflows`, `DELETE /v1/workflows/{id}`, `POST /v1/workflows/{id}/run`
+  - `POST /v1/hooks/{secret}` (sans Bearer, secret dédié, signature HMAC optionnelle)
+- MCP (`/mcp`) : `wroom_agent_run`, `wroom_agent_status`, `wroom_agent_cancel`, `wroom_audit`,
   `wroom_goal_list`, `wroom_goal_add`, `wroom_workflow_list`, `wroom_workflow_run`
   (plus les outils Wroom existants et Computer Use).
 
 ## Sécurité
 - Sandbox `bubblewrap` : seuls `/usr`, `/etc` (lecture), `/proc`, `/dev`, un `/tmp`
   éphémère et le workspace monté sur `/workspace` sont accessibles ; réseau coupé
-  sauf demande explicite (`network: true`). Option « sans sandbox » désactivée par
-  défaut et déconseillée.
+  sauf demande explicite (`network: true`) ; limites CPU/processus/taille de fichiers
+  (`ulimit`). Option « sans sandbox » désactivée par défaut et déconseillée.
+- Les variables d'environnement sensibles des serveurs MCP (`*token*`, `*key*`,
+  `*secret*`, `*password*`, `*auth*`) sont déplacées dans le trousseau système.
 - Clés API, jetons OAuth/webhooks, mots de passe des connecteurs et en-têtes MCP dans
   le trousseau système (repli `secrets.json` 600).
 - Approbations et journal d'audit locaux ; aucune télémétrie.

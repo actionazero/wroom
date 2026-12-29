@@ -5579,7 +5579,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wroom"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5589,6 +5589,7 @@ dependencies = [
  "hex",
  "image",
  "keyring",
+ "libc",
  "notify-rust",
  "open",
  "rand 0.8.8",

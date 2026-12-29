@@ -5,7 +5,6 @@ use crate::models::Provider;
 use crate::sandbox::{self, binary_available, truncate_chars};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
@@ -15,7 +14,6 @@ pub struct ToolCtx<'a> {
     pub data_dir: &'a Path,
     pub providers: &'a [Provider],
     pub run_id: &'a str,
-    pub session_id: &'a str,
 }
 
 // ---------------------------------------------------------------- policy defaults
@@ -23,7 +21,7 @@ pub struct ToolCtx<'a> {
 /// Safe read-only tools run without asking; mutating / external / local-control tools ask by default.
 pub fn default_policy(tool: &str) -> &'static str {
     match tool {
-        "update_plan" | "list_files" | "read_file" | "web_fetch" | "web_search" | "browser_open" | "browser_read" | "browser_screenshot" | "create_document" | "ocr_image" | "memory_save" | "memory_search" | "goal_list" | "goal_add" | "goal_update" | "workflow_list" | "voice_speak" | "voice_transcribe" | "rss_latest" | "calendar_upcoming" | "calendar_add_event"
+        "update_plan" | "list_files" | "read_file" | "web_fetch" | "web_search" | "browser_open" | "browser_read" | "browser_screenshot" | "browser_tabs" | "create_document" | "ocr_image" | "memory_save" | "memory_search" | "goal_list" | "goal_add" | "goal_update" | "workflow_list" | "voice_speak" | "voice_transcribe" | "rss_latest" | "calendar_upcoming" | "calendar_add_event"
         | "github_notifications" | "github_search_issues" | "notion_search" | "email_list" | "email_read" | "telegram_send_message" | "discord_send_message" | "slack_send_message" | "whatsapp_send_message" => "allow",
         "write_file" | "delete_file" | "run_shell" | "run_python" | "browser_click" | "browser_type" | "browser_key" | "workflow_create" | "skill_create" | "email_send" | "webhook_post" | "github_create_issue" | "notion_create_page" => "ask",
         _ if tool.starts_with("computer_") => "ask",
@@ -56,6 +54,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("browser_type", "Saisir du texte dans un champ (sélecteur CSS optionnel), avec validation éventuelle.", json!({"selector": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}}), &["text"]),
         spec("browser_key", "Appuyer sur une touche dans la page (enter, tab, escape, arrowdown, pagedown…).", json!({"key": {"type": "string"}}), &["key"]),
         spec("browser_screenshot", "Capturer la page courante en PNG dans le dossier des captures.", json!({"path": {"type": "string"}}), &[]),
+        spec("browser_tabs", "Lister les onglets ouverts du navigateur piloté.", json!({}), &[]),
         spec("create_document", "Créer un document (md, html, pdf, docx, xlsx, pptx, txt) dans le dossier Documents de Wroom.", json!({"format": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}, "rows": {"type": "array"}}), &["format", "title"]),
         spec("ocr_image", "Extraire le texte d'une image du workspace avec tesseract.", json!({"path": {"type": "string"}, "lang": {"type": "string"}}), &["path"]),
         spec("voice_transcribe", "Transcrire un fichier audio/vidéo du workspace avec whisper.cpp (ou enregistrer quelques secondes si aucun chemin).", json!({"path": {"type": "string"}, "seconds": {"type": "number"}}), &[]),
@@ -125,10 +124,6 @@ pub fn all_defs(store: &AgentStore) -> Vec<Value> {
 }
 
 // ---------------------------------------------------------------- web helpers
-
-fn http() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.5").build().unwrap_or_else(|_| reqwest::Client::new())
-}
 
 fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     hay.to_lowercase().find(&needle.to_lowercase())
@@ -267,7 +262,8 @@ pub fn parse_ddg_html(html: &str, max: usize) -> Vec<Value> {
 async fn web_search(ctx: &ToolCtx<'_>, query: &str, max_results: usize) -> Result<Value, String> {
     let max_results = max_results.clamp(1, 10);
     let searx = ctx.store.kv_get("searxUrl").unwrap_or_default();
-    let client = http();
+    let allow_private = crate::net_guard::allow_private(ctx.store);
+    let client = crate::net_guard::client(20, allow_private);
     if !searx.trim().is_empty() {
         let url = format!("{}/search", searx.trim().trim_end_matches('/'));
         let resp = client.get(&url).query(&[("q", query), ("format", "json")]).send().await.map_err(|e| format!("SearXNG : {e}"))?;
@@ -416,10 +412,9 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         }
         "web_fetch" => {
             let url = args.get("url").and_then(|v| v.as_str()).ok_or("url manquant")?.trim();
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err("URL refusée : seuls http:// et https:// sont autorisés.".into());
-            }
-            let resp = http().get(url).send().await.map_err(|e| format!("Requête web : {e}"))?;
+            let allow_private = crate::net_guard::allow_private(ctx.store);
+            let safe = crate::net_guard::check_url(url, allow_private).await?;
+            let resp = crate::net_guard::client(20, allow_private).get(safe).send().await.map_err(|e| format!("Requête web : {e}"))?;
             let status = resp.status().as_u16();
             let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
             if let Some(len) = resp.content_length() {
@@ -439,7 +434,9 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         }
         "browser_open" => {
             let url = args.get("url").and_then(|v| v.as_str()).ok_or("url manquant")?;
-            crate::browser::open(ctx.data_dir, url).await
+            let allow_private = crate::net_guard::allow_private(ctx.store);
+            let safe = crate::net_guard::check_url(url, allow_private).await?;
+            crate::browser::open(ctx.data_dir, safe.as_str()).await
         }
         "browser_read" => {
             let max = args.get("max_chars").and_then(|v| v.as_i64()).unwrap_or(12000) as usize;
@@ -467,6 +464,7 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
             let path = args.get("path").and_then(|v| v.as_str());
             crate::browser::screenshot(ctx.data_dir, path).await
         }
+        "browser_tabs" => crate::browser::tabs(ctx.data_dir).await,
         "create_document" => {
             let format = args.get("format").and_then(|v| v.as_str()).ok_or("format manquant")?;
             let title = args.get("title").and_then(|v| v.as_str()).ok_or("title manquant")?;
@@ -485,7 +483,8 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
             if !path.is_file() {
                 return Err(format!("Image introuvable dans le workspace : {rel}"));
             }
-            let lang = args.get("lang").and_then(|v| v.as_str()).unwrap_or("eng");
+            let default_lang = if std::path::Path::new("/usr/share/tessdata/fra.traineddata").is_file() { "fra+eng" } else { "eng" };
+            let lang = args.get("lang").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(default_lang);
             let out = tokio::time::timeout(Duration::from_secs(90), tokio::process::Command::new("tesseract").arg(&path).arg("stdout").args(["-l", lang]).output())
                 .await
                 .map_err(|_| "OCR interrompu (timeout).".to_string())?
@@ -597,12 +596,6 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         }
         other => Err(format!("Outil inconnu : {other}")),
     }
-}
-
-// ---------------------------------------------------------------- OCR fallback test helper
-
-pub fn _unused_stdio() -> Stdio {
-    Stdio::null()
 }
 
 #[cfg(test)]

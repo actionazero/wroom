@@ -59,6 +59,7 @@ pub struct AppState {
     pub api_port_bound: std::sync::atomic::AtomicU16,
     pub pulls: tokio::sync::Mutex<HashMap<String, Value>>,
     pub approvals: std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    pub run_cancels: std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub agent: crate::agent_db::AgentStore,
     pub started: std::time::Instant,
 }
@@ -141,6 +142,7 @@ impl AppState {
             api_port_bound: std::sync::atomic::AtomicU16::new(0),
             pulls: tokio::sync::Mutex::new(HashMap::new()),
             approvals: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            run_cancels: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             agent,
             started: std::time::Instant::now(),
         }
@@ -332,6 +334,7 @@ pub fn job_public(j: &Job) -> Value {
     serde_json::to_value(j).unwrap_or_else(|_| json!({}))
 }
 
+#[allow(dead_code)]
 pub fn job_detail_value(db: &Db, j: &Job) -> Value {
     let mut v = job_public(j);
     if let Some(o) = v.as_object_mut() {
@@ -578,6 +581,7 @@ pub fn write_employee_file_bytes(paths: &AppPaths, id: &str, rel: &str, bytes: &
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn keys_in_map(m: &HashMap<String, Value>) -> Vec<String> {
     let mut k: Vec<String> = m.keys().cloned().collect();
     k.sort();

@@ -1,4 +1,4 @@
-# Wroom 0.5.0
+# Wroom 0.6.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -28,7 +28,9 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - **Téléchargement de modèles Ollama** depuis l'écran Fournisseurs (progression en direct, modèle défini automatiquement comme modèle de chat).
 - **Mode vidéo « à partir d'une image »** : image de référence envoyée en `input_references` (repli automatique si le modèle refuse `frame_images`), testé en réel avec `meta/muse-video-2`.
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
-- **Tests automatisés** : 47 tests Rust (`cargo test --lib`) + 24 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
+- **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
+- **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Tests automatisés** : 55 tests Rust (`cargo test --lib`) + 27 tests UI/TS (Vitest + Testing Library) + CI GitHub Actions (`.github/workflows/ci.yml`).
 - **Guide intégré** en français/anglais.
 - **Clés API sécurisées** : stockées dans le trousseau système (GNOME Keyring / Secret Service), jamais dans `state.json` ; repli fichier `secrets.json` (permissions 600) si le trousseau est indisponible.
 - **API locale simplifiée** : accès « Ce PC uniquement » ou « Réseau local » (les options Cloudflare/tunnel/domaine non prises en charge ont été retirées de l'interface).
@@ -43,7 +45,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** (test de connexio
 - Ollama (service `ollama.service`, modèle `gemma4:e2b` installé) pour le chat local ; clé OpenRouter pour les images et vidéos.
 - GStreamer (`gst-plugins-base/good/bad/ugly`, `gst-libav`) pour la lecture vidéo dans l'application.
 - Computer Use (optionnel, Wayland uniquement) : `grim` + `wtype` + `wlrctl` (Hyprland/wlroots, `wlrctl` est sur l'AUR) ou `spectacle` + `ydotool` (KDE Plasma). Wroom bascule automatiquement sur `ydotool` si `wlrctl` manque. Voir `docs/COMPUTER_USE.md`.
-- Agent (0.5.0) : `bubblewrap` (sandbox shell/Python) et `python3` (connecteur e-mail) ; optionnels : `chromium` (navigateur piloté CDP), `tesseract` (OCR), `whisper-cpp` + modèle ggml-base (transcription locale), `espeak-ng` ou Piper (synthèse vocale).
+- Agent : `bubblewrap` (sandbox shell/Python) et `python3` (connecteur e-mail) ; optionnels : `chromium` (navigateur piloté CDP), `tesseract` + `tesseract-data-fra` (OCR FR/EN), `whisper-cpp` + modèle ggml-base (transcription locale, téléchargeable depuis l’UI), `espeak-ng` ou Piper (synthèse vocale).
 
 ## Installation native (Arch Linux / Mainstream OS)
 
@@ -79,9 +81,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.5.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.5.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.5.0-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.6.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.6.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.6.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 
@@ -90,6 +92,7 @@ wroom/
 ├── agent-kit/wroom/        # skill agent (SKILL.md + références)
 ├── docs/COMPUTER_USE.md    # Computer Use Wayland (outils, prérequis, sécurité)
 ├── docs/AGENT.md           # Plateforme agent (boucle, outils, connecteurs, MCP, audit, sécurité)
+├── branding/               # sources SVG/PNG des avatars Wroom & Action Azero
 ├── packaging/arch/         # PKGBUILD, wroom.desktop et build-pkg.sh (paquet Arch/Mainstream OS)
 ├── desktop/
 │   ├── src/renderer/       # UI React (écrans : Studio, File d'attente, Bibliothèque, Employés, Fournisseurs, Réglages, Guide)

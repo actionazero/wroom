@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="tile"><rect x="0" y="0" width="1024" height="1024" rx="232" ry="232"/></clipPath>
+    <linearGradient id="bg" x1="0.08" y1="0.02" x2="0.95" y2="0.98">
+      <stop offset="0" stop-color="#241C9C"/>
+      <stop offset="0.42" stop-color="#2563EB"/>
+      <stop offset="0.78" stop-color="#06B6D4"/>
+      <stop offset="1" stop-color="#3DF0D0"/>
+    </linearGradient>
+    <radialGradient id="glowAmber" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFC46B" stop-opacity="0.95"/>
+      <stop offset="0.45" stop-color="#FF9A4D" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#FF9A4D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowBlue" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#B9F4FF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#B9F4FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bodyGrad" x1="0.25" y1="0.05" x2="0.78" y2="0.95">
+      <stop offset="0" stop-color="#FFFDF6"/>
+      <stop offset="0.52" stop-color="#F2F7FF"/>
+      <stop offset="1" stop-color="#BFD9FF"/>
+    </linearGradient>
+    <linearGradient id="earGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#60A5FA"/>
+      <stop offset="1" stop-color="#0E7490"/>
+    </linearGradient>
+    <radialGradient id="eyeGrad" cx="0.42" cy="0.34" r="0.72">
+      <stop offset="0" stop-color="#23306E"/>
+      <stop offset="0.55" stop-color="#121838"/>
+      <stop offset="1" stop-color="#070A1C"/>
+    </radialGradient>
+    <radialGradient id="orbGrad" cx="0.38" cy="0.3" r="0.8">
+      <stop offset="0" stop-color="#FFF1B8"/>
+      <stop offset="0.45" stop-color="#FFB347"/>
+      <stop offset="1" stop-color="#F97316"/>
+    </radialGradient>
+    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="26"/>
+      <feOffset dx="0" dy="26" result="off"/>
+      <feColorMatrix in="off" type="matrix" values="0 0 0 0 0.04  0 0 0 0 0.08  0 0 0 0 0.25  0 0 0 0.45 0"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="blur18"><feGaussianBlur stdDeviation="18"/></filter>
+    <filter id="blur8"><feGaussianBlur stdDeviation="8"/></filter>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- ambient glows -->
+    <circle cx="190" cy="170" r="330" fill="url(#glowBlue)"/>
+    <circle cx="845" cy="790" r="420" fill="url(#glowAmber)"/>
+    <circle cx="810" cy="170" r="210" fill="#FFFFFF" opacity="0.10" filter="url(#blur18)"/>
+    <circle cx="180" cy="830" r="240" fill="#0FFFE0" opacity="0.16" filter="url(#blur18)"/>
+
+    <!-- decorative sparkles -->
+    <g fill="#FFFFFF" opacity="0.9">
+      <path d="M164 292 l10 28 28 10 -28 10 -10 28 -10 -28 -28 -10 28 -10z" opacity="0.85"/>
+      <path d="M842 262 l8 22 22 8 -22 8 -8 22 -8 -22 -22 -8 22 -8z" opacity="0.7"/>
+      <path d="M884 470 l6 16 16 6 -16 6 -6 16 -6 -16 -16 -6 16 -6z" opacity="0.55"/>
+      <circle cx="204" cy="430" r="9" opacity="0.5"/>
+      <circle cx="800" cy="650" r="7" opacity="0.5"/>
+      <circle cx="288" cy="196" r="6" opacity="0.45"/>
+    </g>
+
+    <!-- soft ground shadow -->
+    <ellipse cx="512" cy="842" rx="238" ry="42" fill="#06123F" opacity="0.45" filter="url(#blur18)"/>
+
+    <!-- side ear pods -->
+    <g filter="url(#softShadow)">
+      <circle cx="246" cy="612" r="62" fill="url(#earGrad)"/>
+      <circle cx="778" cy="612" r="62" fill="url(#earGrad)"/>
+      <circle cx="246" cy="612" r="38" fill="#042F4A" opacity="0.35"/>
+      <circle cx="778" cy="612" r="38" fill="#042F4A" opacity="0.35"/>
+      <circle cx="232" cy="594" r="16" fill="#A5F3FC" opacity="0.65"/>
+      <circle cx="764" cy="594" r="16" fill="#A5F3FC" opacity="0.65"/>
+    </g>
+
+    <!-- antenna -->
+    <path d="M512 356 C 512 300 512 262 512 236" stroke="#DCEBFF" stroke-width="22" stroke-linecap="round" fill="none"/>
+    <circle cx="512" cy="198" r="78" fill="url(#glowAmber)"/>
+    <circle cx="512" cy="198" r="42" fill="url(#orbGrad)"/>
+    <circle cx="499" cy="184" r="13" fill="#FFF8DB" opacity="0.9"/>
+
+    <!-- body / head -->
+    <path d="M512 332 C 664 332 750 436 750 612 C 750 752 680 824 512 824 C 344 824 274 752 274 612 C 274 436 360 332 512 332 Z" fill="url(#bodyGrad)" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="10" filter="url(#softShadow)"/>
+    <!-- subtle blue shading at bottom -->
+    <path d="M512 824 C 344 824 274 752 274 612 C 274 736 350 800 512 800 C 674 800 750 736 750 612 C 750 752 680 824 512 824 Z" fill="#93C5FD" opacity="0.45"/>
+    <!-- top-left highlight -->
+    <ellipse cx="396" cy="424" rx="120" ry="58" transform="rotate(-24 396 424)" fill="#FFFFFF" opacity="0.7" filter="url(#blur8)"/>
+
+    <!-- cheeks -->
+    <ellipse cx="342" cy="676" rx="46" ry="26" fill="#FF8FA3" opacity="0.55"/>
+    <ellipse cx="682" cy="676" rx="46" ry="26" fill="#FF8FA3" opacity="0.55"/>
+
+    <!-- eyes -->
+    <g>
+      <ellipse cx="430" cy="588" rx="60" ry="66" fill="url(#eyeGrad)"/>
+      <ellipse cx="594" cy="588" rx="60" ry="66" fill="url(#eyeGrad)"/>
+      <!-- iris glow -->
+      <ellipse cx="430" cy="610" rx="34" ry="30" fill="#3B82F6" opacity="0.35"/>
+      <ellipse cx="594" cy="610" rx="34" ry="30" fill="#3B82F6" opacity="0.35"/>
+      <!-- highlights -->
+      <circle cx="410" cy="562" r="21" fill="#FFFFFF"/>
+      <circle cx="574" cy="562" r="21" fill="#FFFFFF"/>
+      <circle cx="452" cy="614" r="10" fill="#FFFFFF" opacity="0.85"/>
+      <circle cx="616" cy="614" r="10" fill="#FFFFFF" opacity="0.85"/>
+      <circle cx="442" cy="548" r="6" fill="#FFFFFF" opacity="0.8"/>
+      <circle cx="606" cy="548" r="6" fill="#FFFFFF" opacity="0.8"/>
+    </g>
+
+    <!-- smile -->
+    <path d="M466 678 Q 512 726 558 678" stroke="#1E2A5A" stroke-width="18" stroke-linecap="round" fill="none"/>
+    <path d="M494 704 Q 512 716 530 704" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" fill="none" opacity="0.5"/>
+
+    <!-- tiny chest badge (spark) -->
+    <g opacity="0.95">
+      <circle cx="512" cy="796" r="30" fill="#FFFFFF" opacity="0.25"/>
+      <path d="M512 774 l7 15 15 7 -15 7 -7 15 -7 -15 -15 -7 15 -7z" fill="#FFB347"/>
+    </g>
+
+    <!-- glass tile border/highlight -->
+    <rect x="10" y="10" width="1004" height="1004" rx="224" ry="224" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="16"/>
+    <path d="M0 0 H1024 V210 C 720 300 360 210 0 360 Z" fill="#FFFFFF" opacity="0.08"/>
+  </g>
+</svg>

@@ -1,12 +1,12 @@
 import { Camera, Keyboard, MousePointer2, MousePointerClick, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { isComputerTool } from "@shared/computer";
 import type { AgentApproval } from "@shared/agent";
 import { t } from "@shared/i18n";
-import { act } from "../lib/api";
+import { act, call } from "../lib/api";
 import { setState, useUi } from "../lib/store";
 import { Dialog } from "./Overlay";
-import { Button } from "./ui";
+import { Button, Spinner } from "./ui";
 
 const TOOL_LABEL: Record<string, string> = {
   screenshot: "Capture d'écran",
@@ -62,6 +62,30 @@ function ToolIcon({ tool }: { tool: string }) {
   return <MousePointer2 className={cls} aria-hidden />;
 }
 
+const RISK_HINT: Record<string, string> = {
+  run_shell: "Commande exécutée dans la sandbox (réseau coupé par défaut, fichiers limités au dossier de travail).",
+  run_python: "Script Python exécuté dans la sandbox (réseau coupé, fichiers limités au dossier de travail).",
+  write_file: "Écriture dans le dossier de travail de Wroom.",
+  delete_file: "Suppression dans le dossier de travail de Wroom.",
+  browser_click: "Interaction dans le navigateur piloté (session et profil Wroom).",
+  browser_type: "Saisie de texte dans le navigateur piloté (session et profil Wroom).",
+  browser_key: "Envoi d'une touche au navigateur piloté.",
+  email_send: "Envoi d'un e-mail en votre nom.",
+  telegram_send_message: "Envoi d'un message Telegram en votre nom.",
+  discord_send_message: "Envoi d'un message sur Discord.",
+  slack_send_message: "Envoi d'un message sur Slack.",
+  whatsapp_send_message: "Envoi d'un message WhatsApp en votre nom.",
+  webhook_post: "Requête HTTP sortante vers un webhook configuré.",
+  github_create_issue: "Création d'une issue sur GitHub.",
+  notion_create_page: "Création d'une page dans Notion.",
+  skill_create: "Création d'un outil personnalisé exécutable par l'agent.",
+};
+
+function riskHint(tool: string): string {
+  if (tool.startsWith("computer_")) return "Contrôle réel du clavier/pointeur ou capture de votre écran Wayland.";
+  return RISK_HINT[tool] ?? "";
+}
+
 function formatArguments(args: AgentApproval["arguments"]): string {
   if (!args || Object.keys(args).length === 0) return "";
   return JSON.stringify(args, null, 2);
@@ -71,6 +95,22 @@ function formatArguments(args: AgentApproval["arguments"]): string {
 export function ComputerApprovalDialog() {
   const approval = useUi((s) => s.approval);
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState(false);
+
+  useEffect(() => {
+    setPreview(null);
+    setPreviewError(false);
+    if (!approval || approval.kind === "agent" || approval.tool === "screenshot") return;
+    let live = true;
+    call<{ dataUrl: string }>("computer.preview", {}, { quiet: true }).then(
+      (r) => live && r?.dataUrl && setPreview(r.dataUrl),
+      () => live && setPreviewError(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [approval]);
 
   const decide = async (current: AgentApproval, allow: boolean) => {
     setBusy(true);
@@ -79,9 +119,18 @@ export function ComputerApprovalDialog() {
     setState((s) => (s.approval?.id === current.id ? { approval: null } : {}));
   };
 
+  const allowAlways = async (current: AgentApproval) => {
+    setBusy(true);
+    await call("agent.policySet", { tool: current.tool, policy: "allow" }, { quiet: true }).catch(() => undefined);
+    await act("computer.resolveApproval", { id: current.id, allow: true });
+    setBusy(false);
+    setState((s) => (s.approval?.id === current.id ? { approval: null } : {}));
+  };
+
   if (!approval) return null;
   const args = formatArguments(approval.arguments);
   const isAgent = approval.kind === "agent";
+  const hint = riskHint(approval.tool);
 
   return (
     <Dialog
@@ -99,6 +148,12 @@ export function ComputerApprovalDialog() {
       width={520}
       footer={
         <>
+          {isAgent && (
+            <Button variant="ghost" onClick={() => void allowAlways(approval)} disabled={busy} title={t("Autorise cet outil pour les prochaines exécutions de l'agent")}>
+              {t("Toujours autoriser cet outil")}
+            </Button>
+          )}
+          <span className="flex-1" />
           <Button variant="ghost" onClick={() => void decide(approval, false)} disabled={busy} data-autofocus>
             {t("Refuser")}
           </Button>
@@ -109,6 +164,22 @@ export function ComputerApprovalDialog() {
       }
     >
       <p className="leading-relaxed">{isAgent ? t("L'agent Wroom veut exécuter cet outil. Vérifiez les arguments avant d'autoriser.") : t("Wroom veut utiliser Computer Use. Vérifiez les arguments avant d'autoriser.")}</p>
+      {hint && (
+        <p className="mt-2 rounded-[10px] bg-attention/10 px-3 py-2 text-sm text-ink-2" role="note">
+          {t(hint)}
+        </p>
+      )}
+      {!isAgent && approval.tool !== "screenshot" && (
+        <div className="mt-3 overflow-hidden rounded-[12px] border border-line bg-ink/5">
+          {preview ? (
+            <img src={preview} alt={t("Aperçu de l'écran")} className="max-h-44 w-full object-contain" />
+          ) : previewError ? (
+            <div className="px-3 py-2 text-xs text-ink-3" role="status">{t("Aperçu indisponible (capture d'écran impossible).")}</div>
+          ) : (
+            <div className="flex items-center gap-2 px-3 py-2 text-xs text-ink-3" role="status"><Spinner className="size-3.5" /> {t("Chargement de l'aperçu…")}</div>
+          )}
+        </div>
+      )}
       <dl className="mt-4 flex flex-col gap-3 text-sm">
         <div>
           <dt className="text-ink-3">{t("Outil")}</dt>
