@@ -395,4 +395,8 @@ export default {
   "Tags (séparés par des virgules)": "Tags (séparés par des virgules)",
   "Terminée": "Terminée",
   "Mode service": "Mode service",
+  "Décrivez votre objectif…": "Décrivez votre objectif…",
+  "Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.": "Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.",
+  "Objectif pour l'agent": "Objectif pour l'agent",
+  "Outils, mémoire, navigateur, connecteurs et approbations.": "Outils, mémoire, navigateur, connecteurs et approbations.",
 } satisfies Catalog;

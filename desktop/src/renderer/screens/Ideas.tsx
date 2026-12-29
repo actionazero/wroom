@@ -3,6 +3,8 @@ import { Check, Lightbulb, Pencil, Play, Plus, RefreshCw, Save, Sparkles, Target
 import type { Idea } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
+import { setPendingAgentSession } from "../lib/agentBridge";
+import { setDraft } from "../lib/composer";
 import { navigate } from "../lib/router";
 import { pushToast } from "../lib/store";
 import { Confirm, Dialog } from "../components/Overlay";
@@ -143,9 +145,11 @@ export function Ideas() {
     setBusyId(idea.id);
     try {
       const prompt = `Idée à concrétiser : ${idea.title}\n\n${idea.description}\n\nMets-la en œuvre concrètement avec tes outils (demande les approbations nécessaires) et présente le résultat.`;
-      await call("agent.start", { prompt, source: "idea" });
+      const res = await call<{ sessionId?: string }>("agent.start", { prompt, source: "idea" });
       await call("idea.save", { id: idea.id, status: "accepted" }, { quiet: true });
-      navigate("/agent");
+      if (res.sessionId) setPendingAgentSession(res.sessionId);
+      setDraft({ kind: "agent" });
+      navigate("/studio");
       pushToast({ tone: "ok", title: t("L'agent démarre sur cette idée") }, 3000);
     } catch {
       // toast

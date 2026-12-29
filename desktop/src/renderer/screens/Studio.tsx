@@ -8,6 +8,7 @@ import { useJobList } from "../lib/jobs";
 import { useUi } from "../lib/store";
 import { cx } from "../lib/ui";
 import { Composer, useAttach } from "./Composer";
+import { Agent } from "./Agent";
 import { JobCard } from "./JobCard";
 import { ChainCard } from "./Extend";
 import { t } from "@shared/i18n";
@@ -22,7 +23,11 @@ const SUGGESTIONS = [
   { icon: Film, title: "Phố đêm sau mưa", prompt: "Con phố nhỏ sau cơn mưa ban đêm, đèn neon phản chiếu trên mặt đường ướt, máy quay lướt chậm về phía trước", kind: "video" as const },
 ];
 
-export function Studio() {
+export function Studio({ agent = false }: { agent?: boolean } = {}) {
+  const draft = useDraft();
+  useEffect(() => {
+    if (agent) setDraft({ kind: "agent" });
+  }, [agent]);
   const providers = useUi((s) => s.snap?.providers ?? []);
   const readyProviders = providers.filter((p) => p.enabled && p.state !== "error").length;
   const chains = useUi((s) => s.snap?.chains);
@@ -98,6 +103,21 @@ export function Studio() {
   };
 
   const empty = !list.loading && list.items.length === 0;
+
+  if (draft.kind === "agent") {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="min-h-0 flex-1">
+          <Agent embedded />
+        </div>
+        <div className="px-8 pb-5 pt-2">
+          <div className="mx-auto max-w-[1100px]">
+            <Composer />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (empty) {
     return (

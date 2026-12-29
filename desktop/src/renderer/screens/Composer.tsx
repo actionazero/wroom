@@ -1,4 +1,4 @@
-import { ArrowUp, Clock, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
+import { ArrowUp, Bot, Clock, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasWorkingAccount } from "@shared/capabilities";
 import { CHAT_ATTACH_FILE_MAX, CHAT_ATTACH_MAX, CHAT_ATTACH_TOTAL_MAX, CHAT_PROMPT_MAX, validateChatPrompt } from "@shared/chat";
@@ -14,6 +14,7 @@ import { Menu } from "../components/Overlay";
 import { IconButton } from "../components/ui";
 import { call } from "../lib/api";
 import { getDraft, setDraft, useDraft, type RefView } from "../lib/composer";
+import { sendAgentPrompt } from "../lib/agentBridge";
 import { navigate } from "../lib/router";
 import { pushToast, useUi } from "../lib/store";
 import { CONVERSATION_BUSY } from "./ChatResult";
@@ -85,6 +86,7 @@ export function addChatFile(ref: RefView): void {
 
 export function useAttach() {
   return async (file: File) => {
+    if (getDraft().kind === "agent") return;
     if (getDraft().kind === "chat") {
       const ref = await attachChatFile(file);
       if (ref) addChatFile(ref);
@@ -131,7 +133,7 @@ function ChatFileChip({ file, index, onRemove }: { file: RefView; index: number;
 export function Composer({ centered = false }: { centered?: boolean }) {
   const d = useDraft();
   const caps = useUi((s) => s.snap?.capabilities);
-  const providers = useUi((s) => s.snap?.providers ?? []);
+  const providers = useUi((s) => s.snap?.providers) ?? [];
   const [sending, setSending] = useState(false);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const ta = useRef<HTMLTextAreaElement | null>(null);
@@ -139,6 +141,8 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const root = useRef<HTMLDivElement | null>(null);
   const attach = useAttach();
   const chat = d.kind === "chat";
+  const agent = d.kind === "agent";
+  const textual = chat || agent;
 
   // Toasts stack above the composer instead of over its send button (Chrome.tsx reads --composer-clear).
   useEffect(() => {
@@ -159,11 +163,11 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       document.documentElement.style.removeProperty("--composer-clear");
     };
   }, [centered]);
-  const editVideo = !chat && (d.referenceMedia === "video" || d.references.some((r) => r.mime === "video/mp4"));
+  const editVideo = !textual && (d.referenceMedia === "video" || d.references.some((r) => r.mime === "video/mp4"));
   // rev 6: Nơi tạo exists only for video; an image (and a chat) is always made on Muse.
   const site: Site = "muse";
-  const key = capKey(d.kind, d.mode, site);
-  const supported = caps ? caps[key] : true;
+  const key = capKey(d.kind === "agent" ? "chat" : d.kind, d.mode, site);
+  const supported = agent ? true : caps ? caps[key] : true;
   const ready = providers.some((p) => p.enabled && p.state !== "error");
   const conv = chat ? d.conversation : null;
   const convBusy = useUi((s) => !!conv && !!s.snap?.busyConversations?.[conv.id]);
@@ -181,23 +185,30 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     el.style.height = `${Math.min(el.scrollHeight, line * 8 + 8)}px`;
   }, [d.prompt]);
 
-  const check = chat ? validateChatPrompt(d.prompt) : validatePrompt(d.prompt);
+  const check = textual ? validateChatPrompt(d.prompt) : validatePrompt(d.prompt);
   const blockReason = useMemo(() => {
-    if (!d.prompt.trim()) return chat ? t("Nhập câu hỏi trước khi gửi") : t("Nhập mô tả trước khi gửi");
+    if (!d.prompt.trim()) return agent ? t("Décrivez votre objectif…") : chat ? t("Nhập câu hỏi trước khi gửi") : t("Nhập mô tả trước khi gửi");
     if (!check.ok) return t("reason" in check ? check.reason : check.error);
     if (!supported) return chat ? t("Hỏi đáp chưa được kiểm trên phiên bản Muse hiện tại") : t("Chưa hỗ trợ trên phiên bản Muse hiện tại");
+    if (agent) return null;
     if (chat) return convBusy ? t(CONVERSATION_BUSY) : null;
     if (d.mode === "reference" && !d.references.length) return editVideo ? t("Thêm video MP4") : t("Thêm ảnh tham chiếu");
     if (editVideo && !d.references.some((r) => r.mime === "video/mp4")) return t("Thêm video MP4");
     return null;
-  }, [d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, convBusy]);
+  }, [d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, convBusy, agent]);
 
   const send = async () => {
     if (sending || blockReason) return;
     setSending(true);
     const sentPrompt = d.prompt;
     try {
-      if (chat) {
+      if (agent) {
+        const ok = await sendAgentPrompt(d.prompt);
+        if (ok) {
+          setLastSent(sentPrompt);
+          setDraft({ prompt: "" });
+        }
+      } else if (chat) {
         await call("chat.create", {
           prompt: d.prompt,
           referenceIds: d.chatFiles.map((r) => r.id),
@@ -242,7 +253,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   };
 
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const item = Array.from(e.clipboardData.items).find((i) => i.kind === "file" && (chat || i.type.startsWith("image/")));
+    const item = Array.from(e.clipboardData.items).find((i) => i.kind === "file" && (chat || (!agent && i.type.startsWith("image/"))));
     if (item) {
       const f = item.getAsFile();
       if (f) {
@@ -252,14 +263,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     }
   };
 
-  const setKind = (kind: JobKind) => setDraft({ kind });
+  const setKind = (kind: JobKind | "agent") => setDraft({ kind });
   const setMode = (mode: JobMode) => setDraft({ mode, referenceMedia: "image", references: mode === "text" ? [] : d.references.filter((r) => !r.mime?.startsWith("video/")) });
   const capHint = (k: CapabilityKey) => (caps && !caps[k] ? t("Chưa hỗ trợ trên phiên bản Muse hiện tại") : undefined);
-  const modeKey = (m: JobMode) => capKey(d.kind, m, site);
+  const modeKey = (m: JobMode) => capKey(d.kind === "agent" ? "chat" : d.kind, m, site);
   const prefAccount = undefined as undefined | { alias: string };
   const len = d.prompt.length;
-  const max = chat ? CHAT_PROMPT_MAX : PROMPT_MAX;
-  const counterFrom = chat ? CHAT_COUNTER_FROM : PROMPT_COUNTER_FROM;
+  const max = textual ? CHAT_PROMPT_MAX : PROMPT_MAX;
+  const counterFrom = textual ? CHAT_COUNTER_FROM : PROMPT_COUNTER_FROM;
 
   return (
     <div ref={root} className={cx("w-full", centered ? "max-w-[760px]" : "")}>
@@ -293,7 +304,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             </span>
           </div>
         )}
-        {!chat && d.references.length > 0 && (
+        {!textual && d.references.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2 px-1">
             {d.references.map((r, i) => (
               <div key={r.id} className="relative">
@@ -316,7 +327,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           </div>
         )}
         <label htmlFor="composer-input" className="sr-only">
-          {chat ? t("Câu hỏi cho Muse") : t("Mô tả ảnh hoặc video")}
+          {agent ? t("Objectif pour l'agent") : chat ? t("Câu hỏi cho Muse") : t("Mô tả ảnh hoặc video")}
         </label>
         <textarea
           id="composer-input"
@@ -326,13 +337,13 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           onChange={(e) => setDraft({ prompt: e.target.value })}
           onKeyDown={onKey}
           onPaste={onPaste}
-          placeholder={chat ? (conv ? t("Hỏi tiếp trong hội thoại này…") : t("Hỏi Muse bất cứ điều gì, đính kèm tệp nếu cần…")) : editVideo ? t("Muốn sửa video thế nào…") : d.mode === "reference" ? (d.kind === "image" ? t("Muốn sửa ảnh thế nào…") : t("Mô tả chuyển động cho ảnh…")) : d.kind === "image" ? t("Mô tả ảnh anh muốn tạo…") : t("Mô tả video anh muốn tạo…")}
+          placeholder={agent ? t("Décrivez votre objectif… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)") : chat ? (conv ? t("Hỏi tiếp trong hội thoại này…") : t("Hỏi Muse bất cứ điều gì, đính kèm tệp nếu cần…")) : editVideo ? t("Muốn sửa video thế nào…") : d.mode === "reference" ? (d.kind === "image" ? t("Muốn sửa ảnh thế nào…") : t("Mô tả chuyển động cho ảnh…")) : d.kind === "image" ? t("Mô tả ảnh anh muốn tạo…") : t("Mô tả video anh muốn tạo…")}
           maxLength={max + 200}
           className="block w-full resize-none bg-transparent px-2 py-1.5 text-md leading-[22px] text-ink placeholder:text-ink-3 focus:outline-none focus-visible:shadow-none focus-visible:outline-none"
           aria-describedby="composer-hint"
         />
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {chat ? (
+          {agent ? null : chat ? (
             <IconButton label={t("Đính kèm tệp (CSV, TXT, MD, JSON, PDF, ảnh, MP4)")} variant="secondary" size="md" onClick={() => fileInput.current?.click()}>
               <Paperclip className="size-[18px]" />
             </IconButton>
@@ -361,9 +372,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
                 ["image", t("Ảnh"), ImageIcon],
                 ["video", "Video", Video],
                 ["chat", t("Hỏi đáp"), MessageSquare],
+                ["agent", t("Agent"), Bot],
               ] as const
             ).map(([k, label, Icon]) => {
-              const hint = k === "chat" ? (caps && !caps["chat.text"] ? t("Hỏi đáp chưa được kiểm trên phiên bản Muse hiện tại") : undefined) : capHint(capKey(k, d.mode, "muse"));
+              const hint = k === "agent" ? undefined : k === "chat" ? (caps && !caps["chat.text"] ? t("Hỏi đáp chưa được kiểm trên phiên bản Muse hiện tại") : undefined) : capHint(capKey(k, d.mode, "muse"));
               return (
                 <button key={k} type="button" role="radio" aria-checked={d.kind === k} title={hint} onClick={() => setKind(k)} className={cx("inline-flex h-full items-center gap-1.5 rounded-full px-3 text-sm font-medium transition-colors", d.kind === k ? "bg-surface text-ink shadow-sm" : "text-ink-2 hover:text-ink", hint && "opacity-50")}>
                   <Icon className="size-4" aria-hidden />
@@ -372,7 +384,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               );
             })}
           </div>
-          {!chat && (
+          {!textual && (
             <Menu
               label={t("Cách tạo")}
               items={[
@@ -388,7 +400,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               )}
             />
           )}
-          {!chat && d.kind === "video" && (
+          {!textual && d.kind === "video" && (
             <>
               <Menu
                 label={t("Durée")}
@@ -425,7 +437,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               />
             </>
           )}
-          {!chat && (
+          {!textual && (
             <Menu
               label={t("Số lần lặp")}
               width={180}
@@ -461,8 +473,13 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           {t(SHARED_CONTEXT_NOTE)}
         </p>
       )}
+      {agent && (
+        <p className="mt-2 px-4 text-sm text-ink-2" role="note">
+          {t("Les outils sensibles demandent une approbation (Réglages › Connecteurs pour les politiques).")}
+        </p>
+      )}
       <p id="composer-hint" className="sr-only">
-        {chat ? t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán tệp đính kèm.") : t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán ảnh tham chiếu.")}
+        {agent ? t("Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.") : chat ? t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán tệp đính kèm.") : t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán ảnh tham chiếu.")}
       </p>
     </div>
   );

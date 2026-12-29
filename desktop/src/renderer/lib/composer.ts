@@ -26,7 +26,7 @@ export interface DraftConversation {
 
 export interface Draft {
   prompt: string;
-  kind: JobKind;
+  kind: JobKind | "agent";
   mode: JobMode;
   referenceMedia?: "image" | "video";
   /** R10 — 0–REF_MAX_PER_JOB reference images, in the order they were added. */
@@ -53,7 +53,7 @@ export function getDraft(): Draft {
 }
 export function setDraft(patch: Partial<Draft>): void {
   draft = { ...draft, ...patch };
-  if (draft.kind !== "chat") draft.conversation = null; // a conversation belongs to Hỏi đáp only
+  if (draft.kind !== "chat" && draft.kind !== "agent") draft.conversation = null; // a conversation belongs to Hỏi đáp/agent only
   if (draft.kind !== "video" || draft.site !== "muse") {
     draft.references = draft.references.filter((r) => !r.mime?.startsWith("video/"));
     draft.referenceMedia = "image";
@@ -63,12 +63,14 @@ export function setDraft(patch: Partial<Draft>): void {
 export function focusComposer(): void {
   setDraft({ focusTick: draft.focusTick + 1 });
 }
+function subscribeDraft(cb: () => void): () => void {
+  subs.add(cb);
+  return () => {
+    subs.delete(cb);
+  };
+}
+const getDraftSnapshot = (): Draft => draft;
+
 export function useDraft(): Draft {
-  return useSyncExternalStore(
-    (cb) => {
-      subs.add(cb);
-      return () => subs.delete(cb);
-    },
-    () => draft,
-  );
+  return useSyncExternalStore(subscribeDraft, getDraftSnapshot);
 }

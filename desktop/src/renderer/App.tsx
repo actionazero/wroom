@@ -23,7 +23,6 @@ import { Queue } from "./screens/Queue";
 import { Settings } from "./screens/Settings";
 import { Studio } from "./screens/Studio";
 import { Guide } from "./screens/Guide";
-import { Agent } from "./screens/Agent";
 import { Goals } from "./screens/Goals";
 import { Spaces } from "./screens/Spaces";
 import { Ideas } from "./screens/Ideas";
@@ -199,7 +198,7 @@ export function App() {
       view = <Employees />;
       break;
     case "agent":
-      view = <Agent />;
+      view = <Studio agent />;
       break;
     case "goals":
       view = <Goals />;

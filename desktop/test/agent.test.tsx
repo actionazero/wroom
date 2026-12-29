@@ -6,6 +6,9 @@ import { Activity } from "../src/renderer/screens/Activity";
 import { Automations } from "../src/renderer/screens/Automations";
 import { ComputerApprovalDialog } from "../src/renderer/components/ComputerApproval";
 import { setState } from "../src/renderer/lib/store";
+import { Composer } from "../src/renderer/screens/Composer";
+import { getDraft, setDraft } from "../src/renderer/lib/composer";
+import { registerAgentSend } from "../src/renderer/lib/agentBridge";
 
 function setInvoke(fn: (command: string, input: Record<string, unknown>) => Promise<unknown>): Mock {
   const mock = vi.fn(fn);
@@ -32,6 +35,30 @@ describe("Agent screen", () => {
     fireEvent.change(textarea, { target: { value: "Résume mes objectifs" } });
     fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", { prompt: "Résume mes objectifs", sessionId: undefined, employeeId: undefined, providerId: undefined, model: undefined }));
+  });
+});
+
+describe("Studio composer — mode Agent intégré", () => {
+  it("bascule en mode Agent et envoie l'objectif au moteur agent", async () => {
+    setDraft({ kind: "image", prompt: "", references: [], chatFiles: [], conversation: null });
+    let sent = "";
+    const unregister = registerAgentSend(async (text) => {
+      sent = text;
+      return true;
+    });
+    try {
+      render(<Composer />);
+      fireEvent.click(screen.getByRole("radio", { name: "Agent" }));
+      expect(getDraft().kind).toBe("agent");
+      const textarea = screen.getByPlaceholderText(/Décrivez votre objectif/);
+      fireEvent.change(textarea, { target: { value: "Fais le point sur mes objectifs" } });
+      fireEvent.click(screen.getByRole("button", { name: "Envoyer (Entrer)" }));
+      await waitFor(() => expect(sent).toBe("Fais le point sur mes objectifs"));
+      expect(getDraft().prompt).toBe("");
+    } finally {
+      unregister();
+      setDraft({ kind: "image" });
+    }
   });
 });
 

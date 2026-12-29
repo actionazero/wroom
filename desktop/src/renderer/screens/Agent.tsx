@@ -3,6 +3,8 @@ import { Bot, CircleStop, Mic, Plus, RefreshCw, Send, Settings2, Sparkles, Trash
 import type { AgentMessage, AgentRun, AgentSession, AgentToolCall } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
+import { registerAgentSend, rememberAgentSession, rememberedAgentSession, takePendingAgentSession } from "../lib/agentBridge";
+import { focusComposer, getDraft, setDraft } from "../lib/composer";
 import { navigate } from "../lib/router";
 import { onEntity, pushToast, useUi } from "../lib/store";
 import { Confirm } from "../components/Overlay";
@@ -67,7 +69,7 @@ function MessageBubble({ msg, calls }: { msg: AgentMessage; calls: Map<string, A
   return null;
 }
 
-export function Agent() {
+export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   const employees = useUi((s) => s.snap?.employees) ?? [];
   const providers = useUi((s) => s.snap?.providers) ?? [];
   const streamText = useUi((s) => s.streamText);
@@ -76,7 +78,7 @@ export function Agent() {
   const [providerId, setProviderId] = useState("");
   const selectedProvider = chatProviders.find((p) => p.id === providerId);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(() => takePendingAgentSession() ?? rememberedAgentSession());
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [prompt, setPrompt] = useState("");
@@ -94,6 +96,19 @@ export function Agent() {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const sendRef = useRef<(text?: string) => Promise<boolean>>(async () => false);
+
+  useEffect(() => {
+    rememberAgentSession(sessionId);
+  }, [sessionId]);
+
+  useEffect(
+    () => () => {
+      voiceModeRef.current = false;
+      void call("voice.stopSpeak", {}, { quiet: true }).catch(() => undefined);
+    },
+    [],
+  );
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -172,9 +187,9 @@ export function Agent() {
   const plan = activeRun?.plan ?? latestPlanRun?.plan ?? null;
   const hasConversation = messages.length > 0;
 
-  const send = async (override?: string) => {
+  const send = async (override?: string): Promise<boolean> => {
     const text = (override ?? prompt).trim();
-    if (!text || sending) return;
+    if (!text || sending) return false;
     setSending(true);
     setPrompt("");
     try {
@@ -189,13 +204,17 @@ export function Agent() {
       else void loadSession(res.sessionId);
       void refreshSessions();
       setStatusLine(t("Réflexion…"));
+      return true;
     } catch {
-      setPrompt(text);
+      if (override === undefined) setPrompt(text);
       setStatusLine("");
+      return false;
     } finally {
       setSending(false);
     }
   };
+  sendRef.current = send;
+  useEffect(() => registerAgentSend((text) => sendRef.current(text)), []);
 
   const listenOnce = async () => {
     if (listeningRef.current || !voiceModeRef.current) return;
@@ -279,7 +298,15 @@ export function Agent() {
     pushToast({ tone: "info", title: t("Enregistrement 5 s…") }, 2500);
     try {
       const r = await call<{ text: string }>("voice.listen", { seconds: 5 }, { quiet: true });
-      if (r.text) setPrompt((p) => (p ? `${p} ${r.text}` : r.text));
+      if (r.text) {
+        if (embedded) {
+          const cur = getDraft().prompt;
+          setDraft({ prompt: cur ? `${cur} ${r.text}` : r.text });
+          focusComposer();
+        } else {
+          setPrompt((p) => (p ? `${p} ${r.text}` : r.text));
+        }
+      }
     } catch (e) {
       pushToast({ tone: "danger", title: (e as Error).message }, 6000);
     } finally {
@@ -301,25 +328,76 @@ export function Agent() {
     void refreshSessions();
   };
 
-  return (
-    <div className="flex h-full min-h-0 flex-col px-8 pt-6">
-      <SectionTitle
-        actions={
-          <>
-            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshSessions().then((items) => { if (sessionId) void loadSession(sessionId); else if (items[0]) setSessionId(items[0].id); })}>
-              {t("Actualiser")}
-            </Button>
-            <Button size="sm" variant="secondary" icon={<Settings2 className="size-4" />} onClick={() => navigate("/connectors")}>
-              {t("Réglages agent")}
-            </Button>
-          </>
-        }
-      >
-        {t("Agent")}
-      </SectionTitle>
-      <p className="mt-1 text-sm text-ink-2">{t("Votre agent local : il planifie, utilise des outils (web, fichiers, navigateur, documents, connecteurs) et demande votre accord avant les actions sensibles.")}</p>
+  const actions = (
+    <>
+      <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshSessions().then((items) => { if (sessionId) void loadSession(sessionId); else if (items[0]) setSessionId(items[0].id); })}>
+        {t("Actualiser")}
+      </Button>
+      <Button size="sm" variant="secondary" icon={<Settings2 className="size-4" />} onClick={() => navigate("/connectors")}>
+        {t("Réglages agent")}
+      </Button>
+    </>
+  );
+  const toolbar = (
+    <div className={cx("flex flex-wrap items-center gap-3 text-xs text-ink-3", !embedded && "mt-2")}>
 
-      <div className="mt-4 flex min-h-0 flex-1 gap-4 pb-5">
+                <button
+                  type="button"
+                  onClick={toggleVoiceMode}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 disabled:opacity-50 ${voiceMode ? "bg-accent/15 font-medium text-accent-ink" : "bg-ink/5 text-ink-2 hover:text-ink"}`}
+                  title={t("Conversation vocale continue : détection de silence, envoi à l'agent, lecture de la réponse (interruptible) puis réécoute automatique.")}
+                >
+                  <Volume2 className="size-3.5" aria-hidden />
+                  {voiceMode ? (speaking ? t("Lecture… (cliquer pour couper)") : listening ? t("Écoute…") : t("Mode vocal actif")) : t("Mode vocal")}
+                </button>
+                <button type="button" onClick={() => void dictate()} disabled={dictating || voiceMode} className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2.5 py-1 text-ink-2 hover:text-ink disabled:opacity-50">
+                  <Mic className="size-3.5" aria-hidden />
+                  {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
+                </button>
+                {chatProviders.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>{t("Modèle")}</span>
+                    <select value={providerId} onChange={(e) => setProviderId(e.target.value)} className="rounded-md border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink">
+                      <option value="">{t("Automatique (local prioritaire)")}</option>
+                      {chatProviders.map((p) => (
+                        <option key={p.id} value={p.id}>{p.label} · {p.chatModel}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {employees.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>{t("Profil employé")}</span>
+                    <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} className="rounded-md border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink">
+                      <option value="">{t("Aucun")}</option>
+                      {employees.map((e) => (
+                        <option key={e.id} value={e.id}>{e.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <span>{t("Les outils sensibles demandent une approbation (Réglages › Connecteurs pour les politiques).")}</span>
+              
+    </div>
+  );
+
+  return (
+    <div className={cx("flex h-full min-h-0 flex-col px-8", embedded ? "pt-3" : "pt-6")}>
+      {embedded ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Bot className="size-5 text-ink-2" aria-hidden />
+          <h1 className="text-md font-semibold text-ink">{t("Agent")}</h1>
+          <span className="text-xs text-ink-3">{t("Outils, mémoire, navigateur, connecteurs et approbations.")}</span>
+          <div className="ml-auto flex items-center gap-2">{actions}</div>
+        </div>
+      ) : (
+        <>
+          <SectionTitle actions={actions}>{t("Agent")}</SectionTitle>
+          <p className="mt-1 text-sm text-ink-2">{t("Votre agent local : il planifie, utilise des outils (web, fichiers, navigateur, documents, connecteurs) et demande votre accord avant les actions sensibles.")}</p>
+        </>
+      )}
+
+      <div className={cx("flex min-h-0 flex-1 gap-4", embedded ? "mt-2 pb-1" : "mt-4 pb-5")}>
         <aside className="glass-card flex w-[240px] shrink-0 flex-col rounded-lg p-3">
           <Button size="sm" icon={<Plus className="size-4" />} onClick={newSession} className="w-full">
             {t("Nouvelle conversation")}
@@ -409,66 +487,32 @@ export function Agent() {
               )}
             </div>
 
-            <div className="border-t border-line/60 px-4 py-3">
-              <div className="flex items-end gap-2">
-                <textarea
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void send();
-                    }
-                  }}
-                  rows={2}
-                  placeholder={t("Décrivez votre objectif… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)")}
-                  className="min-h-[52px] min-w-0 flex-1 resize-y rounded-[14px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                />
-                <div className="flex shrink-0 flex-col gap-1.5">
-                  <Button icon={<Send className="size-4" />} loading={sending} disabled={!prompt.trim() || sending} onClick={() => void send()}>
-                    {t("Envoyer")}
-                  </Button>
+            {!embedded && (
+              <div className="border-t border-line/60 px-4 py-3">
+                <div className="flex items-end gap-2">
+                  <textarea
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void send();
+                      }
+                    }}
+                    rows={2}
+                    placeholder={t("Décrivez votre objectif… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)")}
+                    className="min-h-[52px] min-w-0 flex-1 resize-y rounded-[14px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  />
+                  <div className="flex shrink-0 flex-col gap-1.5">
+                    <Button icon={<Send className="size-4" />} loading={sending} disabled={!prompt.trim() || sending} onClick={() => void send()}>
+                      {t("Envoyer")}
+                    </Button>
+                  </div>
                 </div>
+                {toolbar}
               </div>
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-ink-3">
-                <button
-                  type="button"
-                  onClick={toggleVoiceMode}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 disabled:opacity-50 ${voiceMode ? "bg-accent/15 font-medium text-accent-ink" : "bg-ink/5 text-ink-2 hover:text-ink"}`}
-                  title={t("Conversation vocale continue : détection de silence, envoi à l'agent, lecture de la réponse (interruptible) puis réécoute automatique.")}
-                >
-                  <Volume2 className="size-3.5" aria-hidden />
-                  {voiceMode ? (speaking ? t("Lecture… (cliquer pour couper)") : listening ? t("Écoute…") : t("Mode vocal actif")) : t("Mode vocal")}
-                </button>
-                <button type="button" onClick={() => void dictate()} disabled={dictating || voiceMode} className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2.5 py-1 text-ink-2 hover:text-ink disabled:opacity-50">
-                  <Mic className="size-3.5" aria-hidden />
-                  {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
-                </button>
-                {chatProviders.length > 0 && (
-                  <label className="inline-flex items-center gap-1.5">
-                    <span>{t("Modèle")}</span>
-                    <select value={providerId} onChange={(e) => setProviderId(e.target.value)} className="rounded-md border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink">
-                      <option value="">{t("Automatique (local prioritaire)")}</option>
-                      {chatProviders.map((p) => (
-                        <option key={p.id} value={p.id}>{p.label} · {p.chatModel}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                {employees.length > 0 && (
-                  <label className="inline-flex items-center gap-1.5">
-                    <span>{t("Profil employé")}</span>
-                    <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} className="rounded-md border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink">
-                      <option value="">{t("Aucun")}</option>
-                      {employees.map((e) => (
-                        <option key={e.id} value={e.id}>{e.name}</option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <span>{t("Les outils sensibles demandent une approbation (Réglages › Connecteurs pour les politiques).")}</span>
-              </div>
-            </div>
+            )}
+            {embedded && <div className="border-t border-line/60 px-4 py-2">{toolbar}</div>}
           </div>
         </section>
       </div>

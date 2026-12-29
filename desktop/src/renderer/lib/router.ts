@@ -32,7 +32,6 @@ export const NAV = [
   { route: "/accounts", label: "Fournisseurs", key: "5" },
   // Build 4.0: employees sit next to the accounts they work on; the shortcut is a new one so Ctrl+1…7 keep their places.
   { route: "/employees", label: "Nhân viên", key: "8" },
-  { route: "/agent", label: "Agent", key: "9" },
   { route: "/goals", label: "Objectifs", key: "0" },
   { route: "/spaces", label: "Espaces", key: "" },
   { route: "/ideas", label: "Idées", key: "" },

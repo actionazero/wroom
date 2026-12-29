@@ -395,4 +395,8 @@ export default {
   "Tags (séparés par des virgules)": "Tags (comma separated)",
   "Terminée": "Done",
   "Mode service": "Service mode",
+  "Décrivez votre objectif…": "Describe your goal…",
+  "Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.": "Enter to send, Shift+Enter for a new line.",
+  "Objectif pour l'agent": "Goal for the agent",
+  "Outils, mémoire, navigateur, connecteurs et approbations.": "Tools, memory, browser, connectors and approvals.",
 } satisfies Catalog;

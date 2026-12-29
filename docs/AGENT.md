@@ -1,4 +1,4 @@
-# Plateforme agent (Wroom 0.9.1)
+# Plateforme agent (Wroom 0.9.2)
 
 Wroom embarque un agent personnel **local-first** : il planifie, appelle des outils,
 demande l'approbation de l'utilisateur pour les actions sensibles et journalise tout
@@ -27,11 +27,7 @@ d'outils que l'Agent : le prompt système de l'employé (IDENTITY/MEMORY/…) es
 des consignes d'outils, chaque appel passe par les politiques d'approbation et le
 journal d'audit (`task:<job_id>`), et le résultat final est renvoyé dans la tâche.
 
-L'écran **Agent** montre les sessions, le plan (cases à cocher), les appels d'outils
-(arguments/résultats, statut OK/Erreur) et les réponses **streamées en direct** puis
-rendues en Markdown ; il permet de choisir le fournisseur/modèle, d'arrêter une
-exécution, de dicter 5 s ou d'activer le **mode vocal conversationnel mains libres**
-(écoute 5 s → agent → lecture de la réponse → ré-écoute).
+Le **Studio** unifié propose 4 modes dans le sélecteur du composer : Images, Vidéo, Discuter et **Agent**. Le mode **Agent** (intégré au Studio, sans onglet séparé dans la barre latérale) montre les sessions, le plan (cases à cocher), les appels d'outils (arguments/résultats, statut OK/Erreur) et les réponses **streamées en direct** puis rendues en Markdown ; il permet de choisir le fournisseur/modèle, un profil employé, d'arrêter une exécution, de dicter 5 s ou d'activer le **mode vocal conversationnel continu** (détection de silence → agent → lecture interruptible → ré-écoute). Le composer bas du Studio envoie l'objectif via `agent.start`. L'ancienne route `/agent` ouvre le Studio en mode Agent, et le bouton « Confier à l'agent » des Idées fait de même. Le moteur agent reste utilisé par Objectifs, Automatisations, Connecteurs, Idées, PWA, API, webhooks et le service 24/7.
 
 ## Outils intégrés
 
