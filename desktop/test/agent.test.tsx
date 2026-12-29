@@ -6,6 +6,7 @@ import { Activity } from "../src/renderer/screens/Activity";
 import { Automations } from "../src/renderer/screens/Automations";
 import { ComputerApprovalDialog } from "../src/renderer/components/ComputerApproval";
 import { setState } from "../src/renderer/lib/store";
+import type { Snapshot } from "@shared/types";
 import { Composer } from "../src/renderer/screens/Composer";
 import { getDraft, setDraft } from "../src/renderer/lib/composer";
 import { registerAgentSend } from "../src/renderer/lib/agentBridge";
@@ -35,6 +36,39 @@ describe("Agent screen", () => {
     fireEvent.change(textarea, { target: { value: "Résume mes objectifs" } });
     fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", { prompt: "Résume mes objectifs", sessionId: undefined, employeeId: undefined, providerId: undefined, model: undefined }));
+  });
+});
+
+describe("Agent model picker", () => {
+  it("lists every detected model of enabled providers and sends the chosen one", async () => {
+    const invoke = setInvoke(async (command) => {
+      if (command === "agent.sessions") return { ok: true, data: { items: [] } };
+      if (command === "agent.start") return { ok: true, data: { runId: "run_m", sessionId: "ses_m" } };
+      if (command === "agent.session") return { ok: true, data: { session: { id: "ses_m", title: "Test" }, messages: [], runs: [] } };
+      return { ok: true, data: {} };
+    });
+    const mk = (id: string, label: string, chatModel: string, availableModels: string[], enabled = true) => ({
+      id, kind: id === "ollama" ? "ollama" : "openai", label, baseUrl: "http://x", hasKey: id !== "ollama", keyHint: null,
+      chatModel, imageModel: "", videoModel: "", enabled, state: "ready", lastCheckAt: null, lastError: null, latencyMs: null, rev: 1, availableModels,
+    });
+    setState({
+      approval: null, toasts: [], ready: true, live: "",
+      snap: {
+        providers: [
+          mk("ollama", "Ollama (local)", "gemma4:e2b", ["gemma4:e2b", "qwen3:8b"]),
+          mk("openrouter", "OpenRouter", "google/gemini-3.5-flash-lite", ["google/gemini-3.5-flash-lite", "anthropic/claude-sonnet-4"]),
+          mk("deepseek", "DeepSeek", "deepseek-flash", ["deepseek-flash"], false),
+        ],
+      } as unknown as Snapshot,
+    });
+    render(<Agent />);
+    expect(await screen.findByRole("option", { name: "Ollama (local) · qwen3:8b" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "OpenRouter · anthropic/claude-sonnet-4" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /DeepSeek/ })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Modèle"), { target: { value: "openrouter|||anthropic/claude-sonnet-4" } });
+    fireEvent.change(screen.getByPlaceholderText(/Décrivez votre objectif/), { target: { value: "Teste ce modèle" } });
+    fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", expect.objectContaining({ providerId: "openrouter", model: "anthropic/claude-sonnet-4" })));
   });
 });
 

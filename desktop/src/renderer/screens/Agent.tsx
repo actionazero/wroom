@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, CircleStop, Mic, Plus, RefreshCw, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
 import type { AgentMessage, AgentRun, AgentSession, AgentToolCall } from "@shared/agent";
+import type { ProviderView } from "@shared/types";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
 import { registerAgentSend, rememberAgentSession, rememberedAgentSession, takePendingAgentSession } from "../lib/agentBridge";
@@ -74,9 +75,25 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   const providers = useUi((s) => s.snap?.providers) ?? [];
   const streamText = useUi((s) => s.streamText);
   const streamRunId = useUi((s) => s.streamRunId);
-  const chatProviders = useMemo(() => providers.filter((p) => p.enabled && p.chatModel), [providers]);
-  const [providerId, setProviderId] = useState("");
-  const selectedProvider = chatProviders.find((p) => p.id === providerId);
+  // Every detected (or configured) model of every enabled provider can be chosen, not only the default chat model.
+  const modelGroups = useMemo(
+    () =>
+      providers
+        .filter((p) => p.enabled)
+        .map((p) => {
+          const configured = p.chatModel ? [p.chatModel] : [];
+          const detected = (p.availableModels ?? []).filter((m) => !configured.includes(m)).sort((a, b) => a.localeCompare(b));
+          return { provider: p as ProviderView, models: [...configured, ...detected] };
+        })
+        .filter((g) => g.models.length > 0),
+    [providers],
+  );
+  const [modelChoice, setModelChoice] = useState("");
+  const chosenModel = useMemo(() => {
+    const sep = modelChoice.indexOf("|||");
+    if (sep < 0) return null;
+    return { providerId: modelChoice.slice(0, sep), model: modelChoice.slice(sep + 3) };
+  }, [modelChoice]);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(() => takePendingAgentSession() ?? rememberedAgentSession());
   const [messages, setMessages] = useState<AgentMessage[]>([]);
@@ -197,8 +214,8 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
         prompt: text,
         sessionId: sessionId ?? undefined,
         employeeId: employeeId || undefined,
-        providerId: providerId || undefined,
-        model: selectedProvider?.chatModel || undefined,
+        providerId: chosenModel?.providerId || undefined,
+        model: chosenModel?.model || undefined,
       });
       if (res.sessionId !== sessionId) setSessionId(res.sessionId);
       else void loadSession(res.sessionId);
@@ -354,13 +371,24 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                   <Mic className="size-3.5" aria-hidden />
                   {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
                 </button>
-                {chatProviders.length > 0 && (
-                  <label className="inline-flex items-center gap-1.5">
-                    <span>{t("Modèle")}</span>
-                    <select value={providerId} onChange={(e) => setProviderId(e.target.value)} className="rounded-md border border-line-strong bg-surface px-1.5 py-0.5 text-xs text-ink">
+                {modelGroups.length > 0 && (
+                  <label className="inline-flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0">{t("Modèle")}</span>
+                    <select
+                      value={modelChoice}
+                      onChange={(e) => setModelChoice(e.target.value)}
+                      aria-label={t("Modèle")}
+                      className="h-7 max-w-[250px] min-w-0 truncate rounded-md border border-line-strong bg-surface px-1.5 text-xs text-ink"
+                    >
                       <option value="">{t("Automatique (local prioritaire)")}</option>
-                      {chatProviders.map((p) => (
-                        <option key={p.id} value={p.id}>{p.label} · {p.chatModel}</option>
+                      {modelGroups.map((g) => (
+                        <optgroup key={g.provider.id} label={g.provider.label}>
+                          {g.models.map((m) => (
+                            <option key={`${g.provider.id}|||${m}`} value={`${g.provider.id}|||${m}`}>
+                              {g.provider.label} · {m}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
                   </label>
@@ -376,19 +404,20 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                     </select>
                   </label>
                 )}
-                <span>{t("Les outils sensibles demandent une approbation (Réglages › Connecteurs pour les politiques).")}</span>
-              
+                {!embedded && <span>{t("Les outils sensibles demandent une approbation (Réglages › Connecteurs pour les politiques).")}</span>}
     </div>
   );
 
   return (
     <div className={cx("flex h-full min-h-0 flex-col px-8", embedded ? "pt-3" : "pt-6")}>
       {embedded ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Bot className="size-5 text-ink-2" aria-hidden />
-          <h1 className="text-md font-semibold text-ink">{t("Agent")}</h1>
-          <span className="text-xs text-ink-3">{t("Outils, mémoire, navigateur, connecteurs et approbations.")}</span>
-          <div className="ml-auto flex items-center gap-2">{actions}</div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Bot className="size-5 shrink-0 text-ink-2" aria-hidden />
+            <h1 className="shrink-0 text-md font-semibold text-ink">{t("Agent")}</h1>
+            <span className="hidden truncate text-xs text-ink-3 lg:inline">{t("Outils, mémoire, navigateur, connecteurs et approbations.")}</span>
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">{actions}</div>
         </div>
       ) : (
         <>
@@ -397,8 +426,8 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
         </>
       )}
 
-      <div className={cx("flex min-h-0 flex-1 gap-4", embedded ? "mt-2 pb-1" : "mt-4 pb-5")}>
-        <aside className="glass-card flex w-[240px] shrink-0 flex-col rounded-lg p-3">
+      <div className={cx("flex min-h-0 min-w-0 flex-1 gap-3", embedded ? "mt-2 pb-1" : "mt-4 gap-4 pb-5")}>
+        <aside className={cx("glass-card flex shrink-0 flex-col rounded-lg p-2.5", embedded ? "w-[188px]" : "w-[240px] p-3")}>
           <Button size="sm" icon={<Plus className="size-4" />} onClick={newSession} className="w-full">
             {t("Nouvelle conversation")}
           </Button>
@@ -422,7 +451,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         </aside>
 
-        <section className="flex min-w-0 flex-1 flex-col">
+        <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="glass-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg">
             <div className="scroll-area min-h-0 flex-1 overflow-y-auto px-5 py-4">
               {!hasConversation ? (
