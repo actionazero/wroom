@@ -535,4 +535,7 @@ export default {
   "Portrait studio réaliste, éclairage Rembrandt, fond gris dégradé, objectif 85 mm, détails de peau naturels, regard direct": "Realistic studio portrait, Rembrandt lighting, grey gradient background, 85 mm lens, natural skin details, direct gaze",
   "Mini-film 3 scènes": "3-scene short film",
   "Court métrage en 3 scènes cohérentes : plan large d'ouverture, scène d'action au centre, plan de clôture émotionnel ; même personnage, même style visuel, mouvements de caméra fluides, audio synchronisé si disponible": "Short film in 3 coherent scenes: wide opening shot, action scene in the middle, emotional closing shot; same character and visual style, smooth camera moves, synchronized audio if available",
+  "Reprendre l'agent": "Resume agent",
+  "Mettre en pause (prise en main)": "Pause agent (manual takeover)",
+  "Agent en pause": "Agent paused",
 } satisfies Catalog;

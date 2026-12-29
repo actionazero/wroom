@@ -4395,6 +4395,14 @@ pub async fn handle_command(
             crate::tunnel::stop().await;
             Some(ok(Ok(json!({"stopped": true}))))
         }
+        "browser.pause" => {
+            crate::browser::set_paused(true);
+            Some(ok(Ok(json!({"paused": true}))))
+        }
+        "browser.resume" => {
+            crate::browser::set_paused(false);
+            Some(ok(Ok(json!({"paused": false}))))
+        }
         "browser.status" => Some(ok(Ok(crate::browser::status(&data_dir).await))),
         "browser.start" => {
             let port = input

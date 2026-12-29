@@ -202,6 +202,7 @@ export interface AgentSettings {
 
 export interface BrowserStatus {
   running: boolean;
+  paused?: boolean;
   port: number;
   visible?: boolean;
   browser?: string | null;

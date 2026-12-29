@@ -361,7 +361,20 @@ pub async fn start_full(
     Err("Chromium n'a pas démarré à temps (port CDP indisponible).".into())
 }
 
+static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn is_paused() -> bool {
+    PAUSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub async fn ensure_started(data_dir: &Path) -> Result<u16, String> {
+    if is_paused() {
+        return Err("Navigateur en pause : prise en main utilisateur en cours. Reprenez l'agent depuis Connecteurs ou l'API (browser.resume).".into());
+    }
     let port = { state().lock().await.port };
     let v = start_full(data_dir, Some(port), None, None).await?;
     Ok(v.get("port")
@@ -420,7 +433,8 @@ pub async fn status(data_dir: &Path) -> Value {
             (String::new(), String::new())
         };
         json!({
-            "running": true, "port": port, "visible": visible, "browser": v.get("Browser").cloned().unwrap_or(Value::Null),
+            "running": true,
+        "paused": is_paused(), "port": port, "visible": visible, "browser": v.get("Browser").cloned().unwrap_or(Value::Null),
             "profileDir": data_dir.join("browser-profile").to_string_lossy().to_string(),
             "title": title, "url": url,
             "binary": chromium_binary(),

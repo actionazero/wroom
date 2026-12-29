@@ -679,6 +679,17 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       setBusyBrowser(false);
     }
   };
+  const toggleBrowserPause = async () => {
+    setBusyBrowser(true);
+    try {
+      await call(browser?.paused ? "browser.resume" : "browser.pause", {}, { quiet: true });
+      await refresh();
+    } catch {
+      // toast
+    } finally {
+      setBusyBrowser(false);
+    }
+  };
   const stopBrowser = async () => {
     setBusyBrowser(true);
     await call("browser.stop", {}, { quiet: true }).catch(() => undefined);
@@ -777,6 +788,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <p className="mt-1 text-sm text-ink-2">{t("Navigateur isolé avec profil persistant : l'agent navigue, lit la page, clique, saisit et capture des écrans. Le mode « Fenêtre visible » ouvre Chromium à l'écran pour une prise en main manuelle pendant que l'agent pilote le même navigateur.")}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {browser?.paused && <Pill tone="attention">{t("Agent en pause")}</Pill>}
             {browser?.visible && <Pill tone="attention">{t("Fenêtre visible")}</Pill>}
             <Pill tone={browser?.running ? "ok" : "neutral"} icon={browser?.running ? <CheckCircle2 className="size-3.5" aria-hidden /> : <XCircle className="size-3.5" aria-hidden />}>{browser?.running ? t("En cours") : t("Arrêté")}</Pill>
           </div>
@@ -788,6 +800,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Button size="sm" icon={<Play className="size-3.5" />} loading={busyBrowser && !browser?.running} disabled={!!browser?.running} onClick={() => void startBrowser()}>{t("Démarrer")}</Button>
+          <Button size="sm" variant={browser?.paused ? "primary" : "ghost"} disabled={!browser?.running} loading={busyBrowser} onClick={() => void toggleBrowserPause()}>{browser?.paused ? t("Reprendre l'agent") : t("Mettre en pause (prise en main)")}</Button>
           <Button size="sm" variant="ghost" disabled={!browser?.running} onClick={() => void stopBrowser()}>{t("Arrêter")}</Button>
           <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
           <div className="flex min-w-[260px] flex-1 flex-wrap items-center gap-2">
