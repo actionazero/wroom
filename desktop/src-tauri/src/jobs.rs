@@ -1,0 +1,1222 @@
+use crate::models::*;
+use crate::store::*;
+use base64::Engine;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub fn get_s(input: &Value, key: &str) -> String {
+    input.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+pub fn get_opt_s(input: &Value, key: &str) -> Option<String> {
+    input.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+}
+pub fn get_b(input: &Value, key: &str) -> bool {
+    input.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+pub fn get_i(input: &Value, key: &str) -> i64 {
+    input.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
+}
+pub fn get_strs(input: &Value, key: &str) -> Vec<String> {
+    input.get(key).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default()
+}
+
+pub fn new_id(prefix: &str, len: usize) -> String {
+    let u = uuid::Uuid::new_v4().simple().to_string();
+    format!("{}{}", prefix, &u[..len.min(u.len())])
+}
+
+pub fn emit(db: &mut Db, events: &mut Vec<EventItem>, kind: &str, payload: Value) {
+    let rev = db.bump();
+    events.push(EventItem { kind: kind.to_string(), payload, rev });
+}
+
+fn emit_counts(db: &mut Db, events: &mut Vec<EventItem>) {
+    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count() as i64;
+    let review = db.jobs.iter().filter(|j| j.state == "needs_review").count() as i64;
+    let failed_unseen = db.jobs.iter().filter(|j| j.state == "failed" && !j.seen).count() as i64;
+    emit(db, events, "counts", json!({"unfinished": unfinished, "review": review, "failedUnseen": failed_unseen}));
+}
+
+fn job_event(db: &mut Db, events: &mut Vec<EventItem>, j: &Job) {
+    let mut payload = serde_json::to_value(j).unwrap_or(json!({}));
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("rev".into(), json!(db.rev + 1));
+    }
+    emit(db, events, "job", payload);
+}
+
+// ---------------------------------------------------------------- jobs
+
+pub fn cmd_job_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let kind = get_s(input, "kind");
+    let mode = get_s(input, "mode");
+    let prompt = get_s(input, "prompt");
+    if prompt.trim().is_empty() {
+        return Err(CmdError::validation("Thiếu prompt"));
+    }
+    let repeat = get_i(input, "repeat").clamp(1, 4);
+    let account_pref = {
+        let p = get_opt_s(input, "accountPref").unwrap_or_else(|| "auto".into());
+        p
+    };
+    let reference_ids = get_strs(input, "referenceIds");
+    let client_request_id = get_s(input, "clientRequestId");
+    let mut ids = Vec::new();
+    for _ in 0..repeat {
+        db.next_job_seq += 1;
+        let mut j = Job::new(db.next_job_seq, &kind, &mode, &prompt, &account_pref, reference_ids.clone(), if client_request_id.is_empty() { None } else { Some(client_request_id.clone()) }, None, None);
+        let rev = db.bump();
+        j.rev = rev;
+        db.jobs.push(j.clone());
+        job_event(db, events, &j);
+        ids.push(j.id);
+    }
+    emit_counts(db, events);
+    Ok(json!(ids))
+}
+
+fn find_job_mut<'a>(db: &'a mut Db, id: &str) -> Result<&'a mut Job, CmdError> {
+    db.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| CmdError::not_found("Không còn lượt này"))
+}
+
+pub fn cmd_job_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "jobId");
+    let now = now_ms();
+    {
+        let j = find_job_mut(db, &id)?;
+        if !is_job_terminal(&j.state) {
+            j.state = "cancelled".into();
+            j.completed_at = Some(now);
+            j.updated_at = now;
+        }
+    }
+    let j = db.jobs.iter().find(|j| j.id == id).cloned().unwrap();
+    job_event(db, events, &j);
+    emit_counts(db, events);
+    Ok(json!(j))
+}
+
+fn retry_job(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "jobId");
+    let now = now_ms();
+    {
+        let j = find_job_mut(db, &id)?;
+        if !is_job_terminal(&j.state) {
+            return Err(CmdError::validation("Lượt này chưa kết thúc"));
+        }
+        j.state = "queued".into();
+        j.error_class = None;
+        j.error_message = None;
+        j.state_until = None;
+        j.completed_at = None;
+        j.attempt_no += 1;
+        j.updated_at = now;
+        j.seen = true;
+    }
+    let j = db.jobs.iter().find(|j| j.id == id).cloned().unwrap();
+    job_event(db, events, &j);
+    emit_counts(db, events);
+    Ok(json!(j))
+}
+
+pub fn cmd_job_retry(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    retry_job(db, events, input)
+}
+pub fn cmd_job_retry_now(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    retry_job(db, events, input)
+}
+
+pub fn cmd_job_prioritize(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "jobId");
+    {
+        let j = find_job_mut(db, &id)?;
+        j.priority += 1;
+        j.updated_at = now_ms();
+    }
+    let j = db.jobs.iter().find(|j| j.id == id).cloned().unwrap();
+    job_event(db, events, &j);
+    Ok(json!(j))
+}
+
+pub fn cmd_job_change_account(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "jobId");
+    let pref = get_s(input, "accountPref");
+    {
+        let j = find_job_mut(db, &id)?;
+        if !matches!(j.state.as_str(), "queued" | "held") {
+            return Err(CmdError::validation("Chỉ đổi tài khoản cho lượt đang chờ"));
+        }
+        j.account_pref = pref;
+        j.updated_at = now_ms();
+    }
+    let j = db.jobs.iter().find(|j| j.id == id).cloned().unwrap();
+    job_event(db, events, &j);
+    Ok(json!(j))
+}
+
+pub fn cmd_job_resolve_review(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "jobId");
+    let resolution = get_s(input, "resolution");
+    let now = now_ms();
+    {
+        let j = find_job_mut(db, &id)?;
+        match resolution.as_str() {
+            "import" => {
+                j.state = "completed".into();
+                j.completed_at = Some(now);
+            }
+            "resend" => {
+                j.state = "queued".into();
+                j.completed_at = None;
+            }
+            _ => {
+                j.state = "cancelled".into();
+                j.completed_at = Some(now);
+            }
+        }
+        j.updated_at = now;
+    }
+    let j = db.jobs.iter().find(|j| j.id == id).cloned().unwrap();
+    job_event(db, events, &j);
+    emit_counts(db, events);
+    Ok(json!(j))
+}
+
+pub fn job_detail(db: &Db, id: &str) -> Result<Value, CmdError> {
+    let j = db.jobs.iter().find(|j| j.id == id).ok_or_else(|| CmdError::not_found("Không còn lượt này"))?;
+    let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+    Ok(json!({
+        "job": serde_json::to_value(j).unwrap_or(json!({})),
+        "attempts": [],
+        "assets": assets
+    }))
+}
+
+pub fn cmd_job_get(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    job_detail(db, &get_s(input, "jobId"))
+}
+
+pub fn cmd_job_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let states: Vec<String> = get_strs(input, "states");
+    let chain_id = get_opt_s(input, "chainId");
+    let batch_id_present = input.get("batchId").map(|v| !v.is_null()).unwrap_or(false) || input.get("batchId").map(|v| v.is_null()).unwrap_or(false);
+    let batch_id = get_opt_s(input, "batchId");
+    let account_id = get_opt_s(input, "accountId");
+    let kind = get_opt_s(input, "kind");
+    let search = get_opt_s(input, "search").map(|s| s.to_lowercase());
+    let standalone_only = get_b(input, "standaloneOnly");
+    let cursor = input.get("cursor").and_then(|v| v.as_i64());
+    let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 500) as usize;
+    let order = get_opt_s(input, "order").unwrap_or_else(|| "desc".into());
+
+    let mut jobs: Vec<&Job> = db
+        .jobs
+        .iter()
+        .filter(|j| {
+            if !states.is_empty() && !states.contains(&j.state) {
+                return false;
+            }
+            if let Some(c) = &chain_id {
+                if j.chain_id.as_deref() != Some(c.as_str()) {
+                    return false;
+                }
+            }
+            if batch_id_present {
+                if j.batch_id != batch_id {
+                    return false;
+                }
+            }
+            if let Some(a) = &account_id {
+                if j.account_id.as_deref() != Some(a.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(k) = &kind {
+                if &j.kind != k {
+                    return false;
+                }
+            }
+            if standalone_only && j.batch_id.is_some() {
+                return false;
+            }
+            if let Some(s) = &search {
+                if !j.prompt.to_lowercase().contains(s) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    jobs.sort_by(|a, b| if order == "asc" { a.seq.cmp(&b.seq) } else { b.seq.cmp(&a.seq) });
+    let total = jobs.len();
+    let filtered: Vec<&Job> = match cursor {
+        Some(c) => jobs.into_iter().filter(|j| if order == "asc" { j.seq > c } else { j.seq < c }).collect(),
+        None => jobs,
+    };
+    let has_more = filtered.len() > limit;
+    let page: Vec<Value> = filtered
+        .into_iter()
+        .take(limit)
+        .map(|j| {
+            let mut v = job_public(j);
+            if let Some(o) = v.as_object_mut() {
+                let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id && a.trashed_at.is_none()).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+                o.insert("assets".into(), Value::Array(assets));
+            }
+            v
+        })
+        .collect();
+    let next_cursor = if has_more { page.last().and_then(|v| v.get("seq")).and_then(|v| v.as_i64()) } else { None };
+    Ok(json!({ "items": page, "nextCursor": next_cursor, "total": total }))
+}
+
+pub fn cmd_job_state_counts(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let batch_id = get_opt_s(input, "batchId");
+    let search = get_opt_s(input, "search").map(|s| s.to_lowercase());
+    let mut map = serde_json::Map::new();
+    for j in &db.jobs {
+        if let Some(b) = &batch_id {
+            if j.batch_id.as_deref() != Some(b.as_str()) {
+                continue;
+            }
+        }
+        if let Some(s) = &search {
+            if !j.prompt.to_lowercase().contains(s) {
+                continue;
+            }
+        }
+        let n = map.get(&j.state).and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        map.insert(j.state.clone(), json!(n));
+        let all = map.get("all").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        map.insert("all".into(), json!(all));
+    }
+    Ok(Value::Object(map))
+}
+
+pub fn cmd_job_mark_failed_seen(db: &mut Db, events: &mut Vec<EventItem>) -> Result<Value, CmdError> {
+    for j in db.jobs.iter_mut().filter(|j| j.state == "failed") {
+        j.seen = true;
+    }
+    emit_counts(db, events);
+    Ok(Value::Null)
+}
+
+// ---------------------------------------------------------------- batches
+
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let t = text.trim_start_matches('\u{feff}');
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut q = false;
+    let chars: Vec<char> = t.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if q {
+            if c == '"' {
+                if i + 1 < chars.len() && chars[i + 1] == '"' {
+                    cell.push('"');
+                    i += 1;
+                } else {
+                    q = false;
+                }
+            } else {
+                cell.push(c);
+            }
+        } else if c == '"' {
+            q = true;
+        } else if c == ',' {
+            row.push(std::mem::take(&mut cell));
+        } else if c == '\n' || c == '\r' {
+            if c == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+                i += 1;
+            }
+            row.push(std::mem::take(&mut cell));
+            rows.push(std::mem::take(&mut row));
+        } else {
+            cell.push(c);
+        }
+        i += 1;
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows.into_iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect()
+}
+
+fn looks_like_csv(text: &str, file_name: Option<&str>) -> bool {
+    if let Some(n) = file_name {
+        if n.to_lowercase().ends_with(".csv") {
+            return true;
+        }
+    }
+    let first = text.trim_start_matches('\u{feff}').lines().next().unwrap_or("").to_lowercase();
+    let first = first.trim_start_matches('"');
+    first.starts_with("prompt") && (first.len() == 6 || first.as_bytes().get(6).map(|b| *b == b'"' || *b == b',').unwrap_or(false))
+}
+
+fn summarize_rows(rows: Vec<BatchRow>) -> Value {
+    let valid: i64 = rows.iter().filter(|r| r.error.is_none()).count() as i64;
+    let total_jobs: i64 = rows.iter().filter(|r| r.error.is_none()).map(|r| r.repeat).sum();
+    let errors = rows.len() as i64 - valid;
+    let batch_error = if total_jobs > 1000 { Some(format!("Tối đa 1.000 lượt/lô (đang là {})", total_jobs)) } else { None };
+    json!({ "rows": rows, "validCount": valid, "errorCount": errors, "totalJobs": total_jobs, "batchError": batch_error })
+}
+
+pub fn cmd_batch_parse(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let text = get_s(input, "text");
+    let file_name = get_opt_s(input, "fileName");
+    let base_dir = get_opt_s(input, "baseDir");
+    let defaults = input.get("defaults").cloned().unwrap_or(json!({}));
+    let def_kind = get_opt_s(&defaults, "kind").unwrap_or_else(|| "image".into());
+    let def_mode = get_opt_s(&defaults, "mode").unwrap_or_else(|| "text".into());
+    let def_repeat = input.get("defaults").and_then(|d| d.get("repeat")).and_then(|v| v.as_i64()).unwrap_or(1);
+    let resolve = |p: &str| -> String {
+        if let Some(base) = &base_dir {
+            let pb = Path::new(p);
+            if pb.is_absolute() {
+                return p.to_string();
+            }
+            return Path::new(base).join(p).to_string_lossy().to_string();
+        }
+        p.to_string()
+    };
+    let mut rows: Vec<BatchRow> = Vec::new();
+    if looks_like_csv(&text, file_name.as_deref()) {
+        let table = parse_csv(&text);
+        let mut iter = table.into_iter();
+        let header: Vec<String> = iter.next().unwrap_or_default().into_iter().map(|h| h.trim().to_lowercase()).collect();
+        let idx = |n: &str| header.iter().position(|h| h == n);
+        if idx("prompt").is_none() {
+            return Ok(json!({"rows": [], "validCount": 0, "errorCount": 0, "totalJobs": 0, "batchError": "Tệp CSV cần cột “prompt” ở dòng tiêu đề"}));
+        }
+        for (i, cells) in iter.enumerate() {
+            let get = |n: &str| idx(n).and_then(|k| cells.get(k)).map(|s| s.trim().to_string()).unwrap_or_default();
+            let kind_raw = get("kind").to_lowercase();
+            let mode_raw = get("mode").to_lowercase();
+            let repeat_raw = get("repeat");
+            let kind = if kind_raw == "video" { "video".to_string() } else if kind_raw == "image" || kind_raw.is_empty() { if kind_raw.is_empty() { def_kind.clone() } else { "image".into() } } else { def_kind.clone() };
+            let refp = get("reference");
+            let reference = if refp.is_empty() { None } else { Some(resolve(&refp)) };
+            let mode = if mode_raw == "reference" { "reference".to_string() } else if mode_raw == "text" { "text".to_string() } else if reference.is_some() { "reference".to_string() } else { def_mode.clone() };
+            let repeat = if repeat_raw.is_empty() { def_repeat } else { repeat_raw.parse::<i64>().unwrap_or(def_repeat) };
+            let prompt = get("prompt");
+            let mut error: Option<String> = None;
+            if prompt.trim().is_empty() {
+                error = Some("Thiếu prompt".into());
+            } else if prompt.chars().count() > 4000 {
+                error = Some("Prompt dài quá 4.000 ký tự".into());
+            } else if !(1..=4).contains(&repeat) {
+                error = Some("Số lần lặp phải từ 1 đến 4".into());
+            } else if mode == "reference" && reference.is_none() {
+                error = Some("Chế độ “Từ ảnh” cần đường dẫn ảnh tham chiếu".into());
+            } else if let Some(r) = &reference {
+                if !Path::new(r).exists() {
+                    error = Some("Không tìm thấy ảnh tham chiếu".into());
+                }
+            }
+            if !kind_raw.is_empty() && kind_raw != "image" && kind_raw != "video" {
+                error = Some("Cột kind chỉ nhận image hoặc video".into());
+            }
+            if !mode_raw.is_empty() && mode_raw != "text" && mode_raw != "reference" {
+                error = Some("Cột mode chỉ nhận text hoặc reference".into());
+            }
+            rows.push(BatchRow { line: i as i64 + 2, prompt: prompt.trim().to_string(), kind, mode, reference, repeat, error });
+        }
+    } else {
+        for (i, raw) in text.trim_start_matches('\u{feff}').split('\n').enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let prompt = line.to_string();
+            let error = if prompt.chars().count() > 4000 { Some("Prompt dài quá 4.000 ký tự".to_string()) } else if !(1..=4).contains(&def_repeat) { Some("Số lần lặp phải từ 1 đến 4".into()) } else { None };
+            rows.push(BatchRow { line: i as i64 + 1, prompt, kind: def_kind.clone(), mode: def_mode.clone(), reference: None, repeat: def_repeat, error });
+        }
+    }
+    let _ = db;
+    Ok(summarize_rows(rows))
+}
+
+pub fn cmd_batch_pick_file(input: &Value) -> Result<Value, CmdError> {
+    let _ = input;
+    let file = rfd::FileDialog::new().add_filter("Batch", &["txt", "csv"]).pick_file();
+    let Some(file) = file else { return Ok(Value::Null) };
+    let meta = fs::metadata(&file).map_err(|e| CmdError::internal(e.to_string()))?;
+    if meta.len() > 5 * 1024 * 1024 {
+        return Err(CmdError::validation("Tệp lớn hơn 5 MB"));
+    }
+    let text = fs::read_to_string(&file).map_err(|e| CmdError::internal(e.to_string()))?;
+    Ok(json!({
+        "text": text,
+        "fileName": file.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+        "baseDir": file.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+    }))
+}
+
+pub fn cmd_batch_save_draft(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_opt_s(input, "id");
+    let name = get_s(input, "name");
+    let settings: BatchSettings = serde_json::from_value(input.get("settings").cloned().unwrap_or(json!({}))).map_err(|_| CmdError::validation("Dữ liệu gửi lên không hợp lệ"))?;
+    let rows: Vec<BatchRow> = serde_json::from_value(input.get("rows").cloned().unwrap_or(json!([]))).map_err(|_| CmdError::validation("Dữ liệu gửi lên không hợp lệ"))?;
+    let now = now_ms();
+    if let Some(id) = id {
+        {
+            let b = db.batches.iter_mut().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+            if b.state != "draft" {
+                return Err(CmdError::validation("Lô này đã bắt đầu"));
+            }
+            b.name = if name.trim().is_empty() { b.name.clone() } else { name };
+            b.settings = settings;
+            b.rows = rows;
+            let rev = db.rev + 1;
+            b.rev = rev;
+        }
+        let bc = db.batches.iter().find(|b| b.id == id).unwrap().clone();
+        let bv = batch_view(db, &bc);
+        emit(db, events, "batch", bv.clone());
+        Ok(bv)
+    } else {
+        let rev = db.rev + 1;
+        let b = Batch {
+            id: new_id("bat_", 12),
+            name: if name.trim().is_empty() { format!("Lô {}", db.batches.len() + 1) } else { name },
+            created_at: now,
+            state: "draft".into(),
+            settings,
+            rows,
+            rev,
+        };
+        db.batches.push(b.clone());
+        let bv = batch_view(db, &b);
+        emit(db, events, "batch", bv.clone());
+        Ok(bv)
+    }
+}
+
+pub fn cmd_batch_start(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let batch = db.batches.iter().find(|b| b.id == id).cloned().ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+    if batch.state != "draft" && batch.state != "paused" {
+        return Err(CmdError::validation("Lô này không ở trạng thái nháp"));
+    }
+    if batch.rows.iter().any(|r| r.error.is_none()) == false {
+        return Err(CmdError::validation("Lô không có dòng hợp lệ"));
+    }
+    let mut created = Vec::new();
+    for row in &batch.rows {
+        if row.error.is_some() {
+            continue;
+        }
+        let mut ref_ids = Vec::new();
+        if let Some(r) = &row.reference {
+            if let Ok(rv) = add_reference_path(db, paths, r) {
+                if let Some(rid) = rv.get("id").and_then(|v| v.as_str()) {
+                    ref_ids.push(rid.to_string());
+                }
+            }
+        }
+        for _ in 0..row.repeat.clamp(1, 4) {
+            db.next_job_seq += 1;
+            let mut j = Job::new(db.next_job_seq, &row.kind, &row.mode, &row.prompt, &batch.settings.account_pref, ref_ids.clone(), None, Some(batch.id.clone()), None);
+            let rev = db.bump();
+            j.rev = rev;
+            db.jobs.push(j.clone());
+            job_event(db, events, &j);
+            created.push(j.id);
+        }
+    }
+    {
+        let b = db.batches.iter_mut().find(|b| b.id == id).unwrap();
+        b.state = "running".into();
+        let rev = db.rev + 1;
+        b.rev = rev;
+    }
+    let bc = db.batches.iter().find(|b| b.id == id).unwrap().clone();
+    let bv = batch_view(db, &bc);
+    emit(db, events, "batch", bv);
+    emit_counts(db, events);
+    let b = db.batches.iter().find(|b| b.id == id).unwrap().clone();
+    Ok(batch_view(db, &b))
+}
+
+fn set_batch_state(db: &mut Db, events: &mut Vec<EventItem>, id: &str, state: &str) -> Result<Value, CmdError> {
+    {
+        let b = db.batches.iter_mut().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+        b.state = state.to_string();
+        let rev = db.rev + 1;
+        b.rev = rev;
+    }
+    let bc = db.batches.iter().find(|b| b.id == id).unwrap().clone();
+    let bv = batch_view(db, &bc);
+    emit(db, events, "batch", bv.clone());
+    Ok(bv)
+}
+
+pub fn cmd_batch_pause(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    set_batch_state(db, events, &get_s(input, "id"), "paused")
+}
+pub fn cmd_batch_resume(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    set_batch_state(db, events, &get_s(input, "id"), "running")
+}
+
+pub fn cmd_batch_cancel_remaining(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let now = now_ms();
+    let positions: Vec<usize> = db.jobs.iter().enumerate().filter(|(_, j)| j.batch_id.as_deref() == Some(id.as_str()) && matches!(j.state.as_str(), "queued" | "held")).map(|(i, _)| i).collect();
+    for i in positions {
+        db.jobs[i].state = "cancelled".into();
+        db.jobs[i].completed_at = Some(now);
+        db.jobs[i].updated_at = now;
+        let jc = db.jobs[i].clone();
+        job_event(db, events, &jc);
+    }
+    set_batch_state(db, events, &id, "cancelled")
+}
+
+pub fn cmd_batch_retry_failed(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let now = now_ms();
+    let positions: Vec<usize> = db.jobs.iter().enumerate().filter(|(_, j)| j.batch_id.as_deref() == Some(id.as_str()) && j.state == "failed").map(|(i, _)| i).collect();
+    for i in positions {
+        db.jobs[i].state = "queued".into();
+        db.jobs[i].error_class = None;
+        db.jobs[i].error_message = None;
+        db.jobs[i].completed_at = None;
+        db.jobs[i].attempt_no += 1;
+        db.jobs[i].updated_at = now;
+        let jc = db.jobs[i].clone();
+        job_event(db, events, &jc);
+    }
+    set_batch_state(db, events, &id, "running")
+}
+
+pub fn cmd_batch_delete(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let Some(pos) = db.batches.iter().position(|b| b.id == id) else { return Ok(Value::Null) };
+    if db.batches[pos].state != "draft" {
+        return Err(CmdError::validation("Chỉ xoá được lô nháp"));
+    }
+    db.batches.remove(pos);
+    emit(db, events, "batch.deleted", json!({"id": id}));
+    Ok(Value::Null)
+}
+
+pub fn cmd_batch_export_csv(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let b = db.batches.iter().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+    let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let mut csv = String::from("line,prompt,kind,mode,state,error\n");
+    for row in &b.rows {
+        let jobs: Vec<&Job> = db.jobs.iter().filter(|j| j.batch_id.as_deref() == Some(id.as_str()) && j.prompt == row.prompt).collect();
+        let state = jobs.first().map(|j| j.state.clone()).unwrap_or_else(|| "queued".into());
+        csv.push_str(&format!("{},{},{},{},{},{}\n", row.line, esc(&row.prompt), row.kind, row.mode, state, esc(row.error.as_deref().unwrap_or(""))));
+    }
+    let name = format!("{}.csv", b.name.replace(['/', '\\'], "_"));
+    let Some(file) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return Ok(Value::Null) };
+    fs::write(&file, csv).map_err(|e| CmdError::internal(format!("Không ghi được tệp: {e}")))?;
+    Ok(json!({"path": file.to_string_lossy()}))
+}
+
+pub fn cmd_batch_open_folder(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let _ = db.batches.iter().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+    let _ = open::that(db.settings.library_dir.clone());
+    Ok(Value::Null)
+}
+
+pub fn cmd_batch_from_assets(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let ids = get_strs(input, "assetIds");
+    let mut rows = Vec::new();
+    let mut line = 1;
+    for id in ids {
+        let Some(a) = db.assets.iter().find(|a| a.id == id) else { continue };
+        let kind = if a.kind == "video" { "video" } else { "image" };
+        for _ in 0..1 {
+            rows.push(BatchRow {
+                line,
+                prompt: a.prompt.clone(),
+                kind: kind.into(),
+                mode: if a.kind == "video" { "reference" } else { "text" }.into(),
+                reference: Some(a.path.clone()),
+                repeat: 1,
+                error: None,
+            });
+            line += 1;
+        }
+    }
+    let now = now_ms();
+    let rev = db.rev + 1;
+    let b = Batch {
+        id: new_id("bat_", 12),
+        name: "Từ thư viện".into(),
+        created_at: now,
+        state: "draft".into(),
+        settings: BatchSettings { kind: "image".into(), mode: "text".into(), account_pref: "auto".into(), repeat: 1 },
+        rows,
+        rev,
+    };
+    db.batches.push(b.clone());
+    let bv = batch_view(db, &b);
+    emit(db, events, "batch", bv.clone());
+    Ok(bv)
+}
+
+// ---------------------------------------------------------------- media / references / library
+
+pub fn detect_media(bytes: &[u8], name: &str) -> (String, String, i64, i64) {
+    // returns (kind, mime, width, height)
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        let (w, h) = image_dimensions(bytes);
+        return ("image".into(), "image/png".into(), w, h);
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let (w, h) = image_dimensions(bytes);
+        return ("image".into(), "image/jpeg".into(), w, h);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let (w, h) = image_dimensions(bytes);
+        return ("image".into(), "image/webp".into(), w, h);
+    }
+    if ext == "mp4" || (bytes.len() >= 12 && &bytes[4..8] == b"ftyp") {
+        return ("video".into(), "video/mp4".into(), 0, 0);
+    }
+    let mime = match ext.as_str() {
+        "csv" => "text/csv",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "mp4" => "video/mp4",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    };
+    ("file".into(), mime.into(), 0, 0)
+}
+
+fn image_dimensions(bytes: &[u8]) -> (i64, i64) {
+    match image::load_from_memory(bytes) {
+        Ok(img) => (img.width() as i64, img.height() as i64),
+        Err(_) => (0, 0),
+    }
+}
+
+pub fn add_reference_bytes(db: &mut Db, paths: &AppPaths, bytes: &[u8], name: &str, allow_docs: bool) -> Result<Value, CmdError> {
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(CmdError::new("Tệp tham chiếu lớn hơn 20 MB", "attachment_limit"));
+    }
+    let (kind, mime, w, h) = detect_media(bytes, name);
+    if kind == "file" && !allow_docs {
+        return Err(CmdError::validation("Đây không phải tệp media"));
+    }
+    if kind == "file" && !matches!(mime.as_str(), "text/csv" | "text/plain" | "text/markdown" | "application/json" | "application/pdf") {
+        return Err(CmdError::new("Tệp này không đính kèm được", "unsupported_file"));
+    }
+    let sha = sha256_hex(bytes);
+    if let Some(existing) = db.refs.iter().find(|r| r.sha256 == sha) {
+        return Ok(ref_view(existing, Some(name.to_string()), None));
+    }
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_lowercase();
+    let safe_ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    let file_path = paths.refs_dir.join(format!("{}.{}", sha, if safe_ext.is_empty() { "bin".into() } else { safe_ext }));
+    fs::write(&file_path, bytes).map_err(|e| CmdError::internal(format!("Không lưu được tệp: {e}")))?;
+    let rec = ReferenceRec {
+        id: new_id("ref_", 12),
+        sha256: sha,
+        path: file_path.to_string_lossy().to_string(),
+        mime,
+        width: w,
+        height: h,
+        bytes: bytes.len() as i64,
+        kind: if kind == "file" { Some("document".into()) } else { Some(kind) },
+        filename: Some(name.to_string()),
+        created_at: now_ms(),
+    };
+    db.refs.push(rec.clone());
+    Ok(ref_view(&rec, Some(name.to_string()), None))
+}
+
+pub fn add_reference_path(db: &mut Db, paths: &AppPaths, file_path: &str) -> Result<Value, CmdError> {
+    let p = Path::new(file_path);
+    let meta = fs::metadata(p).map_err(|_| CmdError::validation("Không tìm thấy tệp tham chiếu"))?;
+    if !meta.is_file() {
+        return Err(CmdError::validation("Đây không phải tệp media"));
+    }
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err(CmdError::validation("Tệp tham chiếu lớn hơn 20 MB"));
+    }
+    let bytes = fs::read(p).map_err(|_| CmdError::validation("Không đọc được tệp"))?;
+    let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "tệp".into());
+    add_reference_bytes(db, paths, &bytes, &name, false)
+}
+
+pub fn add_chat_attachment_bytes(db: &mut Db, paths: &AppPaths, bytes: &[u8], name: &str) -> Result<Value, CmdError> {
+    add_reference_bytes(db, paths, bytes, name, true)
+}
+
+pub fn cmd_reference_pick(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    let _ = input;
+    let Some(file) = rfd::FileDialog::new().add_filter("Media", &["png", "jpg", "jpeg", "webp", "mp4"]).pick_file() else { return Ok(Value::Null) };
+    add_reference_path(db, paths, &file.to_string_lossy())
+}
+
+pub fn cmd_reference_add_path(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    add_reference_path(db, paths, &get_s(input, "filePath"))
+}
+
+pub fn decode_data_url(data: &str) -> Vec<u8> {
+    let b64 = match data.find("base64,") {
+        Some(i) => &data[i + 7..],
+        None => data,
+    };
+    base64::engine::general_purpose::STANDARD.decode(b64.trim()).unwrap_or_default()
+}
+
+pub fn cmd_reference_add_bytes(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    let bytes = decode_data_url(&get_s(input, "data"));
+    let name = get_opt_s(input, "name").unwrap_or_else(|| "Ảnh dán".into());
+    add_reference_bytes(db, paths, &bytes, &name, false)
+}
+
+pub fn cmd_reference_from_asset(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let path = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?.path.clone();
+    add_reference_path(db, paths, &path)
+}
+
+pub fn cmd_chat_pick_attachment(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    let _ = input;
+    let Some(file) = rfd::FileDialog::new().add_filter("Tệp", &["png", "jpg", "jpeg", "webp", "mp4", "csv", "txt", "md", "json", "pdf"]).pick_file() else { return Ok(Value::Null) };
+    let p = file.to_string_lossy().to_string();
+    let meta = fs::metadata(&file).map_err(|_| CmdError::validation("Không tìm thấy tệp"))?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err(CmdError::new("Tệp đính kèm lớn hơn 20 MB", "attachment_limit"));
+    }
+    let bytes = fs::read(&file).map_err(|_| CmdError::validation("Không đọc được tệp"))?;
+    let name = file.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "tệp".into());
+    add_chat_attachment_bytes(db, paths, &bytes, &name)
+}
+
+pub fn cmd_chat_attach_path(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    let p = get_s(input, "filePath");
+    let pb = Path::new(&p);
+    let meta = fs::metadata(pb).map_err(|_| CmdError::validation("Không tìm thấy tệp"))?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err(CmdError::new("Tệp đính kèm lớn hơn 20 MB", "attachment_limit"));
+    }
+    let bytes = fs::read(pb).map_err(|_| CmdError::validation("Không đọc được tệp"))?;
+    let name = pb.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "tệp".into());
+    add_chat_attachment_bytes(db, paths, &bytes, &name)
+}
+
+pub fn cmd_chat_attach_bytes(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+    let bytes = decode_data_url(&get_s(input, "data"));
+    let name = get_s(input, "name");
+    add_chat_attachment_bytes(db, paths, &bytes, if name.is_empty() { "Tệp dán" } else { &name })
+}
+
+pub fn cmd_chat_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let prompt = get_s(input, "prompt");
+    if prompt.trim().is_empty() {
+        return Err(CmdError::validation("Thiếu câu hỏi"));
+    }
+    let reference_ids = get_strs(input, "referenceIds");
+    let account_pref = get_opt_s(input, "accountPref").unwrap_or_else(|| "auto".into());
+    let client_request_id = get_s(input, "clientRequestId");
+    let conversation_id = get_opt_s(input, "conversationId");
+    db.next_job_seq += 1;
+    let mut j = Job::new(
+        db.next_job_seq,
+        "chat",
+        if reference_ids.is_empty() { "text" } else { "reference" },
+        &prompt,
+        &account_pref,
+        reference_ids,
+        if client_request_id.is_empty() { None } else { Some(client_request_id) },
+        None,
+        None,
+    );
+    if let Some(c) = conversation_id {
+        j.conversation_id = Some(c);
+    }
+    let rev = db.bump();
+    j.rev = rev;
+    db.jobs.push(j.clone());
+    job_event(db, events, &j);
+    emit_counts(db, events);
+    job_detail(db, &j.id)
+}
+
+pub fn cmd_chat_conversation(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let cid = get_s(input, "conversationId");
+    let jobs: Vec<Value> = db.jobs.iter().filter(|j| j.conversation_id.as_deref() == Some(cid.as_str())).map(job_public).collect();
+    Ok(json!({"conversationId": cid, "jobs": jobs}))
+}
+
+pub fn cmd_chat_read_text(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let a = db.assets.iter().find(|a| a.id == id && a.trashed_at.is_none()).ok_or_else(|| CmdError::new("Không còn tệp này", "not_found"))?;
+    if a.bytes > 2 * 1024 * 1024 {
+        return Err(CmdError::new("Tệp này xem trước được — mở bằng ứng dụng khác", "unsupported_file"));
+    }
+    let text = fs::read_to_string(&a.path).map_err(|_| CmdError::new("Tệp này không xem trước được — mở bằng ứng dụng khác", "unsupported_file"))?;
+    Ok(json!({"text": text, "filename": a.filename.clone().unwrap_or_else(|| Path::new(&a.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())}))
+}
+
+// ---------------------------------------------------------------- extend chains
+
+pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let asset_id = get_s(input, "assetId");
+    let asset = db.assets.iter().find(|a| a.id == asset_id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?.clone();
+    if asset.kind != "video" {
+        return Err(CmdError::validation("Chỉ kéo dài được video"));
+    }
+    let mode = get_opt_s(input, "mode").unwrap_or_else(|| "auto".into());
+    let directive = get_opt_s(input, "directive");
+    let plan: ChainPlan = serde_json::from_value(input.get("plan").cloned().unwrap_or(json!({"type":"steps","value":1}))).unwrap_or(ChainPlan { kind: "steps".into(), value: 1 });
+    let client_request_id = get_s(input, "clientRequestId");
+    if let Some(existing) = db.jobs.iter().find(|j| j.client_request_id.as_deref() == Some(client_request_id.as_str()) && j.operation == "extend") {
+        if let Some(cid) = &existing.chain_id {
+            if let Some(ch) = db.chains.iter().find(|c| &c.id == cid) {
+                return Ok(json!({"chain": ch, "replayed": true}));
+            }
+        }
+    }
+    let now = now_ms();
+    let chain_id = new_id("chn_", 12);
+    let owner_id = asset.source_owner_id.clone().or_else(|| db.accounts.iter().find(|a| a.alias == asset.account_alias.clone().unwrap_or_default()).map(|a| a.id.clone()));
+    let max_steps = db.settings.extend_max_steps.clamp(1, 60);
+    let rev = db.bump();
+    let chain = ExtendChain {
+        id: chain_id.clone(),
+        site: Some(asset.site.clone()),
+        account_id: owner_id.clone(),
+        account_alias: asset.account_alias.clone(),
+        root_asset_id: asset.id.clone(),
+        mode,
+        directive,
+        plan: plan.clone(),
+        max_steps,
+        steps_done: 0,
+        status: "waiting".into(),
+        reason: Some("Chưa có kết nối Muse".into()),
+        last_asset_id: Some(asset.id.clone()),
+        last_duration_ms: asset.duration_ms,
+        current_job_id: None,
+        api_key_id: None,
+        created_at: now,
+        updated_at: now,
+        rev,
+    };
+    db.chains.push(chain.clone());
+    emit(db, events, "chain", serde_json::to_value(&chain).unwrap_or(json!({})));
+    db.next_job_seq += 1;
+    let prompt = format!("extend:{}", asset.id);
+    let mut j = Job::new(db.next_job_seq, "video", "reference", &prompt, "auto", vec![], Some(client_request_id), None, None);
+    j.operation = "extend".into();
+    j.chain_id = Some(chain_id.clone());
+    j.step_index = Some(1);
+    j.bound_account_id = owner_id;
+    j.source_asset_id = Some(asset.id.clone());
+    j.extend_mode = Some(chain.mode.clone());
+    j.directive = chain.directive.clone();
+    let rev = db.bump();
+    j.rev = rev;
+    db.jobs.push(j.clone());
+    job_event(db, events, &j);
+    {
+        let c = db.chains.iter_mut().find(|c| c.id == chain_id).unwrap();
+        c.current_job_id = Some(j.id.clone());
+    }
+    emit_counts(db, events);
+    let c = db.chains.iter().find(|c| c.id == chain_id).unwrap();
+    Ok(json!({"chain": c, "replayed": false}))
+}
+
+pub fn cmd_chain_get(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let c = db.chains.iter().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+    let jobs: Vec<&Job> = db.jobs.iter().filter(|j| j.chain_id.as_deref() == Some(id.as_str())).collect();
+    let steps: Vec<Value> = jobs
+        .iter()
+        .map(|j| {
+            let asset = db.assets.iter().find(|a| a.job_id == j.id && a.kind == "video");
+            json!({"step": j.step_index.unwrap_or(1), "jobId": j.id, "state": j.state, "assetId": asset.map(|a| a.id.clone()), "durationMs": asset.and_then(|a| a.duration_ms), "at": j.completed_at.or(Some(j.created_at))})
+        })
+        .collect();
+    let root = db.assets.iter().find(|a| a.id == c.root_asset_id);
+    Ok(json!({"chain": c, "steps": steps, "root": root}))
+}
+
+pub fn cmd_chain_list(db: &Db) -> Result<Value, CmdError> {
+    let mut chains: Vec<&ExtendChain> = db.chains.iter().collect();
+    chains.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(json!(chains))
+}
+
+pub fn cmd_chain_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let c = {
+        let c = db.chains.iter_mut().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+        c.status = "cancelled".into();
+        c.reason = Some("Đã dừng chuỗi".into());
+        c.updated_at = now_ms();
+        let rev = db.rev + 1;
+        c.rev = rev;
+        c.clone()
+    };
+    emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
+    Ok(serde_json::to_value(&c).unwrap_or(json!({})))
+}
+
+pub fn cmd_chain_continue(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let c = {
+        let c = db.chains.iter_mut().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+        c.status = "waiting".into();
+        c.updated_at = now_ms();
+        let rev = db.rev + 1;
+        c.rev = rev;
+        c.clone()
+    };
+    emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
+    Ok(serde_json::to_value(&c).unwrap_or(json!({})))
+}
+
+// ---------------------------------------------------------------- library
+
+pub fn asset_view(db: &Db, a: &Asset) -> Value {
+    let mut v = serde_json::to_value(a).unwrap_or(json!({}));
+    if let Some(o) = v.as_object_mut() {
+        if let Some(cid) = &a.chain_id {
+            let count = db.assets.iter().filter(|x| x.chain_id.as_ref() == Some(cid) && x.trashed_at.is_none()).count();
+            if count > 0 {
+                o.insert("chainCount".into(), json!(count));
+            }
+        }
+    }
+    v
+}
+
+pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let kind = get_opt_s(input, "kind");
+    let collapse = get_b(input, "collapseChains");
+    let batch_filter = get_opt_s(input, "batchId");
+    let account = get_opt_s(input, "accountAlias");
+    let fav = input.get("favorite").and_then(|v| v.as_bool());
+    let search = get_opt_s(input, "search").map(|s| s.to_lowercase());
+    let from_date = input.get("fromDate").and_then(|v| v.as_i64());
+    let to_date = input.get("toDate").and_then(|v| v.as_i64());
+    let cursor = input.get("cursor").and_then(|v| v.as_i64());
+    let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(60).clamp(1, 500) as usize;
+
+    let mut items: Vec<&Asset> = db
+        .assets
+        .iter()
+        .filter(|a| {
+            if a.trashed_at.is_some() {
+                return false;
+            }
+            if let Some(k) = &kind {
+                if &a.kind != k {
+                    return false;
+                }
+            }
+            if let Some(b) = &batch_filter {
+                if b == "__standalone" {
+                    if a.batch_id.is_some() {
+                        return false;
+                    }
+                } else if a.batch_id.as_deref() != Some(b.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(acc) = &account {
+                if a.account_alias.as_deref() != Some(acc.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(f) = fav {
+                if a.favorite != f {
+                    return false;
+                }
+            }
+            if let Some(s) = &search {
+                if !a.prompt.to_lowercase().contains(s) {
+                    return false;
+                }
+            }
+            if let Some(fd) = from_date {
+                if a.created_at < fd {
+                    return false;
+                }
+            }
+            if let Some(td) = to_date {
+                if a.created_at > td {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    if collapse {
+        let mut seen = std::collections::HashSet::new();
+        items.retain(|a| match &a.chain_id {
+            Some(c) => seen.insert(c.clone()),
+            None => true,
+        });
+    }
+    let total = items.len();
+    let filtered: Vec<&Asset> = match cursor {
+        Some(c) => items.into_iter().filter(|a| a.created_at < c).collect(),
+        None => items,
+    };
+    let has_more = filtered.len() > limit;
+    let page: Vec<Value> = filtered.into_iter().take(limit).map(|a| asset_view(db, a)).collect();
+    let next_cursor = if has_more { page.last().and_then(|v| v.get("createdAt")).and_then(|v| v.as_i64()) } else { None };
+    Ok(json!({"items": page, "nextCursor": next_cursor, "total": total}))
+}
+
+pub fn cmd_library_facets(db: &Db) -> Result<Value, CmdError> {
+    let mut batch_ids: Vec<String> = Vec::new();
+    let mut accounts: Vec<String> = Vec::new();
+    for a in db.assets.iter().filter(|a| a.trashed_at.is_none()) {
+        if let Some(b) = &a.batch_id {
+            if !batch_ids.contains(b) {
+                batch_ids.push(b.clone());
+            }
+        }
+        if let Some(al) = &a.account_alias {
+            if !accounts.contains(al) {
+                accounts.push(al.clone());
+            }
+        }
+    }
+    let batches: Vec<Value> = batch_ids
+        .iter()
+        .map(|id| {
+            let name = db.batches.iter().find(|b| &b.id == id).map(|b| b.name.clone()).unwrap_or_else(|| "Lô".into());
+            json!({"id": id, "name": name})
+        })
+        .collect();
+    Ok(json!({"batches": batches, "accounts": accounts}))
+}
+
+pub fn cmd_library_reveal(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let a = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+    if let Some(parent) = Path::new(&a.path).parent() {
+        let _ = open::that(parent);
+    }
+    Ok(Value::Null)
+}
+
+pub fn cmd_library_open(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let a = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+    if a.kind == "file" {
+        let name = a.filename.clone().unwrap_or_default().to_lowercase();
+        let dangerous = [".exe", ".bat", ".cmd", ".ps1", ".sh", ".msi", ".vbs", ".js", ".scr", ".com", ".lnk"];
+        if dangerous.iter().any(|e| name.ends_with(e)) {
+            return Err(CmdError::new("Loại tệp này có thể chạy chương trình nên app không mở — bấm “Mở thư mục” để xem", "unsupported_file"));
+        }
+    }
+    let _ = open::that(&a.path);
+    Ok(Value::Null)
+}
+
+pub fn cmd_library_copy_file(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let a = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+    // Best effort: try wl-copy then xclip on Linux.
+    let bytes = fs::read(&a.path).map_err(|_| CmdError::not_found("Không còn tệp này"))?;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let ok = Command::new("wl-copy")
+        .arg("--type")
+        .arg(&a.mime)
+        .stdin(Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            if let Some(mut si) = c.stdin.take() {
+                si.write_all(&bytes)?;
+            }
+            c.wait()
+        })
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        let _ = Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", &a.mime, "-i", &a.path])
+            .spawn()
+            .and_then(|mut c| c.wait());
+    }
+    Ok(Value::Null)
+}
+
+pub fn cmd_library_trash(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let ids = get_strs(input, "assetIds");
+    let now = now_ms();
+    let mut n = 0;
+    let positions: Vec<usize> = db.assets.iter().enumerate().filter(|(_, a)| ids.contains(&a.id) && a.trashed_at.is_none()).map(|(i, _)| i).collect();
+    for i in positions {
+        db.assets[i].trashed_at = Some(now);
+        let rev = db.rev + 1;
+        db.assets[i].rev = rev;
+        let av = serde_json::to_value(&db.assets[i]).unwrap_or(json!({}));
+        emit(db, events, "asset", av);
+        n += 1;
+    }
+    Ok(json!({"trashed": n}))
+}
+
+pub fn cmd_library_favorite(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let value = get_b(input, "value");
+    let av = {
+        let a = db.assets.iter_mut().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+        a.favorite = value;
+        let rev = db.rev + 1;
+        a.rev = rev;
+        serde_json::to_value(&*a).unwrap_or(json!({}))
+    };
+    emit(db, events, "asset", av.clone());
+    Ok(av)
+}
+
+pub fn cmd_library_rescan(db: &mut Db, events: &mut Vec<EventItem>) -> Result<Value, CmdError> {
+    let mut missing = 0;
+    for i in 0..db.assets.len() {
+        let m = !Path::new(&db.assets[i].path).exists();
+        if m != db.assets[i].missing {
+            db.assets[i].missing = m;
+            let rev = db.rev + 1;
+            db.assets[i].rev = rev;
+            let av = serde_json::to_value(&db.assets[i]).unwrap_or(json!({}));
+            emit(db, events, "asset", av);
+        }
+        if m {
+            missing += 1;
+        }
+    }
+    Ok(json!({"missing": missing}))
+}
+
+pub fn cmd_library_get(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    match db.assets.iter().find(|a| a.id == id) {
+        Some(a) => Ok(asset_view(db, a)),
+        None => Ok(Value::Null),
+    }
+}
+
+#[allow(dead_code)]
+pub fn copy_dir_files(_src: &Path, _dst: &PathBuf) {}

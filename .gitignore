@@ -1,0 +1,13 @@
+# Node
+node_modules/
+desktop/node_modules/
+desktop/dist/
+
+# Rust / Tauri
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Logs & divers
+*.log
+.DS_Store
+/tmp/

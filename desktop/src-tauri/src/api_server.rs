@@ -1,0 +1,552 @@
+use crate::jobs::{emit, new_id};
+use crate::models::*;
+use crate::store::*;
+use axum::extract::{Path as AxPath, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+
+pub struct ApiCtx {
+    pub db: Arc<tokio::sync::Mutex<Db>>,
+    pub paths: AppPaths,
+    pub app: AppHandle,
+}
+
+pub async fn sync_api_server(app: &AppHandle, state: &AppState, enabled: bool, port: u16, access: &str) {
+    let access = access.to_string();
+    let mut handle = state.api_handle.lock().await;
+    if !enabled {
+        if let Some(h) = handle.take() {
+            h.abort();
+        }
+        state.api_listening.store(false, Ordering::Relaxed);
+        state.api_port_bound.store(0, Ordering::Relaxed);
+        return;
+    }
+    let cur_port = state.api_port_bound.load(Ordering::Relaxed);
+    if state.api_listening.load(Ordering::Relaxed) && cur_port == port {
+        return;
+    }
+    if let Some(h) = handle.take() {
+        h.abort();
+    }
+    state.api_listening.store(false, Ordering::Relaxed);
+    let bind_addr = if access == "lan" { "0.0.0.0" } else { "127.0.0.1" };
+    let addr = format!("{}:{}", bind_addr, port);
+    match tokio::net::TcpListener::bind(&addr).await {
+        Ok(listener) => {
+            let ctx = Arc::new(ApiCtx { db: state.db.clone(), paths: state.paths.clone(), app: app.clone() });
+            let router = build_router(ctx);
+            let h = tauri::async_runtime::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            *handle = Some(h);
+            state.api_listening.store(true, Ordering::Relaxed);
+            state.api_port_bound.store(port, Ordering::Relaxed);
+        }
+        Err(_) => {
+            state.api_listening.store(false, Ordering::Relaxed);
+            state.api_port_bound.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+fn build_router(ctx: Arc<ApiCtx>) -> Router {
+    Router::new()
+        .route("/v1/openapi.json", get(openapi))
+        .route("/v1/status", get(status))
+        .route("/v1/jobs", get(list_jobs).post(create_job))
+        .route("/v1/jobs/{id}", get(get_job))
+        .route("/v1/jobs/{id}/cancel", post(cancel_job))
+        .route("/v1/chat", post(create_chat))
+        .route("/v1/employees", get(list_employees))
+        .route("/v1/tasks", get(list_tasks).post(assign_task))
+        .route("/mcp", post(mcp))
+        .with_state(ctx)
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let h = headers.get("authorization")?.to_str().ok()?;
+    let rest = h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer "))?;
+    Some(rest.trim().to_string())
+}
+
+fn hash_token(token: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(token.as_bytes());
+    hex::encode(h.finalize())
+}
+
+async fn log_request(ctx: &ApiCtx, key_name: Option<String>, method: &str, route: &str, status: u16) {
+    let mut db = ctx.db.lock().await;
+    db.next_api_log_seq += 1;
+    let seq = db.next_api_log_seq;
+    db.api_requests.push(ApiRequestRec {
+        seq,
+        ts: now_ms(),
+        key_name,
+        method: method.to_string(),
+        route: route.to_string(),
+        status,
+        duration_ms: 0,
+        code: None,
+        ip_masked: Some("127.0.0.1".into()),
+        via: "local".into(),
+    });
+    if db.api_requests.len() > 20000 {
+        let excess = db.api_requests.len() - 20000;
+        db.api_requests.drain(0..excess);
+    }
+}
+
+async fn auth(ctx: &ApiCtx, headers: &HeaderMap, method: &str, route: &str, need: &str) -> Result<String, Response> {
+    let Some(token) = bearer(headers) else {
+        log_request(ctx, None, method, route, 401).await;
+        return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "missing_api_key", "message": "Cần khoá API (Authorization: Bearer wsk_…)"}))).into_response());
+    };
+    let hash = hash_token(&token);
+    let mut db = ctx.db.lock().await;
+    let key = db.api_keys.iter().find(|k| k.token_sha256 == hash && k.revoked_at.is_none()).cloned();
+    let Some(key) = key else {
+        drop(db);
+        log_request(ctx, None, method, route, 401).await;
+        return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "invalid_api_key", "message": "Khoá API không hợp lệ"}))).into_response());
+    };
+    let allowed = match need {
+        "read" => matches!(key.scope.as_str(), "read" | "generate" | "staff"),
+        "generate" => matches!(key.scope.as_str(), "generate" | "staff"),
+        "staff" => key.scope == "staff",
+        _ => true,
+    };
+    if !allowed {
+        drop(db);
+        log_request(ctx, Some(key.name.clone()), method, route, 403).await;
+        return Err((StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Khoá API không đủ quyền"}))).into_response());
+    }
+    if let Some(k) = db.api_keys.iter_mut().find(|k| k.id == key.id) {
+        k.last_used_at = Some(now_ms());
+    }
+    let _ = &ctx.paths;
+    drop(db);
+    Ok(key.name)
+}
+
+async fn openapi() -> Json<Value> {
+    Json(json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Wroom API", "version": env!("CARGO_PKG_VERSION"), "description": "Local REST API of Wroom — AI agent bridge that works with Muse."},
+        "servers": [{"url": "http://127.0.0.1:47821"}],
+        "paths": {
+            "/v1/status": {"get": {"summary": "Status of accounts, queue and employees"}},
+            "/v1/jobs": {"get": {"summary": "List jobs"}, "post": {"summary": "Create an image or video job"}},
+            "/v1/jobs/{id}": {"get": {"summary": "Read one job"}},
+            "/v1/jobs/{id}/cancel": {"post": {"summary": "Cancel a job"}},
+            "/v1/chat": {"post": {"summary": "Ask a Hỏi đáp (chat) question"}},
+            "/v1/employees": {"get": {"summary": "List employees"}},
+            "/v1/tasks": {"get": {"summary": "List tasks"}, "post": {"summary": "Assign a task"}},
+            "/mcp": {"post": {"summary": "MCP endpoint (JSON-RPC)"}}
+        },
+        "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}}
+    }))
+}
+
+async fn status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/status", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let db = ctx.db.lock().await;
+    let accounts: Vec<Value> = db.accounts.iter().map(|a| json!({"id": a.id, "alias": a.alias, "state": a.state})).collect();
+    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count();
+    let body = json!({
+        "service": BRAND_ID,
+        "version": env!("CARGO_PKG_VERSION"),
+        "accounts": accounts,
+        "jobs": {"unfinished": unfinished},
+        "employees": db.employees.len(),
+        "api": {"listening": true, "port": db.settings.api_port}
+    });
+    drop(db);
+    log_request(&ctx, Some(key), "GET", "/v1/status", 200).await;
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+async fn list_jobs(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/jobs", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let db = ctx.db.lock().await;
+    let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(20).clamp(1, 100);
+    let mut jobs: Vec<&Job> = db.jobs.iter().filter(|j| q.get("state").map(|s| &j.state == s).unwrap_or(true)).collect();
+    jobs.sort_by(|a, b| b.seq.cmp(&a.seq));
+    let items: Vec<Value> = jobs.into_iter().take(limit).map(job_public).collect();
+    drop(db);
+    log_request(&ctx, Some(key), "GET", "/v1/jobs", 200).await;
+    (StatusCode::OK, Json(json!({"items": items, "total": items.len()}))).into_response()
+}
+
+async fn create_job_internal(ctx: &ApiCtx, key_name: &str, kind: &str, prompt: &str, account: &str, request_id: Option<String>, reference_ids: Vec<String>) -> Result<Value, (StatusCode, Json<Value>)> {
+    if prompt.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": "Thiếu prompt"}))));
+    }
+    let mut db = ctx.db.lock().await;
+    let mut events = Vec::new();
+    db.next_job_seq += 1;
+    let mut j = Job::new(db.next_job_seq, kind, if reference_ids.is_empty() { "text" } else { "reference" }, prompt, account, reference_ids, request_id, None, None);
+    j.api_key_id = None;
+    let rev = db.bump();
+    j.rev = rev;
+    db.jobs.push(j.clone());
+    let mut payload = serde_json::to_value(&j).unwrap_or(json!({}));
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("createdBy".into(), json!(key_name));
+    }
+    emit(&mut db, &mut events, "job", payload);
+    save_db(&ctx.paths, &db);
+    drop(db);
+    if !events.is_empty() {
+        let _ = ctx.app.emit("muse:events", &events);
+    }
+    Ok(job_public(&j))
+}
+
+async fn create_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/jobs", "generate").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("image");
+    let kind = if kind == "video" { "video" } else { "image" };
+    let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+    let account = body.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
+    let request_id = body.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let reference_ids: Vec<String> = body.get("reference_ids").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    match create_job_internal(&ctx, &key, kind, prompt, account, request_id, reference_ids).await {
+        Ok(j) => {
+            log_request(&ctx, Some(key), "POST", "/v1/jobs", 201).await;
+            (StatusCode::CREATED, Json(j)).into_response()
+        }
+        Err((code, json)) => {
+            log_request(&ctx, Some(key), "POST", "/v1/jobs", code.as_u16()).await;
+            (code, json).into_response()
+        }
+    }
+}
+
+async fn get_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/jobs/{id}", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let db = ctx.db.lock().await;
+    match db.jobs.iter().find(|j| j.id == id) {
+        Some(j) => {
+            let mut v = job_public(j);
+            if let Some(o) = v.as_object_mut() {
+                let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+                o.insert("assets".into(), Value::Array(assets));
+            }
+            drop(db);
+            log_request(&ctx, Some(key), "GET", "/v1/jobs/{id}", 200).await;
+            (StatusCode::OK, Json(v)).into_response()
+        }
+        None => {
+            drop(db);
+            log_request(&ctx, Some(key), "GET", "/v1/jobs/{id}", 404).await;
+            (StatusCode::NOT_FOUND, Json(json!({"error": "not_found", "message": "Không còn lượt này"}))).into_response()
+        }
+    }
+}
+
+async fn cancel_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/jobs/{id}/cancel", "generate").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let mut db = ctx.db.lock().await;
+    let Some(j) = db.jobs.iter_mut().find(|j| j.id == id) else {
+        drop(db);
+        log_request(&ctx, Some(key), "POST", "/v1/jobs/{id}/cancel", 404).await;
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response();
+    };
+    if !is_job_terminal(&j.state) {
+        j.state = "cancelled".into();
+        j.completed_at = Some(now_ms());
+        j.updated_at = now_ms();
+    }
+    let jc = j.clone();
+    let mut events = Vec::new();
+    let mut payload = serde_json::to_value(&jc).unwrap_or(json!({}));
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("rev".into(), json!(db.rev + 1));
+    }
+    emit(&mut db, &mut events, "job", payload);
+    save_db(&ctx.paths, &db);
+    drop(db);
+    if !events.is_empty() {
+        let _ = ctx.app.emit("muse:events", &events);
+    }
+    log_request(&ctx, Some(key), "POST", "/v1/jobs/{id}/cancel", 200).await;
+    (StatusCode::OK, Json(job_public(&jc))).into_response()
+}
+
+async fn create_chat(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/chat", "generate").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+    let account = body.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
+    let request_id = body.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let reference_ids: Vec<String> = body.get("reference_ids").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let conversation_id = body.get("conversation_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+    if prompt.trim().is_empty() {
+        log_request(&ctx, Some(key), "POST", "/v1/chat", 400).await;
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": "Thiếu prompt"}))).into_response();
+    }
+    let mut db = ctx.db.lock().await;
+    let mut events = Vec::new();
+    db.next_job_seq += 1;
+    let mut j = Job::new(db.next_job_seq, "chat", if reference_ids.is_empty() { "text" } else { "reference" }, prompt, account, reference_ids, request_id, None, None);
+    if let Some(c) = conversation_id {
+        j.conversation_id = Some(c);
+    }
+    let rev = db.bump();
+    j.rev = rev;
+    db.jobs.push(j.clone());
+    let mut payload = serde_json::to_value(&j).unwrap_or(json!({}));
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("createdBy".into(), json!(key));
+    }
+    emit(&mut db, &mut events, "job", payload);
+    save_db(&ctx.paths, &db);
+    drop(db);
+    if !events.is_empty() {
+        let _ = ctx.app.emit("muse:events", &events);
+    }
+    log_request(&ctx, Some(key), "POST", "/v1/chat", 201).await;
+    (StatusCode::CREATED, Json(job_public(&j))).into_response()
+}
+
+async fn list_employees(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/employees", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let db = ctx.db.lock().await;
+    let items: Vec<Value> = db.employees.iter().map(|e| employee_view(&db, &ctx.paths, e)).collect();
+    drop(db);
+    log_request(&ctx, Some(key), "GET", "/v1/employees", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn list_tasks(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/tasks", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let mut input = json!({});
+    if let Some(e) = q.get("employee") {
+        input["employee"] = json!(e);
+    }
+    if let Some(limit) = q.get("limit").and_then(|v| v.parse::<i64>().ok()) {
+        input["limit"] = json!(limit);
+    }
+    let db = ctx.db.lock().await;
+    let res = crate::staff::cmd_task_list(&db, &input).unwrap_or_else(|_| json!({"items": [], "next": null}));
+    drop(db);
+    log_request(&ctx, Some(key), "GET", "/v1/tasks", 200).await;
+    (StatusCode::OK, Json(res)).into_response()
+}
+
+async fn assign_task(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/tasks", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let employee = body.get("employee").and_then(|v| v.as_str()).unwrap_or("");
+    let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+    let title = body.get("title").and_then(|v| v.as_str());
+    let request_id = body.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("api:{}:{}", key, new_id("", 10)));
+    let input = json!({"employee": employee, "prompt": prompt, "title": title, "clientRequestId": request_id});
+    let mut db = ctx.db.lock().await;
+    let mut events = Vec::new();
+    match crate::staff::cmd_task_assign(&mut db, &mut events, &input) {
+        Ok(t) => {
+            save_db(&ctx.paths, &db);
+            drop(db);
+            if !events.is_empty() {
+                let _ = ctx.app.emit("muse:events", &events);
+            }
+            log_request(&ctx, Some(key), "POST", "/v1/tasks", 201).await;
+            (StatusCode::CREATED, Json(t)).into_response()
+        }
+        Err(e) => {
+            drop(db);
+            log_request(&ctx, Some(key), "POST", "/v1/tasks", 400).await;
+            (StatusCode::BAD_REQUEST, Json(json!({"error": e.code, "message": e.message}))).into_response()
+        }
+    }
+}
+
+fn mcp_tools() -> Value {
+    json!([
+        {"name": "wroom_status", "description": "Check Wroom status: accounts, queue, employees.", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "wroom_generate", "description": "Create an image or video job.", "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}, "kind": {"type": "string", "enum": ["image", "video"]}, "account": {"type": "string"}, "request_id": {"type": "string"}}, "required": ["prompt"]}},
+        {"name": "wroom_chat", "description": "Ask a Hỏi đáp question.", "inputSchema": {"type": "object", "properties": {"prompt": {"type": "string"}, "account": {"type": "string"}, "request_id": {"type": "string"}}, "required": ["prompt"]}},
+        {"name": "wroom_get_job", "description": "Read one job by id.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+        {"name": "wroom_list_jobs", "description": "List recent jobs.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}}}},
+        {"name": "wroom_cancel_job", "description": "Cancel a job by id.", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+        {"name": "wroom_list_employees", "description": "List employees.", "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "wroom_assign_task", "description": "Assign a task to an employee.", "inputSchema": {"type": "object", "properties": {"employee": {"type": "string"}, "prompt": {"type": "string"}, "title": {"type": "string"}}, "required": ["employee", "prompt"]}}
+    ])
+}
+
+async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/mcp", "generate").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let params = body.get("params").cloned().unwrap_or(json!({}));
+    let version = env!("CARGO_PKG_VERSION");
+    let result: Result<Value, (i64, String)> = match method.as_str() {
+        "initialize" => Ok(json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "wroom", "version": version}
+        })),
+        "notifications/initialized" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": mcp_tools()})),
+        "ping" => Ok(json!({})),
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match name {
+                "wroom_status" => {
+                    let db = ctx.db.lock().await;
+                    let accounts: Vec<Value> = db.accounts.iter().map(|a| json!({"id": a.id, "alias": a.alias, "state": a.state})).collect();
+                    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count();
+                    Ok(json!({"content": [{"type": "text", "text": json!({"service": BRAND_ID, "version": version, "accounts": accounts, "unfinished": unfinished, "employees": db.employees.len()}).to_string()}], "isError": false}))
+                }
+                "wroom_generate" => {
+                    let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("image");
+                    let kind = if kind == "video" { "video" } else { "image" };
+                    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+                    let account = args.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
+                    let request_id = args.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    match create_job_internal(&ctx, &key, kind, prompt, account, request_id, vec![]).await {
+                        Ok(j) => Ok(json!({"content": [{"type": "text", "text": j.to_string()}], "isError": false})),
+                        Err((_, Json(e))) => Ok(json!({"content": [{"type": "text", "text": e.to_string()}], "isError": true})),
+                    }
+                }
+                "wroom_chat" => {
+                    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+                    let account = args.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
+                    let request_id = args.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    if prompt.trim().is_empty() {
+                        return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "prompt is required"}], "isError": true}}))).into_response();
+                    }
+                    let mut db = ctx.db.lock().await;
+                    let mut events = Vec::new();
+                    db.next_job_seq += 1;
+                    let mut j = Job::new(db.next_job_seq, "chat", "text", prompt, account, vec![], request_id, None, None);
+                    let rev = db.bump();
+                    j.rev = rev;
+                    db.jobs.push(j.clone());
+                    let payload = serde_json::to_value(&j).unwrap_or(json!({}));
+                    emit(&mut db, &mut events, "job", payload);
+                    save_db(&ctx.paths, &db);
+                    drop(db);
+                    if !events.is_empty() {
+                        let _ = ctx.app.emit("muse:events", &events);
+                    }
+                    Ok(json!({"content": [{"type": "text", "text": job_public(&j).to_string()}], "isError": false}))
+                }
+                "wroom_get_job" => {
+                    let job_id = args.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let db = ctx.db.lock().await;
+                    match db.jobs.iter().find(|j| j.id == job_id) {
+                        Some(j) => Ok(json!({"content": [{"type": "text", "text": job_public(j).to_string()}], "isError": false})),
+                        None => Ok(json!({"content": [{"type": "text", "text": "not found"}], "isError": true})),
+                    }
+                }
+                "wroom_list_jobs" => {
+                    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 100) as usize;
+                    let db = ctx.db.lock().await;
+                    let mut jobs: Vec<&Job> = db.jobs.iter().collect();
+                    jobs.sort_by(|a, b| b.seq.cmp(&a.seq));
+                    let items: Vec<Value> = jobs.into_iter().take(limit).map(job_public).collect();
+                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                }
+                "wroom_cancel_job" => {
+                    let job_id = args.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let mut db = ctx.db.lock().await;
+                    let found = db.jobs.iter().any(|j| j.id == job_id);
+                    if !found {
+                        return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "not found"}], "isError": true}}))).into_response();
+                    }
+                    let mut events = Vec::new();
+                    if let Some(j) = db.jobs.iter_mut().find(|j| j.id == job_id) {
+                        if !is_job_terminal(&j.state) {
+                            j.state = "cancelled".into();
+                            j.completed_at = Some(now_ms());
+                            j.updated_at = now_ms();
+                        }
+                    }
+                    let jc = db.jobs.iter().find(|j| j.id == job_id).cloned().unwrap();
+                    let payload = serde_json::to_value(&jc).unwrap_or(json!({}));
+                    emit(&mut db, &mut events, "job", payload);
+                    save_db(&ctx.paths, &db);
+                    drop(db);
+                    if !events.is_empty() {
+                        let _ = ctx.app.emit("muse:events", &events);
+                    }
+                    Ok(json!({"content": [{"type": "text", "text": job_public(&jc).to_string()}], "isError": false}))
+                }
+                "wroom_list_employees" => {
+                    let db = ctx.db.lock().await;
+                    let items: Vec<Value> = db.employees.iter().map(|e| employee_view(&db, &ctx.paths, e)).collect();
+                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                }
+                "wroom_assign_task" => {
+                    let employee = args.get("employee").and_then(|v| v.as_str()).unwrap_or("");
+                    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+                    let title = args.get("title").and_then(|v| v.as_str());
+                    let request_id = args.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("mcp:{}:{}", key, new_id("", 10)));
+                    let input = json!({"employee": employee, "prompt": prompt, "title": title, "clientRequestId": request_id});
+                    let mut db = ctx.db.lock().await;
+                    let mut events = Vec::new();
+                    match crate::staff::cmd_task_assign(&mut db, &mut events, &input) {
+                        Ok(t) => {
+                            save_db(&ctx.paths, &db);
+                            drop(db);
+                            if !events.is_empty() {
+                                let _ = ctx.app.emit("muse:events", &events);
+                            }
+                            Ok(json!({"content": [{"type": "text", "text": t.to_string()}], "isError": false}))
+                        }
+                        Err(e) => Ok(json!({"content": [{"type": "text", "text": e.message}], "isError": true})),
+                    }
+                }
+                other => Err((-32602, format!("unknown tool: {}", other))),
+            }
+        }
+        _ => Err((-32601, "Method not found".into())),
+    };
+    let _ = Method::POST;
+    log_request(&ctx, Some(key), "POST", "/mcp", 200).await;
+    match result {
+        Ok(r) => (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": r}))).into_response(),
+        Err((code, msg)) => (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}))).into_response(),
+    }
+}

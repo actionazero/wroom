@@ -1,0 +1,465 @@
+use crate::models::*;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct AppPaths {
+    pub data_dir: PathBuf,
+    pub db_file: PathBuf,
+    pub refs_dir: PathBuf,
+    pub thumbs_dir: PathBuf,
+    pub employees_dir: PathBuf,
+    pub profiles_dir: PathBuf,
+    pub logs_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn detect() -> Self {
+        let base = dirs::data_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".local/share"));
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let data_dir = base.join("wroom");
+        AppPaths {
+            db_file: data_dir.join("state.json"),
+            refs_dir: data_dir.join("refs"),
+            thumbs_dir: data_dir.join("thumbs"),
+            employees_dir: data_dir.join("employees"),
+            profiles_dir: data_dir.join("profiles"),
+            logs_dir: data_dir.join("logs"),
+            data_dir,
+        }
+    }
+
+    pub fn ensure(&self) {
+        for d in [&self.data_dir, &self.refs_dir, &self.thumbs_dir, &self.employees_dir, &self.profiles_dir, &self.logs_dir] {
+            let _ = fs::create_dir_all(d);
+        }
+    }
+
+    pub fn default_library_dir() -> String {
+        let pics = dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        pics.join("Wroom").to_string_lossy().to_string()
+    }
+
+    pub fn employee_files_dir(&self, id: &str) -> PathBuf {
+        self.employees_dir.join(id).join("files")
+    }
+
+    pub fn employee_snapshots_dir(&self, id: &str) -> PathBuf {
+        self.employees_dir.join(id).join("snapshots")
+    }
+}
+
+pub struct AppState {
+    pub db: std::sync::Arc<tokio::sync::Mutex<Db>>,
+    pub paths: AppPaths,
+    pub api_handle: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    pub api_listening: std::sync::atomic::AtomicBool,
+    pub api_port_bound: std::sync::atomic::AtomicU16,
+    pub logins: tokio::sync::Mutex<HashMap<String, Value>>,
+    pub started: std::time::Instant,
+}
+
+impl AppState {
+    pub fn load(paths: AppPaths) -> Self {
+        paths.ensure();
+        let mut db = fs::read_to_string(&paths.db_file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Db>(&s).ok())
+            .unwrap_or_else(|| {
+                let mut d = Db::new(AppPaths::default_library_dir());
+                d.rev = 1;
+                d
+            });
+        if db.settings.library_dir.is_empty() {
+            db.settings.library_dir = AppPaths::default_library_dir();
+        }
+        if !matches!(db.settings.language.as_str(), "fr" | "en") {
+            db.settings.language = "fr".into();
+        }
+        let _ = fs::create_dir_all(&db.settings.library_dir);
+        AppState {
+            db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
+            paths,
+            api_handle: tokio::sync::Mutex::new(None),
+            api_listening: std::sync::atomic::AtomicBool::new(false),
+            api_port_bound: std::sync::atomic::AtomicU16::new(0),
+            logins: tokio::sync::Mutex::new(HashMap::new()),
+            started: std::time::Instant::now(),
+        }
+    }
+}
+
+pub fn save_db(paths: &AppPaths, db: &Db) {
+    if let Ok(s) = serde_json::to_string(db) {
+        let tmp = paths.db_file.with_extension("json.tmp");
+        if fs::write(&tmp, s).is_ok() {
+            let _ = fs::rename(&tmp, &paths.db_file);
+        }
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+// ---------------------------------------------------------------- views
+
+pub fn account_view(db: &Db, a: &Account) -> Value {
+    let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
+    if let Some(o) = v.as_object_mut() {
+        let active_job = db.jobs.iter().find(|j| j.account_id.as_deref() == Some(a.id.as_str()) && is_job_running(&j.state));
+        o.insert("currentJobId".into(), json!(active_job.map(|j| j.id.clone())));
+        o.insert("currentSite".into(), json!(active_job.map(|_| "muse")));
+        o.insert("quotaReading".into(), json!(false));
+        o.insert("profileLoading".into(), json!(false));
+        let active_path = if a.exec_mode == "ui" {
+            "ui"
+        } else if a.exec_mode == "auto" || a.exec_mode == "http" {
+            "http"
+        } else {
+            "none"
+        };
+        let http_state = if a.exec_mode == "ui" { "off" } else { "unknown" };
+        o.insert(
+            "execution".into(),
+            json!({
+                "mode": a.exec_mode,
+                "activePath": active_path,
+                "httpState": http_state,
+                "reason": if a.exec_mode == "ui" { Some("mode_ui") } else { None::<&str> },
+                "since": null,
+                "nextProbeAt": null,
+                "runningHttp": 0,
+                "runningUi": 0,
+                "maxConcurrent": a.max_concurrent,
+                "uiMaxConcurrent": a.ui_max_concurrent,
+                "probing": false,
+                "failCount": 0
+            }),
+        );
+        if o.get("vibes").map(|x| x.is_null()).unwrap_or(true) {
+            o.insert("vibes".into(), default_vibes());
+        }
+    }
+    v
+}
+
+pub fn default_vibes() -> Value {
+    json!({
+        "enabled": false, "status": "off", "statusUntil": null, "note": null,
+        "identityMasked": null, "hasIdentity": false, "pendingIdentityMasked": null, "checkedAt": null
+    })
+}
+
+pub fn is_job_running(state: &str) -> bool {
+    matches!(state, "preparing" | "submitting" | "submitted" | "generating" | "downloading" | "download_retry" | "retry_wait")
+}
+
+pub fn is_job_terminal(state: &str) -> bool {
+    matches!(state, "completed" | "failed" | "cancelled")
+}
+
+pub fn batch_counts(db: &Db, batch_id: &str) -> BatchCounts {
+    let jobs: Vec<&Job> = db.jobs.iter().filter(|j| j.batch_id.as_deref() == Some(batch_id)).collect();
+    let mut c = BatchCounts::default();
+    c.total = jobs.len() as i64;
+    for j in &jobs {
+        match j.state.as_str() {
+            "completed" => c.completed += 1,
+            "failed" => c.failed += 1,
+            "cancelled" => c.cancelled += 1,
+            "needs_review" => c.review += 1,
+            "queued" | "held" => c.waiting += 1,
+            _ => c.running += 1,
+        }
+    }
+    c
+}
+
+pub fn batch_view(db: &Db, b: &Batch) -> Value {
+    let mut v = serde_json::to_value(b).unwrap_or_else(|_| json!({}));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("counts".into(), serde_json::to_value(batch_counts(db, &b.id)).unwrap_or(json!({})));
+    }
+    v
+}
+
+pub fn enabled_capabilities(accounts: &[Account]) -> Value {
+    let keys = ["image.text", "image.reference", "video.text", "video.reference", "chat.text", "muse.video.extend", "vibes.video.text", "vibes.video.reference", "vibes.video.extend"];
+    let mut m = Map::new();
+    for k in keys {
+        let verified = !k.starts_with("vibes.");
+        let any_account = k.starts_with("vibes.")
+            || accounts.is_empty()
+            || accounts.iter().any(|a| {
+                a.capabilities.get(k).and_then(|v| v.as_bool()).unwrap_or(true)
+            });
+        m.insert(k.into(), json!(verified && any_account));
+    }
+    Value::Object(m)
+}
+
+pub fn job_public(j: &Job) -> Value {
+    serde_json::to_value(j).unwrap_or_else(|_| json!({}))
+}
+
+pub fn job_detail_value(db: &Db, j: &Job) -> Value {
+    let mut v = job_public(j);
+    if let Some(o) = v.as_object_mut() {
+        let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id && a.trashed_at.is_none()).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+        o.insert("assets".into(), Value::Array(assets));
+        let refs: Vec<Value> = db
+            .refs
+            .iter()
+            .filter(|r| j.reference_ids.contains(&r.id))
+            .map(|r| ref_view(r, None, None))
+            .collect();
+        o.insert("references".into(), Value::Array(refs));
+    }
+    v
+}
+
+pub fn ref_view(r: &ReferenceRec, name: Option<String>, duration_ms: Option<i64>) -> Value {
+    let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("url".into(), json!(format!("wroom-media://ref/{}", r.id)));
+        o.insert("name".into(), json!(name.or_else(|| r.filename.clone()).unwrap_or_else(|| Path::new(&r.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())));
+        o.insert("durationMs".into(), json!(duration_ms));
+    }
+    v
+}
+
+pub fn list_employee_files(paths: &AppPaths, id: &str) -> Vec<FileRef> {
+    let root = paths.employee_files_dir(id);
+    let mut out = Vec::new();
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<FileRef>) {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(root, &p, out);
+                } else if p.is_file() {
+                    if let Ok(bytes) = fs::read(&p) {
+                        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                        out.push(FileRef { path: rel, sha256: sha256_hex(&bytes), size: bytes.len() as i64 });
+                    }
+                }
+            }
+        }
+    }
+    walk(&root, &root, &mut out);
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+pub fn employee_view(db: &Db, paths: &AppPaths, e: &EmployeeRec) -> Value {
+    let files = list_employee_files(paths, &e.id);
+    let total: i64 = files.iter().map(|f| f.size).sum();
+    let account_alias = e.account_id.as_ref().and_then(|id| db.accounts.iter().find(|a| &a.id == id)).map(|a| a.alias.clone());
+    let tasks: Vec<&Task> = db.tasks.iter().filter(|t| t.employee_id == e.id).collect();
+    let open: Vec<&&Task> = tasks.iter().filter(|t| matches!(t.state.as_str(), "queued" | "running" | "waiting_account")).collect();
+    let running = open.iter().filter(|t| t.state == "running").count() as i64;
+    let current = open.first().map(|t| json!({"code": t.code, "title": t.title, "state": t.state}));
+    let status = if running > 0 {
+        "working"
+    } else if e.account_id.is_none() {
+        "needs_account"
+    } else {
+        "idle"
+    };
+    let mut v = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("status".into(), json!(status));
+        o.insert("accountAlias".into(), json!(account_alias));
+        o.insert("fileCount".into(), json!(files.len()));
+        o.insert("totalBytes".into(), json!(total));
+        o.insert("currentTask".into(), current.unwrap_or(Value::Null));
+        o.insert("openTasks".into(), json!(open.len()));
+        o.insert("runningTasks".into(), json!(running));
+        o.insert("accountTrouble".into(), Value::Null);
+        o.insert("progress".into(), Value::Null);
+        o.insert("suggestion".into(), Value::Null);
+    }
+    v
+}
+
+pub fn api_key_view(k: &ApiKeyRec) -> Value {
+    let prefix = if k.id.len() >= 8 { format!("{}{}", API_KEY_PREFIX, &k.id[..8]) } else { format!("{}{}", API_KEY_PREFIX, k.id) };
+    json!({
+        "id": k.id, "name": k.name, "scope": k.scope, "prefix": prefix,
+        "createdAt": k.created_at, "lastUsedAt": k.last_used_at, "revokedAt": k.revoked_at
+    })
+}
+
+pub fn api_status_value(db: &Db, listening: bool, port_bound: u16, error: Option<String>) -> Value {
+    let s = &db.settings;
+    let port = if port_bound != 0 { port_bound } else { s.api_port };
+    let active_keys: Vec<Value> = db.api_keys.iter().filter(|k| k.revoked_at.is_none()).map(api_key_view).collect();
+    let local_url = if listening { Some(format!("http://127.0.0.1:{}", s.api_port)) } else { None };
+    let urls = if listening {
+        vec![json!({"via": "local", "url": format!("http://127.0.0.1:{}/v1", s.api_port), "online": true, "internet": false})]
+    } else {
+        vec![]
+    };
+    let lan_urls: Vec<String> = if listening && s.api_access == "lan" { vec![format!("http://127.0.0.1:{}/v1", s.api_port)] } else { vec![] };
+    json!({
+        "enabled": s.api_enabled,
+        "port": s.api_port,
+        "access": s.api_access,
+        "listening": listening,
+        "localUrl": local_url,
+        "lanUrls": lan_urls,
+        "error": error,
+        "suggestedPort": null,
+        "namedHost": s.api_named_host,
+        "tunnel": { "state": "off", "progress": null, "url": null, "error": null, "since": null, "attempt": 0, "hasToken": false },
+        "domain": {
+            "enabled": s.api_domain_enabled, "host": s.api_domain_host, "proxy": s.api_domain_proxy,
+            "state": "off", "progress": null, "url": null, "error": null,
+            "steps": {
+                "dns": {"state": "skip", "detail": null}, "port": {"state": "skip", "detail": null},
+                "cert": {"state": "skip", "detail": null}, "app": {"state": "skip", "detail": null}
+            },
+            "notes": [], "publicIp": null, "dnsIps": [], "checkedAt": null, "lastOnlineAt": null,
+            "attempt": 0, "caddyPath": null
+        },
+        "urls": urls,
+        "keys": active_keys,
+        "oauth": { "pending": [], "clients": [] }
+    })
+}
+
+pub fn update_status_value(current: &str) -> Value {
+    json!({
+        "current": current,
+        "autoCheck": true,
+        "checking": false,
+        "checkedAt": null,
+        "error": null,
+        "latest": null,
+        "available": false,
+        "installable": false,
+        "download": { "state": "idle", "received": 0, "total": 0, "error": null },
+        "rollback": { "ok": false, "version": null, "reason": "none" },
+        "justUpdated": null
+    })
+}
+
+pub fn engine_status(db: &Db) -> Value {
+    json!({
+        "connected": true,
+        "uiChangedKinds": db.ui_changed_kinds,
+        "vibesUiChanged": false,
+        "diskFreeBytes": null,
+        "diskState": "ok",
+        "gpuCompositing": true,
+        "osTransparency": true,
+        "osReducedMotion": false,
+        "version": env!("CARGO_PKG_VERSION"),
+        "bridge": {
+            "httpEnabled": db.settings.bridge_http_enabled,
+            "compat": "unknown",
+            "lastCheckAt": null,
+            "lastCheckOk": null,
+            "results": [],
+            "checking": false
+        },
+        "secretStore": { "level": "plain", "backend": "file", "unreadable": 0 }
+    })
+}
+
+pub fn build_snapshot(db: &Db, paths: &AppPaths, api_listening: bool, api_port: u16, api_error: Option<String>) -> Value {
+    let accounts: Vec<Value> = db.accounts.iter().map(|a| account_view(db, a)).collect();
+    let proxies: Vec<Value> = db.proxies.iter().map(|p| serde_json::to_value(p).unwrap_or(json!({}))).collect();
+    let batches: Vec<Value> = db.batches.iter().map(|b| batch_view(db, b)).collect();
+    let mut chains: Vec<&ExtendChain> = db.chains.iter().collect();
+    chains.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    let chains: Vec<Value> = chains.into_iter().take(200).map(|c| serde_json::to_value(c).unwrap_or(json!({}))).collect();
+    let employees: Vec<Value> = db.employees.iter().map(|e| employee_view(db, paths, e)).collect();
+    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count() as i64;
+    let review = db.jobs.iter().filter(|j| j.state == "needs_review").count() as i64;
+    let failed_unseen = db.jobs.iter().filter(|j| j.state == "failed" && !j.seen).count() as i64;
+    let mut busy = Map::new();
+    for j in &db.jobs {
+        if j.kind == "chat" && !is_job_terminal(&j.state) {
+            if let Some(cid) = &j.conversation_id {
+                busy.insert(cid.clone(), json!(j.id));
+            }
+        }
+    }
+    json!({
+        "accounts": accounts,
+        "proxies": proxies,
+        "batches": batches,
+        "settings": db.settings,
+        "engine": engine_status(db),
+        "capabilities": enabled_capabilities(&db.accounts),
+        "counts": { "unfinished": unfinished, "review": review, "failedUnseen": failed_unseen },
+        "chains": chains,
+        "recovered": null,
+        "api": api_status_value(db, api_listening, api_port, api_error),
+        "update": update_status_value(env!("CARGO_PKG_VERSION")),
+        "busyConversations": Value::Object(busy),
+        "employees": employees,
+        "rev": db.rev
+    })
+}
+
+// ---------------------------------------------------------------- employee profile files helpers
+
+/// Validates a profile-relative path (no traversal, no control chars).
+pub fn safe_rel_path(p: &str) -> Result<String, CmdError> {
+    if p.is_empty() || p.len() > 512 || p.starts_with('/') || p.contains('\\') || p.chars().any(|c| c.is_control()) {
+        return Err(CmdError::validation("Đường dẫn không hợp lệ"));
+    }
+    for seg in p.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(CmdError::validation("Đường dẫn không hợp lệ"));
+        }
+    }
+    Ok(p.to_string())
+}
+
+pub fn profile_group(path: &str) -> Option<&'static str> {
+    const HOME: [&str; 8] = ["IDENTITY.md", "SOUL.md", "MEMORY.md", "USER.md", "AGENTS.md", "TOOLS.md", "HEARTBEAT.md", "PROACTIVE_PREFERENCES.md"];
+    if HOME.contains(&path) {
+        return Some("home");
+    }
+    if path.starts_with("memory/") {
+        return Some("memory");
+    }
+    if path.starts_with("workspace/custom-skills/") {
+        return Some("skills");
+    }
+    if path == "config/skills.yaml" || path == "config/home.yaml" {
+        return Some("config");
+    }
+    None
+}
+
+pub fn read_employee_file(paths: &AppPaths, id: &str, rel: &str) -> Result<Vec<u8>, CmdError> {
+    let rel = safe_rel_path(rel)?;
+    let p = paths.employee_files_dir(id).join(&rel);
+    fs::read(&p).map_err(|_| CmdError::not_found("Không còn tệp này"))
+}
+
+pub fn write_employee_file_bytes(paths: &AppPaths, id: &str, rel: &str, bytes: &[u8]) -> Result<(), CmdError> {
+    let rel = safe_rel_path(rel)?;
+    let p = paths.employee_files_dir(id).join(&rel);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| CmdError::internal(format!("Không ghi được tệp: {e}")))?;
+    }
+    fs::write(&p, bytes).map_err(|e| CmdError::internal(format!("Không ghi được tệp: {e}")))?;
+    Ok(())
+}
+
+pub fn keys_in_map(m: &HashMap<String, Value>) -> Vec<String> {
+    let mut k: Vec<String> = m.keys().cloned().collect();
+    k.sort();
+    k
+}
