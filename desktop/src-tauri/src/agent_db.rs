@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, goal TEXT NOT NULL,
   status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'ui',
   provider_id TEXT, model TEXT, reply_to TEXT, origin TEXT,
+  reasoning_effort TEXT,
   plan TEXT, result TEXT, error TEXT, steps INTEGER NOT NULL DEFAULT 0,
   tokens INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, ended_at INTEGER
@@ -195,6 +196,20 @@ CREATE TABLE IF NOT EXISTS ideas (
         if version < 3 {
             // Spaces and ideas tables are created above via CREATE TABLE IF NOT EXISTS.
             let _ = conn.execute_batch("PRAGMA user_version = 3;");
+        }
+        if version < 4 {
+            let has_effort = conn
+                .prepare("PRAGMA table_info(runs)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).any(|c| c == "reasoning_effort"))
+                })
+                .unwrap_or(false);
+            if !has_effort {
+                let _ = conn.execute("ALTER TABLE runs ADD COLUMN reasoning_effort TEXT", []);
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 4;");
         }
         #[cfg(unix)]
         {
@@ -396,12 +411,13 @@ CREATE TABLE IF NOT EXISTS ideas (
         model: Option<&str>,
         reply_to: Option<&Value>,
         origin: Option<&str>,
+        reasoning_effort: Option<&str>,
     ) -> Result<String, String> {
         let id = format!("run_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let conn = self.conn()?;
         conn.execute(
-            "INSERT INTO runs(id,session_id,goal,status,source,provider_id,model,reply_to,origin,created_at) VALUES(?1,?2,?3,'running',?4,?5,?6,?7,?8,?9)",
-            params![id, session_id, goal, source, provider_id, model, reply_to.map(sv), origin, now_ms()],
+            "INSERT INTO runs(id,session_id,goal,status,source,provider_id,model,reply_to,origin,reasoning_effort,created_at) VALUES(?1,?2,?3,'running',?4,?5,?6,?7,?8,?9,?10)",
+            params![ id, session_id, goal, source, provider_id, model, reply_to.map(sv), origin, reasoning_effort, now_ms()],
         )
         .map_err(|e| e.to_string())?;
         Ok(id)
@@ -467,7 +483,7 @@ CREATE TABLE IF NOT EXISTS ideas (
 
     pub fn run_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,tokens,created_at,ended_at FROM runs WHERE id=?1", params![id], |r| {
+        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort FROM runs WHERE id=?1", params![id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "sessionId": r.get::<_, String>(1)?, "goal": r.get::<_, String>(2)?,
                 "status": r.get::<_, String>(3)?, "source": r.get::<_, String>(4)?,
@@ -475,7 +491,8 @@ CREATE TABLE IF NOT EXISTS ideas (
                 "replyTo": r.get::<_, Option<String>>(7)?.map(parse).unwrap_or(Value::Null),
                 "origin": r.get::<_, Option<String>>(8)?, "plan": r.get::<_, Option<String>>(9)?.map(parse).unwrap_or(Value::Null),
                 "result": r.get::<_, Option<String>>(10)?, "error": r.get::<_, Option<String>>(11)?,
-                "steps": r.get::<_, i64>(12)?, "tokens": r.get::<_, i64>(13)?, "createdAt": r.get::<_, i64>(14)?, "endedAt": r.get::<_, Option<i64>>(15)?
+                "steps": r.get::<_, i64>(12)?, "tokens": r.get::<_, i64>(13)?, "createdAt": r.get::<_, i64>(14)?, "endedAt": r.get::<_, Option<i64>>(15)?,
+                "reasoningEffort": r.get::<_, Option<String>>(16)?
             }))
         }).optional().ok().flatten()
     }
@@ -489,7 +506,7 @@ CREATE TABLE IF NOT EXISTS ideas (
         let conn = self.conn()?;
         let limit = limit.clamp(1, 200);
         let mut stmt = conn
-            .prepare("SELECT id,session_id,goal,status,source,provider_id,model,origin,plan,result,error,steps,tokens,created_at,ended_at FROM runs WHERE (?1 IS NULL OR session_id=?1) AND (?2=0 OR status='running') ORDER BY created_at DESC LIMIT ?3")
+            .prepare("SELECT id,session_id,goal,status,source,provider_id,model,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort FROM runs WHERE (?1 IS NULL OR session_id=?1) AND (?2=0 OR status='running') ORDER BY created_at DESC LIMIT ?3")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![session_id, if active_only { 1 } else { 0 }, limit], |r| {
@@ -499,7 +516,8 @@ CREATE TABLE IF NOT EXISTS ideas (
                     "providerId": r.get::<_, Option<String>>(5)?, "model": r.get::<_, Option<String>>(6)?,
                     "origin": r.get::<_, Option<String>>(7)?, "plan": r.get::<_, Option<String>>(8)?.map(parse).unwrap_or(Value::Null),
                     "result": r.get::<_, Option<String>>(9)?, "error": r.get::<_, Option<String>>(10)?,
-                    "steps": r.get::<_, i64>(11)?, "tokens": r.get::<_, i64>(12)?, "createdAt": r.get::<_, i64>(13)?, "endedAt": r.get::<_, Option<i64>>(14)?
+                    "steps": r.get::<_, i64>(11)?, "tokens": r.get::<_, i64>(12)?, "createdAt": r.get::<_, i64>(13)?, "endedAt": r.get::<_, Option<i64>>(14)?,
+                    "reasoningEffort": r.get::<_, Option<String>>(15)?
                 }))
             })
             .map_err(|e| e.to_string())?;
@@ -1284,7 +1302,7 @@ mod tests {
         let store = temp_store("crud");
         let sid = store.session_create("Ma session", None).unwrap();
         let rid = store
-            .run_create(&sid, "Objectif", "ui", None, None, None, None)
+            .run_create(&sid, "Objectif", "ui", None, None, None, None, None)
             .unwrap();
         store
             .message_add(&sid, Some(&rid), "user", "bonjour", None, None, None)

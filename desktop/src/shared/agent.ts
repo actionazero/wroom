@@ -44,6 +44,7 @@ export interface AgentRun {
   result?: string | null;
   error?: string | null;
   steps: number;
+  reasoningEffort?: string | null;
   createdAt: number;
   endedAt?: number | null;
 }
@@ -184,6 +185,7 @@ export interface AgentSettings {
   notifyPush: boolean;
   notifyTelegram: boolean;
   notifyWhatsapp: boolean;
+  reasoningEffort: string;
   inboundWebhookSecret: string;
 }
 

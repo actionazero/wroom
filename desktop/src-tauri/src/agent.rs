@@ -88,6 +88,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "notifyPush": kv_bool(store, "notifyPush", true),
         "notifyTelegram": kv_bool(store, "notifyTelegram", false),
         "notifyWhatsapp": kv_bool(store, "notifyWhatsapp", false),
+        "reasoningEffort": kv_str(store, "reasoningEffort", "auto"),
         "inboundWebhookSecret": inbound_secret(store),
     })
 }
@@ -201,7 +202,7 @@ pub async fn reflect_memory(
         json!({"role": "user", "content": prompt}),
     ];
     let (reply, _label, _model) =
-        crate::agent_llm::chat_with_tools(providers, None, None, &msgs, &[]).await?;
+        crate::agent_llm::chat_with_tools(providers, None, None, None, &msgs, &[]).await?;
     let existing: Vec<String> = store
         .memories_all()
         .iter()
@@ -516,6 +517,18 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
     let model = input.get("model").and_then(|v| v.as_str());
     let reply_to = input.get("replyTo").filter(|v| !v.is_null());
     let origin = input.get("origin").and_then(|v| v.as_str());
+    let requested_effort = input
+        .get("reasoningEffort")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| matches!(s.as_str(), "auto" | "low" | "medium" | "high"));
+    let effort_setting =
+        requested_effort.unwrap_or_else(|| kv_str(&store, "reasoningEffort", "auto"));
+    let run_effort = if matches!(effort_setting.as_str(), "low" | "medium" | "high") {
+        Some(effort_setting.as_str())
+    } else {
+        None
+    };
     let run_id = store.run_create(
         &session_id,
         &prompt,
@@ -524,6 +537,7 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
         model,
         reply_to,
         origin,
+        run_effort,
     )?;
     let run = store.run_get(&run_id).unwrap_or(Value::Null);
     emit_agent(
@@ -567,6 +581,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     let employee_id = session["employeeId"].as_str().map(|s| s.to_string());
     let provider_id = run["providerId"].as_str().map(|s| s.to_string());
     let mut model = run["model"].as_str().map(|s| s.to_string());
+    let reasoning_effort = run["reasoningEffort"].as_str().map(|s| s.to_string());
 
     let user_msg =
         json!({"role": "user", "content": goal, "sessionId": session_id, "runId": run_id});
@@ -628,7 +643,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             );
         };
         let reply = tokio::select! {
-            r = crate::agent_llm::chat_with_tools_stream(&providers, provider_id.as_deref(), model.as_deref(), &llm_messages, &tool_specs, &on_delta) => r,
+            r = crate::agent_llm::chat_with_tools_stream(&providers, provider_id.as_deref(), model.as_deref(), reasoning_effort.as_deref(), &llm_messages, &tool_specs, &on_delta) => r,
             _ = wait_cancelled(cancel_rx.clone()) => {
                 cancelled = true;
                 break;
@@ -1052,6 +1067,12 @@ pub async fn run_employee_loop(
         messages.push(json!({"role": "system", "content": guidance}));
     }
     let max_steps = kv_i64(&store, "maxSteps", 12).clamp(1, 40);
+    let effort_setting = kv_str(&store, "reasoningEffort", "auto");
+    let reasoning_effort = if matches!(effort_setting.as_str(), "low" | "medium" | "high") {
+        Some(effort_setting.as_str())
+    } else {
+        None
+    };
     let audit_ref = format!("task:{}", job.id);
     for _ in 0..max_steps {
         {
@@ -1062,9 +1083,15 @@ pub async fn run_employee_loop(
                 }
             }
         }
-        let (reply, _label, _model) =
-            crate::agent_llm::chat_with_tools(providers, None, None, &messages, &tool_specs)
-                .await?;
+        let (reply, _label, _model) = crate::agent_llm::chat_with_tools(
+            providers,
+            None,
+            None,
+            reasoning_effort,
+            &messages,
+            &tool_specs,
+        )
+        .await?;
         if reply.tool_calls.is_empty() {
             let content = if reply.content.trim().is_empty() {
                 "Terminé.".to_string()
@@ -2607,6 +2634,15 @@ pub async fn handle_command(
                 "assistantPersonality" => {
                     store.kv_set(key, &crate::sandbox::truncate_chars(sval.trim(), 1500))?;
                 }
+                "reasoningEffort" => {
+                    let v = sval.trim().to_lowercase();
+                    if !matches!(v.as_str(), "auto" | "low" | "medium" | "high") {
+                        return Err(
+                            "Effort de raisonnement invalide (auto, low, medium ou high).".into(),
+                        );
+                    }
+                    store.kv_set(key, &v)?;
+                }
                 "retentionDays" => {
                     let n = value
                         .as_i64()
@@ -2781,7 +2817,7 @@ pub async fn handle_command(
                     json!({"role": "system", "content": "Tu es un moteur d'idées proactif pour un agent personnel. Sois concret, varié et concis. Réponds uniquement en JSON valide."}),
                     json!({"role": "user", "content": prompt}),
                 ];
-                let (reply, _label, _model) = crate::agent_llm::chat_with_tools(&providers, None, None, &msgs, &[]).await?;
+                let (reply, _label, _model) = crate::agent_llm::chat_with_tools(&providers, None, None, None, &msgs, &[]).await?;
                 let content = reply.content.trim();
                 let json_text = content
                     .strip_prefix("```json").or_else(|| content.strip_prefix("```"))

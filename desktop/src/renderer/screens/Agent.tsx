@@ -9,6 +9,7 @@ import { focusComposer, getDraft, setDraft } from "../lib/composer";
 import { navigate } from "../lib/router";
 import { onEntity, pushToast, useUi } from "../lib/store";
 import { Confirm } from "../components/Overlay";
+import { ModelSearchSelect } from "../components/ModelSearch";
 import { Button, IconButton, Pill, SectionTitle, Spinner } from "../components/ui";
 import { AnswerBody } from "./ChatResult";
 import { cx } from "../lib/ui";
@@ -94,6 +95,20 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     if (sep < 0) return null;
     return { providerId: modelChoice.slice(0, sep), model: modelChoice.slice(sep + 3) };
   }, [modelChoice]);
+  const [reasoningEffort, setReasoningEffort] = useState("auto");
+
+  useEffect(() => {
+    call<{ reasoningEffort?: string }>("agent.settings", {}, { quiet: true })
+      .then((r) => {
+        if (r?.reasoningEffort) setReasoningEffort(r.reasoningEffort);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const changeReasoningEffort = (value: string) => {
+    setReasoningEffort(value);
+    void call("agent.settingsSet", { key: "reasoningEffort", value }, { quiet: true }).catch(() => undefined);
+  };
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(() => takePendingAgentSession() ?? rememberedAgentSession());
   const [messages, setMessages] = useState<AgentMessage[]>([]);
@@ -216,6 +231,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
         employeeId: employeeId || undefined,
         providerId: chosenModel?.providerId || undefined,
         model: chosenModel?.model || undefined,
+        reasoningEffort,
       });
       if (res.sessionId !== sessionId) setSessionId(res.sessionId);
       else void loadSession(res.sessionId);
@@ -372,27 +388,32 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                   {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
                 </button>
                 {modelGroups.length > 0 && (
-                  <label className="inline-flex min-w-0 items-center gap-1.5">
+                  <div className="inline-flex min-w-0 items-center gap-1.5">
                     <span className="shrink-0">{t("Modèle")}</span>
-                    <select
+                    <ModelSearchSelect
+                      label={t("Modèle")}
+                      groups={modelGroups.map((g) => ({ providerId: g.provider.id, providerLabel: g.provider.label, models: g.models }))}
                       value={modelChoice}
-                      onChange={(e) => setModelChoice(e.target.value)}
-                      aria-label={t("Modèle")}
-                      className="h-7 max-w-[250px] min-w-0 truncate rounded-md border border-line-strong bg-surface px-1.5 text-xs text-ink"
-                    >
-                      <option value="">{t("Automatique (local prioritaire)")}</option>
-                      {modelGroups.map((g) => (
-                        <optgroup key={g.provider.id} label={g.provider.label}>
-                          {g.models.map((m) => (
-                            <option key={`${g.provider.id}|||${m}`} value={`${g.provider.id}|||${m}`}>
-                              {g.provider.label} · {m}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={setModelChoice}
+                      autoLabel={t("Automatique (local prioritaire)")}
+                    />
+                  </div>
                 )}
+                <label className="inline-flex shrink-0 items-center gap-1.5">
+                  <span>{t("Raisonnement")}</span>
+                  <select
+                    value={reasoningEffort}
+                    onChange={(e) => changeReasoningEffort(e.target.value)}
+                    aria-label={t("Raisonnement")}
+                    title={t("Effort de raisonnement envoyé au modèle (Auto = paramètre du fournisseur).")}
+                    className="h-7 rounded-md border border-line-strong bg-surface px-1.5 text-xs text-ink"
+                  >
+                    <option value="auto">{t("Auto")}</option>
+                    <option value="low">{t("Faible")}</option>
+                    <option value="medium">{t("Moyen")}</option>
+                    <option value="high">{t("Élevé")}</option>
+                  </select>
+                </label>
                 {employees.length > 0 && (
                   <label className="inline-flex items-center gap-1.5">
                     <span>{t("Profil employé")}</span>

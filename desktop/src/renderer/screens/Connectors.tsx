@@ -784,6 +784,19 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
               <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />
             </Field>
+            <Field label={t("Effort de raisonnement par défaut")} htmlFor="set-effort" hint={t("Auto = paramètre du fournisseur ; Faible / Moyen / Élevé envoie l'effort au modèle (reasoning_effort, reasoning.effort ou think selon le fournisseur).")}>
+              <select
+                id="set-effort"
+                value={draft.reasoningEffort ?? "auto"}
+                onChange={(e) => setDraft({ ...draft, reasoningEffort: e.target.value })}
+                className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <option value="auto">{t("Auto")}</option>
+                <option value="low">{t("Faible")}</option>
+                <option value="medium">{t("Moyen")}</option>
+                <option value="high">{t("Élevé")}</option>
+              </select>
+            </Field>
             <Field label={t("Nom de l'assistant")} htmlFor="set-assistant-name">
               <TextInput id="set-assistant-name" value={draft.assistantName} onChange={(e) => setDraft({ ...draft, assistantName: e.target.value })} placeholder="Wroom" maxLength={60} />
             </Field>

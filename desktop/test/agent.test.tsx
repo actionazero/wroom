@@ -35,7 +35,7 @@ describe("Agent screen", () => {
     const textarea = screen.getByPlaceholderText(/Décrivez votre objectif/);
     fireEvent.change(textarea, { target: { value: "Résume mes objectifs" } });
     fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", { prompt: "Résume mes objectifs", sessionId: undefined, employeeId: undefined, providerId: undefined, model: undefined }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", { prompt: "Résume mes objectifs", sessionId: undefined, employeeId: undefined, providerId: undefined, model: undefined, reasoningEffort: "auto" }));
   });
 });
 
@@ -62,13 +62,19 @@ describe("Agent model picker", () => {
       } as unknown as Snapshot,
     });
     render(<Agent />);
-    expect(await screen.findByRole("option", { name: "Ollama (local) · qwen3:8b" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "OpenRouter · anthropic/claude-sonnet-4" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /DeepSeek/ })).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Modèle"), { target: { value: "openrouter|||anthropic/claude-sonnet-4" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Modèle" }));
+    expect(await screen.findByRole("option", { name: "qwen3:8b" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "anthropic/claude-sonnet-4" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "deepseek-flash" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Rechercher un modèle…"), { target: { value: "claude" } });
+    expect(screen.queryByRole("option", { name: "qwen3:8b" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "anthropic/claude-sonnet-4" }));
+    expect(screen.getByRole("button", { name: "Modèle" })).toHaveTextContent("OpenRouter · anthropic/claude-sonnet-4");
+    fireEvent.change(screen.getByLabelText("Raisonnement"), { target: { value: "high" } });
     fireEvent.change(screen.getByPlaceholderText(/Décrivez votre objectif/), { target: { value: "Teste ce modèle" } });
     fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", expect.objectContaining({ providerId: "openrouter", model: "anthropic/claude-sonnet-4" })));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", expect.objectContaining({ providerId: "openrouter", model: "anthropic/claude-sonnet-4", reasoningEffort: "high" })));
+    expect(invoke).toHaveBeenCalledWith("agent.settingsSet", { key: "reasoningEffort", value: "high" });
   });
 });
 

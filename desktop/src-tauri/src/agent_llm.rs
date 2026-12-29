@@ -215,11 +215,38 @@ fn error_text(v: &Value) -> String {
         .to_string()
 }
 
+fn normalized_effort(effort: Option<&str>) -> Option<&'static str> {
+    match effort?.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        _ => None,
+    }
+}
+
+/// Injects the requested reasoning effort into a provider chat request body.
+pub fn apply_reasoning_effort(kind: &str, body: &mut Value, effort: Option<&str>) {
+    let Some(e) = normalized_effort(effort) else {
+        return;
+    };
+    if kind == "ollama" {
+        // Ollama supports think: "low" | "medium" | "high" (non-thinking models reject it; use auto then).
+        body["think"] = json!(e);
+    } else if kind == "openrouter" {
+        // OpenRouter unified reasoning object.
+        body["reasoning"] = json!({"effort": e});
+    } else {
+        // OpenAI-compatible reasoning models (o-series, gpt-5, DeepSeek, gateways…).
+        body["reasoning_effort"] = json!(e);
+    }
+}
+
 async fn call_ollama(
     p: &Provider,
     model: &str,
     messages: &[Value],
     tools: &[Value],
+    effort: Option<&str>,
 ) -> Result<LlmReply, String> {
     let url = format!("{}/api/chat", norm_base(&p.base_url));
     let mut body =
@@ -227,6 +254,7 @@ async fn call_ollama(
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
+    apply_reasoning_effort(&p.kind, &mut body, effort);
     let resp = http(240)
         .post(&url)
         .json(&body)
@@ -254,6 +282,7 @@ async fn call_openai(
     model: &str,
     messages: &[Value],
     tools: &[Value],
+    effort: Option<&str>,
 ) -> Result<LlmReply, String> {
     let url = format!("{}/chat/completions", norm_base(&p.base_url));
     let mut body =
@@ -262,6 +291,7 @@ async fn call_openai(
         body["tools"] = json!(tools);
         body["tool_choice"] = json!("auto");
     }
+    apply_reasoning_effort(&p.kind, &mut body, effort);
     let mut rb = http(240).post(&url).json(&body);
     if !p.api_key.is_empty() {
         rb = rb.bearer_auth(&p.api_key);
@@ -292,6 +322,7 @@ pub async fn chat_with_tools(
     providers: &[Provider],
     provider_id: Option<&str>,
     model: Option<&str>,
+    reasoning_effort: Option<&str>,
     messages: &[Value],
     tools: &[Value],
 ) -> Result<(LlmReply, String, String), String> {
@@ -321,9 +352,9 @@ pub async fn chat_with_tools(
             continue;
         }
         let r = if p.kind == "ollama" {
-            call_ollama(p, &use_model, messages, tools).await
+            call_ollama(p, &use_model, messages, tools, reasoning_effort).await
         } else {
-            call_openai(p, &use_model, messages, tools).await
+            call_openai(p, &use_model, messages, tools, reasoning_effort).await
         };
         match r {
             Ok(reply) => return Ok((reply, p.label.clone(), use_model)),
@@ -494,6 +525,7 @@ async fn call_ollama_stream(
     model: &str,
     messages: &[Value],
     tools: &[Value],
+    effort: Option<&str>,
     on_delta: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<LlmReply, String> {
     use futures_util::StreamExt;
@@ -503,6 +535,7 @@ async fn call_ollama_stream(
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
+    apply_reasoning_effort(&p.kind, &mut body, effort);
     let resp = http(240)
         .post(&url)
         .json(&body)
@@ -576,6 +609,7 @@ async fn call_openai_stream(
     model: &str,
     messages: &[Value],
     tools: &[Value],
+    effort: Option<&str>,
     on_delta: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<LlmReply, String> {
     use futures_util::StreamExt;
@@ -586,6 +620,7 @@ async fn call_openai_stream(
         body["tools"] = json!(tools);
         body["tool_choice"] = json!("auto");
     }
+    apply_reasoning_effort(&p.kind, &mut body, effort);
     let mut rb = http(240).post(&url).json(&body);
     if !p.api_key.is_empty() {
         rb = rb.bearer_auth(&p.api_key);
@@ -656,6 +691,7 @@ pub async fn chat_with_tools_stream(
     providers: &[Provider],
     provider_id: Option<&str>,
     model: Option<&str>,
+    reasoning_effort: Option<&str>,
     messages: &[Value],
     tools: &[Value],
     on_delta: &(dyn Fn(&str) + Send + Sync),
@@ -686,9 +722,9 @@ pub async fn chat_with_tools_stream(
             continue;
         }
         let r = if p.kind == "ollama" {
-            call_ollama_stream(p, &use_model, messages, tools, on_delta).await
+            call_ollama_stream(p, &use_model, messages, tools, reasoning_effort, on_delta).await
         } else {
-            call_openai_stream(p, &use_model, messages, tools, on_delta).await
+            call_openai_stream(p, &use_model, messages, tools, reasoning_effort, on_delta).await
         };
         match r {
             Ok(reply) => return Ok((reply, p.label.clone(), use_model)),
@@ -822,5 +858,22 @@ mod tests {
             &json!({"name": "x", "description": "d", "inputSchema": {"type": "object"}}),
         );
         assert_eq!(spec["function"]["name"], "x");
+    }
+    #[test]
+    fn reasoning_effort_is_injected_per_provider_kind() {
+        let mut body = json!({"model": "m"});
+        apply_reasoning_effort("ollama", &mut body, Some("high"));
+        assert_eq!(body["think"], "high");
+        let mut body = json!({"model": "m"});
+        apply_reasoning_effort("openrouter", &mut body, Some("medium"));
+        assert_eq!(body["reasoning"]["effort"], "medium");
+        let mut body = json!({"model": "m"});
+        apply_reasoning_effort("openai", &mut body, Some("low"));
+        assert_eq!(body["reasoning_effort"], "low");
+        let mut body = json!({"model": "m"});
+        apply_reasoning_effort("openai", &mut body, Some("auto"));
+        assert!(body.get("reasoning_effort").is_none());
+        apply_reasoning_effort("openai", &mut body, None);
+        assert!(body.get("reasoning_effort").is_none());
     }
 }
