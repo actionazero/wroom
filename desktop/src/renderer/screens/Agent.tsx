@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, CircleStop, Mic, Plus, RefreshCw, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
+import { CircleStop, Download, GitBranch, MessageSquarePlus, Mic, Pencil, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
 import type { AgentMessage, AgentRun, AgentSession, AgentToolCall } from "@shared/agent";
 import type { ProviderView } from "@shared/types";
 import { t } from "@shared/i18n";
@@ -13,6 +13,7 @@ import { ModelSearchSelect } from "../components/ModelSearch";
 import { Button, IconButton, Pill, SectionTitle, Spinner } from "../components/ui";
 import { AnswerBody } from "./ChatResult";
 import { cx } from "../lib/ui";
+import logo from "../assets/logo.png";
 
 const SUGGESTIONS = [
   "Fais le point sur mes objectifs actifs et propose la prochaine étape.",
@@ -20,6 +21,31 @@ const SUGGESTIONS = [
   "Crée un document PDF de synthèse dans le dossier Documents.",
   "Liste mes derniers e-mails non lus et propose des réponses.",
 ];
+
+type AvatarMood = "idle" | "listening" | "thinking" | "speaking";
+
+function ExpressiveAvatar({ mood, size = 32 }: { mood: AvatarMood; size?: number }) {
+  const ring =
+    mood === "listening"
+      ? "bg-emerald-400/40"
+      : mood === "speaking"
+        ? "bg-accent/40"
+        : mood === "thinking"
+          ? "bg-amber-400/40"
+          : "";
+  const badge = mood === "listening" ? "🎧" : mood === "speaking" ? "🔊" : mood === "thinking" ? "💭" : "";
+  return (
+    <span className="relative inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }} aria-label={mood}>
+      {mood !== "idle" && <span className={cx("absolute inset-0 animate-ping rounded-[10px] opacity-60", ring)} aria-hidden />}
+      <img src={logo} alt="" width={size} height={size} className={cx("relative rounded-[9px]", mood === "speaking" && "animate-pulse")} />
+      {badge && (
+        <span className="absolute -bottom-1 -right-1 rounded-full bg-surface px-1 text-[10px] leading-4 shadow-sm ring-1 ring-line" aria-hidden>
+          {badge}
+        </span>
+      )}
+    </span>
+  );
+}
 
 function ToolResult({ msg, calls }: { msg: AgentMessage; calls: Map<string, AgentToolCall> }) {
   const callInfo = msg.toolCallId ? calls.get(msg.toolCallId) : undefined;
@@ -128,6 +154,9 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   const prevActiveRunRef = useRef<string | null>(null);
   const [statusLine, setStatusLine] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
   const [loading, setLoading] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const sendRef = useRef<(text?: string) => Promise<boolean>>(async () => false);
@@ -380,6 +409,65 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     void refreshSessions();
   };
 
+  const filteredSessions = useMemo(() => {
+    const q = sessionQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) => (s.title || "").toLowerCase().includes(q));
+  }, [sessions, sessionQuery]);
+
+  const renameSession = async (id: string) => {
+    const title = renameText.trim();
+    if (!title) {
+      setRenameId(null);
+      return;
+    }
+    try {
+      await call("agent.sessionRename", { sessionId: id, title }, { quiet: true });
+      setRenameId(null);
+      await refreshSessions();
+      if (id === sessionId) await loadSession(id);
+    } catch {
+      /* toast shown */
+    }
+  };
+
+  const forkSession = async (kind: "side" | "fork") => {
+    if (!sessionId) return;
+    try {
+      const r = await call<{ id: string }>("agent.sessionFork", { sessionId, kind }, { quiet: true });
+      await refreshSessions();
+      setSessionId(r.id);
+      pushToast({ tone: "ok", title: kind === "side" ? t("Chat latéral créé") : t("Branche créée") }, 2500);
+    } catch {
+      /* toast shown */
+    }
+  };
+
+  const exportSession = () => {
+    if (!sessionId) return;
+    const s = sessions.find((x) => x.id === sessionId);
+    const out: string[] = [`# ${s?.title || t("Conversation")}`, ""];
+    for (const m of messages) {
+      if (m.role === "user") out.push(`## ${t("Utilisateur")}\n\n${m.content}\n`);
+      else if (m.role === "assistant" && m.content.trim()) out.push(`## ${t("Assistant")}\n\n${m.content}\n`);
+      else if (m.role === "tool") out.push(`### ${t("Outil")} ${m.toolName ?? ""}\n\n\`\`\`\n${m.content.slice(0, 4000)}\n\`\`\`\n`);
+    }
+    try {
+      const blob = new Blob([out.join("\n")], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `wroom-conversation-${sessionId}.md`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const avatarMood: AvatarMood = speaking ? "speaking" : listening ? "listening" : statusLine ? "thinking" : "idle";
   const actions = (
     <>
       <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshSessions().then((items) => { if (sessionId) void loadSession(sessionId); else if (items[0]) setSessionId(items[0].id); })}>
@@ -388,6 +476,11 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
       <Button size="sm" variant="secondary" icon={<Settings2 className="size-4" />} onClick={() => navigate("/connectors")}>
         {t("Réglages agent")}
       </Button>
+      {sessionId && (
+        <IconButton label={t("Exporter la conversation")} size="sm" onClick={exportSession}>
+          <Download className="size-4" />
+        </IconButton>
+      )}
     </>
   );
   const toolbar = (
@@ -462,7 +555,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
       {embedded ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <Bot className="size-5 shrink-0 text-ink-2" aria-hidden />
+            <ExpressiveAvatar mood={avatarMood} size={28} />
             <h1 className="shrink-0 text-md font-semibold text-ink">{t("Agent")}</h1>
             <span className="hidden truncate text-xs text-ink-3 lg:inline">{t("Outils, mémoire, navigateur, connecteurs et approbations.")}</span>
           </div>
@@ -480,17 +573,75 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
           <Button size="sm" icon={<Plus className="size-4" />} onClick={newSession} className="w-full">
             {t("Nouvelle conversation")}
           </Button>
-          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
+          {sessionId && (
+            <div className="mt-1.5 flex items-center gap-1">
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<MessageSquarePlus className="size-3.5" />}
+                onClick={() => void forkSession("side")}
+                title={t("Créer un chat latéral à partir de cette conversation (même historique, contexte séparé).")}
+                className="min-w-0 flex-1 px-1.5 text-[11px]"
+              >
+                {t("Latéral")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<GitBranch className="size-3.5" />}
+                onClick={() => void forkSession("fork")}
+                title={t("Créer une branche indépendante à partir de cette conversation.")}
+                className="min-w-0 flex-1 px-1.5 text-[11px]"
+              >
+                {t("Brancher")}
+              </Button>
+            </div>
+          )}
+          <div className="relative mt-2">
+            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" aria-hidden />
+            <input
+              value={sessionQuery}
+              onChange={(e) => setSessionQuery(e.target.value)}
+              placeholder={t("Rechercher…")}
+              aria-label={t("Rechercher une conversation")}
+              className="h-8 w-full rounded-[9px] border border-line-strong bg-surface pl-7 pr-2 text-xs text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            />
+          </div>
+          <div className="mt-2 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
             {loading ? (
               <div className="flex justify-center py-6"><Spinner label={t("Chargement…")} /></div>
-            ) : sessions.length === 0 ? (
-              <p className="px-1 py-3 text-sm text-ink-3">{t("Aucune conversation pour l'instant.")}</p>
+            ) : filteredSessions.length === 0 ? (
+              <p className="px-1 py-3 text-sm text-ink-3">{sessions.length === 0 ? t("Aucune conversation pour l'instant.") : t("Aucune conversation trouvée.")}</p>
             ) : (
-              sessions.map((s) => (
-                <div key={s.id} className={cx("group flex items-center gap-1 rounded-[10px] px-2 py-1.5", s.id === sessionId ? "bg-surface shadow-sm" : "hover:bg-surface/60")}>
-                  <button type="button" onClick={() => setSessionId(s.id)} className="min-w-0 flex-1 truncate text-left text-sm text-ink" title={s.title}>
-                    {s.title || t("Sans titre")}
-                  </button>
+              filteredSessions.map((s) => (
+                <div key={s.id} className={cx("group flex items-center gap-0.5 rounded-[10px] px-1.5 py-1.5", s.id === sessionId ? "bg-surface shadow-sm" : "hover:bg-surface/60")}>
+                  {renameId === s.id ? (
+                    <input
+                      autoFocus
+                      value={renameText}
+                      onChange={(e) => setRenameText(e.target.value)}
+                      onBlur={() => void renameSession(s.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void renameSession(s.id);
+                        } else if (e.key === "Escape") {
+                          setRenameId(null);
+                        }
+                      }}
+                      aria-label={t("Renommer la conversation")}
+                      className="min-w-0 flex-1 rounded border border-line-strong bg-surface px-1 py-0.5 text-xs text-ink focus:outline-none"
+                    />
+                  ) : (
+                    <button type="button" onClick={() => setSessionId(s.id)} className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-sm text-ink" title={s.title}>
+                      {s.kind === "side" && <MessageSquarePlus className="size-3 shrink-0 text-ink-3" aria-label={t("Chat latéral")} />}
+                      {s.kind === "fork" && <GitBranch className="size-3 shrink-0 text-ink-3" aria-label={t("Branche")} />}
+                      <span className="truncate">{s.title || t("Sans titre")}</span>
+                    </button>
+                  )}
+                  <IconButton label={t("Renommer")} size="sm" onClick={() => { setRenameId(s.id); setRenameText(s.title || ""); }} className="opacity-0 group-hover:opacity-100">
+                    <Pencil className="size-3" />
+                  </IconButton>
                   <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteId(s.id)} className="opacity-0 group-hover:opacity-100">
                     <Trash2 className="size-3.5" />
                   </IconButton>
@@ -505,7 +656,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="scroll-area min-h-0 flex-1 overflow-y-auto px-5 py-4">
               {!hasConversation ? (
                 <div className="flex h-full flex-col items-center justify-center text-center">
-                  <div className="flex size-14 items-center justify-center rounded-2xl bg-ink/5"><Bot className="size-7 text-ink-2" aria-hidden /></div>
+                  <div className="flex size-16 items-center justify-center rounded-2xl bg-ink/5"><ExpressiveAvatar mood={avatarMood} size={52} /></div>
                   <h2 className="mt-3 text-lg font-semibold text-ink">{t("Que voulez-vous accomplir ?")}</h2>
                   <p className="mt-1 max-w-xl text-sm text-ink-2">{t("Décrivez un objectif : Wroom planifie, utilise ses outils et vous montre chaque étape. Les actions sensibles attendent votre approbation.")}</p>
                   <div className="mt-4 grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-2">

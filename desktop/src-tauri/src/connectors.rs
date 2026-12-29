@@ -18,7 +18,7 @@ pub fn secret_fields(kind: &str) -> &'static [&'static str] {
         "email" => &["password", "oauthClientSecret", "oauthRefreshToken"],
         "calendar" => &["caldavPassword", "oauthClientSecret", "oauthRefreshToken"],
         "vm" => &["privateKey"],
-        "metaAds" | "hubspot" => &["token"],
+        "metaAds" | "hubspot" | "customHttp" => &["token"],
         "xero" => &["clientSecret", "refreshToken"],
         "discord" | "slack" | "webhook" | "rss" => &[],
         _ => &["token"],
@@ -144,6 +144,16 @@ pub fn kind_schema() -> Value {
             ]
         },
         {
+            "kind": "customHttp", "label": "Connecteur HTTP personnalisé (API / OpenAPI simplifié)", "description": "Définissez vos propres outils HTTP vers une API tierce : URL de base, en-tête d'authentification et liste JSON d'outils (nom, méthode, chemin, paramètres). Idéal pour brancher un service sans connecteur natif.",
+            "fields": [
+                {"name": "baseUrl", "label": "URL de base de l'API (ex. https://api.exemple.com/v1)", "required": true},
+                {"name": "authHeader", "label": "En-tête d'authentification (défaut Authorization)", "required": false},
+                {"name": "authPrefix", "label": "Préfixe de la valeur du jeton (défaut « Bearer » ; vide pour X-API-Key)", "required": false},
+                {"name": "token", "label": "Jeton / clé API (secret, optionnel)", "secret": true, "required": false},
+                {"name": "toolsJson", "label": "Outils JSON : [{\"name\":\"lister\",\"description\":\"…\",\"method\":\"GET\",\"path\":\"/items\",\"params\":{\"q\":{\"in\":\"query\",\"description\":\"recherche\"}}}]", "required": false}
+            ]
+        },
+        {
             "kind": "vm", "label": "VM / Serveur distant (SSH)", "description": "Machine Linux persistante distante (VPS, Proxmox, cloud) pilotée en SSH : commandes, transfert de fichiers, état. Clé privée stockée dans le trousseau.",
             "fields": [
                 {"name": "host", "label": "Hôte SSH", "required": true},
@@ -173,6 +183,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "facebook" => "Facebook Page",
         "hubspot" => "HubSpot CRM",
         "xero" => "Xero",
+        "customHttp" => "Connecteur HTTP personnalisé",
         "vm" => "VM / Serveur distant",
         _ => "Connecteur",
     }
@@ -829,7 +840,161 @@ async fn email_action(row: &Value, action: &str, extra: Value) -> Result<Value, 
     }
 }
 
+/// Removes sensitive lines (OTP, password reset, magic login links) from an email body before giving it to the agent.
+pub fn filter_sensitive_email_body(body: &str) -> (String, bool) {
+    let sensitive = [
+        "code de vérification",
+        "code de confirmation",
+        "code de sécurité",
+        "code à usage unique",
+        "one-time code",
+        "one time code",
+        "verification code",
+        "security code",
+        "mot de passe",
+        "password reset",
+        "reset your password",
+        "réinitialiser votre mot de passe",
+        "réinitialisation de mot de passe",
+        "magic link",
+        "lien magique",
+        "lien de connexion",
+        "login link",
+        "sign-in link",
+        "verify your email",
+        "vérifiez votre adresse",
+        "vérifiez votre e-mail",
+        "otp",
+    ];
+    let mut kept = Vec::new();
+    let mut filtered = false;
+    for line in body.lines() {
+        let l = line.to_lowercase();
+        let hit = sensitive.iter().any(|needle| l.contains(needle))
+            || ((l.contains("http://") || l.contains("https://") || l.contains("www."))
+                && (l.contains("reset")
+                    || l.contains("verify")
+                    || l.contains("token=")
+                    || l.contains("code=")
+                    || l.contains("magic")
+                    || l.contains("login")));
+        if hit {
+            filtered = true;
+            continue;
+        }
+        kept.push(line);
+    }
+    if filtered {
+        kept.push("");
+        kept.push("[Contenu sensible filtré par Wroom : code OTP, mot de passe ou lien de connexion/réinitialisation retiré.]");
+    }
+    (kept.join("\n"), filtered)
+}
+
 // ---------------------------------------------------------------- tools
+
+fn custom_tool_slug(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+        } else if c == '-' || c == ' ' || c == '.' || c == '/' {
+            out.push('_');
+        }
+    }
+    let out = out.trim_matches('_').to_string();
+    if out.is_empty() {
+        "outil".into()
+    } else {
+        out.chars().take(48).collect()
+    }
+}
+
+fn custom_tools(row: &Value) -> Vec<Value> {
+    let raw = cfg_str(row, "toolsJson");
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| {
+            t.get("name")
+                .and_then(|n| n.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+fn custom_tool_defs(row: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for tool in custom_tools(row) {
+        let raw_name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("outil");
+        let slug = custom_tool_slug(raw_name);
+        let full = format!("custom_{slug}");
+        let desc = tool
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Outil HTTP personnalisé.");
+        let method = tool
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("GET")
+            .to_uppercase();
+        let path = tool.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+        let mut properties = serde_json::Map::new();
+        let mut required: Vec<String> = Vec::new();
+        if let Some(params) = tool.get("params").and_then(|v| v.as_object()) {
+            for (k, def) in params {
+                if let Some(d) = def.as_object() {
+                    let mut prop = serde_json::Map::new();
+                    if let Some(t) = d.get("type") {
+                        prop.insert("type".into(), t.clone());
+                    } else if d.contains_key("in")
+                        && d.get("in").and_then(|v| v.as_str()) == Some("body")
+                    {
+                        prop.insert("type".into(), json!("object"));
+                    } else {
+                        prop.insert("type".into(), json!("string"));
+                    }
+                    if let Some(desc) = d.get("description") {
+                        prop.insert("description".into(), desc.clone());
+                    }
+                    if d.get("required").and_then(|v| v.as_bool()) == Some(true) {
+                        required.push(k.clone());
+                    }
+                    properties.insert(k.clone(), Value::Object(prop));
+                } else if let Some(s) = def.as_str() {
+                    let (ty, is_req) = if let Some(rest) = s.strip_suffix('!') {
+                        (rest, true)
+                    } else {
+                        (s, false)
+                    };
+                    let ty = if ty == "string" || ty.is_empty() {
+                        "string"
+                    } else {
+                        ty
+                    };
+                    properties.insert(k.clone(), json!({"type": ty}));
+                    if is_req {
+                        required.push(k.clone());
+                    }
+                } else {
+                    properties.insert(k.clone(), json!({"type": "string"}));
+                }
+            }
+        }
+        out.push(json!({
+            "name": full,
+            "description": format!("{desc} ({method} {path})"),
+            "inputSchema": {"type": "object", "properties": Value::Object(properties), "required": required}
+        }));
+    }
+    out
+}
 
 pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
     let rows = store.connectors_list(true).unwrap_or_default();
@@ -838,6 +1003,12 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
             .any(|r| r.get("kind").and_then(|x| x.as_str()) == Some(k))
     };
     let mut defs = Vec::new();
+    for row in rows
+        .iter()
+        .filter(|r| r.get("kind").and_then(|x| x.as_str()) == Some("customHttp"))
+    {
+        defs.extend(custom_tool_defs(row));
+    }
     if has("telegram") {
         defs.push(json!({"name": "telegram_send_message", "description": "Envoyer un message Telegram (connecteur configuré).", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "chat_id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
     }
@@ -907,6 +1078,9 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
 }
 
 pub fn is_connector_tool(name: &str) -> bool {
+    if name.starts_with("custom_") {
+        return true;
+    }
     matches!(
         name,
         "telegram_send_message"
@@ -1273,6 +1447,114 @@ fn facebook_base(row: &Value) -> String {
     }
 }
 
+fn custom_auth_header(row: &Value) -> Option<(String, String)> {
+    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let token = secret_value(id, "token").filter(|s| !s.is_empty())?;
+    let header = {
+        let h = cfg_str(row, "authHeader");
+        if h.is_empty() {
+            "Authorization".to_string()
+        } else {
+            h
+        }
+    };
+    let prefix = match row.pointer("/config/authPrefix").and_then(|v| v.as_str()) {
+        Some(p) => p.to_string(),
+        None => {
+            if header.eq_ignore_ascii_case("authorization") {
+                "Bearer ".to_string()
+            } else {
+                String::new()
+            }
+        }
+    };
+    Some((header, format!("{prefix}{token}")))
+}
+
+fn custom_tool_execute_prepare(
+    row: &Value,
+    tool: &Value,
+    args: &Value,
+) -> Result<(String, String, Vec<(String, String)>, Value), String> {
+    let base = cfg_str(row, "baseUrl").trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("URL de base manquante pour le connecteur HTTP personnalisé.".into());
+    }
+    let method = tool
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("GET")
+        .trim()
+        .to_uppercase();
+    if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+        return Err(format!("Méthode HTTP non autorisée : {method}"));
+    }
+    let mut path = tool
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("/")
+        .to_string();
+    let params_def = tool.get("params").and_then(|v| v.as_object());
+    let mut query: Vec<(String, String)> = Vec::new();
+    let mut body = serde_json::Map::new();
+    if let Some(obj) = args.as_object() {
+        for (k, v) in obj {
+            if k == "connector" {
+                continue;
+            }
+            let def = params_def.and_then(|p| p.get(k));
+            let location = def
+                .and_then(|d| {
+                    if let Some(s) = d.as_str() {
+                        Some(s.trim_end_matches('!').to_string())
+                    } else {
+                        d.get("in").and_then(|x| x.as_str()).map(|s| s.to_string())
+                    }
+                })
+                .filter(|s| matches!(s.as_str(), "query" | "body" | "path"))
+                .unwrap_or_else(|| {
+                    if method == "GET" || method == "DELETE" {
+                        "query".into()
+                    } else {
+                        "body".into()
+                    }
+                });
+            let val_str = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            match location.as_str() {
+                "path" => {
+                    path = path
+                        .replace(&format!("{{{{{k}}}}}"), &urlencoding_simple(&val_str))
+                        .replace(&format!("{{{k}}}"), &urlencoding_simple(&val_str));
+                }
+                "query" => {
+                    if !val_str.is_empty() {
+                        query.push((k.clone(), val_str));
+                    }
+                }
+                _ => {
+                    body.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    if path.contains("{{") {
+        return Err("Paramètre de chemin manquant dans l'outil HTTP personnalisé.".into());
+    }
+    let url = format!(
+        "{base}{}",
+        if path.starts_with('/') {
+            path
+        } else {
+            format!("/{path}")
+        }
+    );
+    query.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((method, url, query, Value::Object(body)))
+}
+
 fn meta_ad_account(row: &Value) -> String {
     let raw = cfg_str(row, "adAccountId");
     let raw = raw.trim();
@@ -1293,6 +1575,64 @@ pub async fn call_tool(
     let wanted = args.get("connector").and_then(|v| v.as_str());
     let allow_private = crate::net_guard::allow_private(store);
     let http = crate::net_guard::client(25, allow_private);
+    if name.starts_with("custom_") {
+        let mut found: Option<(Value, Value)> = None;
+        for row in rows
+            .iter()
+            .filter(|r| r.get("kind").and_then(|k| k.as_str()) == Some("customHttp"))
+        {
+            for tool in custom_tools(row) {
+                let raw = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if format!("custom_{}", custom_tool_slug(raw)) == name {
+                    found = Some((row.clone(), tool));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some((row, tool)) = found else {
+            return Err(format!("Outil HTTP personnalisé introuvable : {name}"));
+        };
+        let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let _ = id;
+        let (method, url, query, body) = custom_tool_execute_prepare(&row, &tool, args)?;
+        let safe = crate::net_guard::check_url(&url, allow_private).await?;
+        let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        let mut req = http.request(m.clone(), safe);
+        if !query.is_empty() {
+            req = req.query(&query);
+        }
+        if !body.as_object().map(|o| o.is_empty()).unwrap_or(true)
+            && m != reqwest::Method::GET
+            && m != reqwest::Method::DELETE
+        {
+            req = req.json(&body);
+        }
+        if let Some((header, value)) = custom_auth_header(&row) {
+            let hname = reqwest::header::HeaderName::from_bytes(header.as_bytes())
+                .map_err(|_| format!("En-tête d'authentification invalide : {header}"))?;
+            req = req.header(hname, value);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("HTTP personnalisé : {e}"))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "HTTP personnalisé {} : {}",
+                status.as_u16(),
+                truncate_chars(&text, 300)
+            ));
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            return Ok(json!({"status": status.as_u16(), "data": v}));
+        }
+        return Ok(json!({"status": status.as_u16(), "data": truncate_chars(&text, 20000)}));
+    }
     match name {
         "telegram_send_message" => {
             let row = choose(&rows, "telegram", wanted)?;
@@ -1999,7 +2339,15 @@ pub async fn call_tool(
             let att_dir = crate::sandbox::workspace_dir(data_dir)
                 .join("email-attachments")
                 .join(format!("msg-{id}"));
-            email_action(row, "read", json!({"id": id, "save_attachments": save, "attachments_dir": att_dir.to_string_lossy()})).await
+            let mut v = email_action(row, "read", json!({"id": id, "save_attachments": save, "attachments_dir": att_dir.to_string_lossy()})).await?;
+            if let Some(body) = v.get("body").and_then(|b| b.as_str()).map(String::from) {
+                let (filtered, changed) = filter_sensitive_email_body(&body);
+                if changed {
+                    v["body"] = json!(filtered);
+                    v["sensitiveFiltered"] = json!(true);
+                }
+            }
+            Ok(v)
         }
         "email_send" => {
             let row = choose(&rows, "email", wanted)?;
@@ -2964,6 +3312,45 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
                 }
             }
         }
+        "customHttp" => {
+            let raw = cfg_str(&row, "toolsJson");
+            if !raw.trim().is_empty() && serde_json::from_str::<Value>(&raw).is_err() {
+                Err("toolsJson invalide : un tableau JSON d'outils est attendu.".into())
+            } else {
+                let tools = custom_tools(&row);
+                let base = cfg_str(&row, "baseUrl");
+                if base.is_empty() {
+                    Err("URL de base manquante".into())
+                } else {
+                    let safe = crate::net_guard::check_url(&base, allow_private).await?;
+                    let mut req = http.get(safe);
+                    if let Some((header, value)) = custom_auth_header(&row) {
+                        let hname = reqwest::header::HeaderName::from_bytes(header.as_bytes())
+                            .map_err(|_| "En-tête d'authentification invalide".to_string())?;
+                        req = req.header(hname, value);
+                    }
+                    let resp = req
+                        .send()
+                        .await
+                        .map_err(|e| format!("Connexion impossible : {e}"))?;
+                    let status = resp.status();
+                    if status.as_u16() == 401 || status.as_u16() == 403 {
+                        Err(format!(
+                            "Authentification refusée (HTTP {})",
+                            status.as_u16()
+                        ))
+                    } else if status.is_server_error() {
+                        Err(format!("API en erreur (HTTP {})", status.as_u16()))
+                    } else {
+                        Ok(format!(
+                            "API joignable (HTTP {}, {} outil(s) défini(s))",
+                            status.as_u16(),
+                            tools.len()
+                        ))
+                    }
+                }
+            }
+        }
         other => Err(format!("Type inconnu : {other}")),
     };
     store.connector_set_check(id, result.as_ref().err().map(|s| s.as_str()));
@@ -3175,6 +3562,20 @@ mod tests {
     }
 
     #[test]
+    fn filters_sensitive_codes_and_reset_links_in_email_body() {
+        let body = "Bonjour,\nVotre code de vérification est 482913.\nCliquez ici: https://example.com/reset?token=abc\nBonne journée.";
+        let (filtered, changed) = filter_sensitive_email_body(body);
+        assert!(changed);
+        assert!(!filtered.contains("482913"));
+        assert!(!filtered.contains("https://example.com/reset"));
+        assert!(filtered.contains("Bonne journée."));
+        assert!(filtered.contains("Contenu sensible filtré"));
+        let (normal, changed2) = filter_sensitive_email_body("Résumé de réunion : budget validé.");
+        assert!(!changed2);
+        assert_eq!(normal, "Résumé de réunion : budget validé.");
+    }
+
+    #[test]
     fn schema_lists_all_connectors_and_secret_fields() {
         let kinds: Vec<String> = kind_schema()
             .as_array()
@@ -3198,6 +3599,7 @@ mod tests {
             "facebook",
             "hubspot",
             "xero",
+            "customHttp",
             "vm",
         ] {
             assert!(kinds.iter().any(|x| x == k), "missing {k}");
@@ -3214,6 +3616,31 @@ mod tests {
         assert!(is_connector_tool("facebook_page_post"));
         assert_eq!(secret_fields("metaAds"), &["token"]);
         assert_eq!(secret_fields("xero"), &["clientSecret", "refreshToken"]);
+        assert_eq!(secret_fields("customHttp"), &["token"]);
+        let row = json!({"id": "con_x", "kind": "customHttp", "config": {
+            "baseUrl": "https://api.example.test/v1",
+            "toolsJson": "[{\"name\":\"Lister les tickets\",\"method\":\"GET\",\"path\":\"/tickets\",\"params\":{\"q\":{\"in\":\"query\",\"required\":true},\"limit\":{\"in\":\"query\",\"type\":\"number\"}}}]"
+        }});
+        let defs = custom_tool_defs(&row);
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0]["name"], "custom_lister_les_tickets");
+        assert_eq!(defs[0]["inputSchema"]["required"][0], "q");
+        let (method, url, query, body) = custom_tool_execute_prepare(
+            &row,
+            &custom_tools(&row)[0],
+            &json!({"q": "bug", "limit": 5}),
+        )
+        .unwrap();
+        assert_eq!(method, "GET");
+        assert_eq!(url, "https://api.example.test/v1/tickets");
+        assert_eq!(
+            query,
+            vec![
+                ("limit".to_string(), "5".to_string()),
+                ("q".to_string(), "bug".to_string())
+            ]
+        );
+        assert!(body.as_object().unwrap().is_empty());
         assert!(!is_connector_tool("read_file"));
     }
 }

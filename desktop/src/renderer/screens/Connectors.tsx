@@ -432,6 +432,10 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [busyTunnel, setBusyTunnel] = useState(false);
   const [service, setService] = useState<ServiceStatus | null>(null);
   const [busyService, setBusyService] = useState(false);
+  const [backups, setBackups] = useState<{ name: string; bytes: number; modifiedAt: number; encrypted: boolean }[]>([]);
+  const [passphrase, setPassphrase] = useState("");
+  const [busyBackup, setBusyBackup] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<string | null>(null);
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -501,7 +505,53 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
     call<BrowserStatus>("browser.status", {}, { quiet: true }).then(setBrowser, () => undefined);
     call<VoiceStatus>("voice.status", {}, { quiet: true }).then(setVoice, () => undefined);
     call<ServiceStatus>("agent.serviceStatus", {}, { quiet: true }).then(setService, () => undefined);
+    call<{ items: { name: string; bytes: number; modifiedAt: number; encrypted: boolean }[] }>("agent.backupList", {}, { quiet: true })
+      .then((r) => setBackups(r.items ?? []), () => undefined);
   }, []);
+
+  const createBackup = async () => {
+    setBusyBackup("create");
+    try {
+      const r = await call<{ backup: { name: string; encrypted: boolean } }>("agent.backupCreate", {});
+      pushToast({ tone: "ok", title: t("Sauvegarde complète créée"), body: r.backup.name }, 4000);
+      await refresh();
+    } catch {
+      /* toast */
+    } finally {
+      setBusyBackup(null);
+    }
+  };
+  const savePassphrase = async (clear: boolean) => {
+    if (!clear && passphrase.trim().length < 8) {
+      pushToast({ tone: "danger", title: t("Le mot de passe doit contenir au moins 8 caractères.") }, 4000);
+      return;
+    }
+    setBusyBackup("passphrase");
+    try {
+      await call("agent.setBackupPassphrase", { passphrase: clear ? "" : passphrase.trim() });
+      setPassphrase("");
+      pushToast({ tone: "ok", title: clear ? t("Mot de passe de sauvegarde effacé") : t("Mot de passe de sauvegarde défini") }, 3000);
+      const next = await call<AgentSettings>("agent.settings", {}, { quiet: true });
+      onSettings(next);
+      setDraft(next);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyBackup(null);
+    }
+  };
+  const restoreBackup = async (name: string) => {
+    setRestoreTarget(null);
+    setBusyBackup("restore");
+    try {
+      const r = await call<{ message?: string }>("agent.backupRestore", { name });
+      pushToast({ tone: "ok", title: t("Restauration préparée"), body: r.message }, 8000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyBackup(null);
+    }
+  };
 
   const installService = async () => {
     setBusyService(true);
@@ -662,6 +712,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const pwaUrl = settings && api ? `http://${api.access === "lan" ? location.hostname : "127.0.0.1"}:${api.port}/app` : "";
 
   return (
+    <>
     <div className="flex flex-col gap-4">
       <section className="glass-card rounded-lg p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -756,6 +807,50 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         {service?.unitPath && <p className="mt-2 break-all font-mono text-xs text-ink-3">{service.unitPath}</p>}
       </section>
 
+      <section className="glass-card rounded-lg p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-md font-semibold text-ink">{t("Sauvegardes automatiques et restauration")}</h2>
+            <p className="mt-1 text-sm text-ink-2">{t("Archive complète (state.json, agent.db et workspace) créée automatiquement selon l'intervalle configuré, avec rétention. Définissez un mot de passe pour chiffrer les archives en AES-256 (openssl). La restauration prépare les fichiers et s'applique au prochain redémarrage de Wroom.")}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Pill tone={draft?.backupHasPassphrase ? "ok" : "neutral"}>{draft?.backupHasPassphrase ? t("Chiffrement activé") : t("Sans chiffrement")}</Pill>
+            <Button size="sm" icon={<Download className="size-3.5" />} loading={busyBackup === "create"} onClick={() => void createBackup()}>{t("Sauvegarder maintenant")}</Button>
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <TextInput
+            type="password"
+            value={passphrase}
+            onChange={(e) => setPassphrase(e.target.value)}
+            placeholder={t("Mot de passe de chiffrement (min. 8 caractères)")}
+            aria-label={t("Mot de passe de chiffrement")}
+            className="h-9 min-w-[220px] flex-1"
+          />
+          <Button size="sm" variant="secondary" icon={<Save className="size-3.5" />} loading={busyBackup === "passphrase"} onClick={() => void savePassphrase(false)}>{t("Définir le mot de passe")}</Button>
+          {draft?.backupHasPassphrase && (
+            <Button size="sm" variant="ghost" disabled={busyBackup === "passphrase"} onClick={() => void savePassphrase(true)}>{t("Effacer")}</Button>
+          )}
+        </div>
+        {backups.length > 0 ? (
+          <div className="mt-3 flex flex-col divide-y divide-line/60">
+            {backups.slice(0, 8).map((b) => (
+              <div key={b.name} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-xs text-ink">{b.name}</div>
+                  <div className="text-xs text-ink-3">{new Date(b.modifiedAt).toLocaleString()} · {Math.max(1, Math.round(b.bytes / 1024))} Ko</div>
+                </div>
+                {b.encrypted && <Pill tone="ok">{t("Chiffrée")}</Pill>}
+                <Button size="sm" variant="ghost" disabled={!!busyBackup} onClick={() => setRestoreTarget(b.name)}>{t("Restaurer")}</Button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-3 text-sm text-ink-3">{t("Aucune sauvegarde complète pour l'instant.")}</p>
+        )}
+      </section>
+
       {draft && (
         <section className="glass-card rounded-lg p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -799,6 +894,21 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Rétention messages/audit (jours, 0 = illimité)")} htmlFor="set-retention">
               <TextInput id="set-retention" type="number" min={0} max={3650} value={draft.retentionDays} onChange={(e) => setDraft({ ...draft, retentionDays: Number(e.target.value) })} />
             </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Sauvegardes automatiques")}</div>
+                <div className="text-xs text-ink-2">{t("Crée une archive complète périodique dans le dossier backups de Wroom.")}</div>
+              </div>
+              <Switch label={t("Sauvegardes automatiques")} checked={draft.autoBackup ?? true} onChange={(v) => setDraft({ ...draft, autoBackup: v })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t("Intervalle de sauvegarde (heures)")} htmlFor="set-backup-hours">
+                <TextInput id="set-backup-hours" type="number" min={1} max={168} value={draft.backupIntervalHours ?? 24} onChange={(e) => setDraft({ ...draft, backupIntervalHours: Number(e.target.value) })} />
+              </Field>
+              <Field label={t("Rétention des sauvegardes (jours)")} htmlFor="set-backup-days">
+                <TextInput id="set-backup-days" type="number" min={1} max={365} value={draft.backupRetentionDays ?? 14} onChange={(e) => setDraft({ ...draft, backupRetentionDays: Number(e.target.value) })} />
+              </Field>
+            </div>
             <Field label={t("Modèle Piper (chemin .onnx, optionnel)")} htmlFor="set-piper">
               <TextInput id="set-piper" value={draft.voicePiperModel} onChange={(e) => setDraft({ ...draft, voicePiperModel: e.target.value })} />
             </Field>
@@ -925,6 +1035,17 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         </section>
       )}
     </div>
+    <Confirm
+      open={!!restoreTarget}
+      title={t("Restaurer cette sauvegarde ?")}
+      body={t("Les fichiers de la sauvegarde seront préparés et appliqués au prochain redémarrage de Wroom (état, base agent et workspace actuels remplacés).")}
+      confirmLabel={t("Restaurer")}
+      danger
+      busy={busyBackup === "restore"}
+      onCancel={() => setRestoreTarget(null)}
+      onConfirm={() => restoreTarget && void restoreBackup(restoreTarget)}
+    />
+    </>
   );
 }
 

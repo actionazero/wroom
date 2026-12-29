@@ -53,6 +53,8 @@ export interface AgentSession {
   id: string;
   title: string;
   employeeId?: string | null;
+  parentId?: string | null;
+  kind?: "main" | "side" | "fork" | string;
   createdAt: number;
   updatedAt: number;
   messageCount?: number;
@@ -186,6 +188,10 @@ export interface AgentSettings {
   notifyTelegram: boolean;
   notifyWhatsapp: boolean;
   reasoningEffort: string;
+  autoBackup: boolean;
+  backupIntervalHours: number;
+  backupRetentionDays: number;
+  backupHasPassphrase: boolean;
   inboundWebhookSecret: string;
 }
 
@@ -227,6 +233,9 @@ export interface SpaceSummary {
   state?: Record<string, unknown>;
   updatedAt?: number;
   createdAt?: number;
+  shareToken?: string | null;
+  refreshMinutes?: number;
+  lastRefreshAt?: number | null;
 }
 
 export interface Space extends SpaceSummary {

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -764,6 +764,11 @@ pub async fn request_approval(
     let id = format!("apr_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().await.insert(id.clone(), tx);
+    app.state::<crate::store::AppState>()
+        .approval_info
+        .lock()
+        .await
+        .insert(id.clone(), json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments, "createdAt": crate::models::now_ms()}));
     let payload = json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments});
     crate::agent::alert_approval(app, tool, arguments);
     let _ = app.emit(
@@ -775,11 +780,37 @@ pub async fn request_approval(
         }],
     );
     match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err("Action Computer Use refusée par l'utilisateur.".into()),
-        Ok(Err(_)) => Err("Approbation Computer Use annulée.".into()),
+        Ok(Ok(true)) => {
+            app.state::<crate::store::AppState>()
+                .approval_info
+                .lock()
+                .await
+                .remove(&id);
+            Ok(())
+        }
+        Ok(Ok(false)) => {
+            app.state::<crate::store::AppState>()
+                .approval_info
+                .lock()
+                .await
+                .remove(&id);
+            Err("Action Computer Use refusée par l'utilisateur.".into())
+        }
+        Ok(Err(_)) => {
+            app.state::<crate::store::AppState>()
+                .approval_info
+                .lock()
+                .await
+                .remove(&id);
+            Err("Approbation Computer Use annulée.".into())
+        }
         Err(_) => {
             approvals.lock().await.remove(&id);
+            app.state::<crate::store::AppState>()
+                .approval_info
+                .lock()
+                .await
+                .remove(&id);
             let _ = app.emit(
                 "muse:events",
                 &vec![EventItem {

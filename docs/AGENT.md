@@ -1,4 +1,4 @@
-# Plateforme agent (Wroom 0.11.2)
+# Plateforme agent (Wroom 0.12.0)
 
 Wroom embarque un agent personnel **local-first** : il planifie, appelle des outils,
 demande l'approbation de l'utilisateur pour les actions sensibles et journalise tout
@@ -127,6 +127,16 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 - `voice.stopSpeak` coupe immédiatement la lecture Piper/espeak (barge-in depuis l'écran Agent en cliquant sur le bouton vocal).
 - Enregistrement : arrêt propre par SIGINT (finalise le header WAV et vide les tampons de `pw-record`/`parecord`/`arecord`) puis transcription `whisper-cli -np` ; en cas d'échec, le message affiche la fin du journal (cause réelle) plutôt que le début des logs verbeux.
 - **Dictée manuelle** : `voice.recordStart` démarre un enregistrement sans limite de durée, `voice.recordStop` l'arrête proprement et renvoie la transcription, `voice.recordCancel` l'annule (changement d'écran, fermeture de l'application). L'interface utilise un bouton bascule « Activer la dictée » / « Désactiver la dictée » dans le mode Agent et dans Connecteurs › Voix.
+
+## Approbations distantes, sous-agents, sessions et sauvegardes (0.12.0)
+- **PWA / mobile** : `GET /v1/agent/approvals` (staff) liste les approbations en attente (outil, arguments, date) ; `POST /v1/agent/approvals/{id}` `{allow:true|false}` accepte ou refuse l'action (agent et Computer Use) depuis la PWA, avec journalisation.
+- **Sous-agents** : outil `delegate_task {task, context?, tools?, max_steps?}` ; contexte isolé, outils restreints par liste, sous-agent sans récursion, mêmes politiques/approbations/audit (`subagent_tool`). Utile pour déléguer recherche/analyse en parallèle.
+- **Sessions** : chats latéraux et branches (`agent.sessionFork {sessionId, kind:"side"|"fork", messageId?}`), renommage (`agent.sessionRename`), recherche et export Markdown dans l'UI ; colonnes `sessions.parent_id`, `sessions.kind` (migration v5).
+- **Sauvegardes complètes** : `agent.backupCreate` archive `state.json`, `agent.db` et `workspace` dans `backups/wroom-backup-*.zip` (chiffrement AES-256 si mot de passe défini via `agent.setBackupPassphrase`, secret trousseau) ; automatique selon `autoBackup`/`backupIntervalHours`/`backupRetentionDays` dans le planificateur ; `agent.backupList` ; `agent.backupRestore` prépare `restore-pending/` appliqué au démarrage (état/base/workspace). Test de restauration manuel recommandé avant de compter dessus.
+- **Sécurité contenu** : `injection_signals()` détecte les formulations d'injection dans les sorties non fiables, ajoute `suspicious="true"` + audit `security` ; les corps d'e-mails lus filtrent OTP, mots de passe et liens de réinitialisation/magic link (`filter_sensitive_email_body`).
+- **Connecteur HTTP personnalisé** : kind `customHttp` (baseUrl, authHeader, authPrefix, token secret, toolsJson) ; outils `custom_<nom>` générés dynamiquement, requêtes query/body/path via `net_guard`, test de connexion, politiques d'approbation par outil.
+- **Espaces** : partage public lecture seule (`space.share`, route `/v1/spaces/share/{token}`), versions (snapshot avant chaque `space_save`, `space.versions`, `space.restoreVersion`), rafraîchissement automatique par l'agent (`space.setRefresh`, `space.refreshNow`, `tick_spaces`) avec événement `space.updated`.
+- **Médias/voix** : durées vidéo 15/20/30 s proposées dans le Studio (le modèle doit les supporter), avatar expressif animé dans le mode Agent selon l'état (écoute/réflexion/parole).
 
 ## Audit
 Chaque exécution, appel d'outil et décision (politique, approbation, refus, timeout,

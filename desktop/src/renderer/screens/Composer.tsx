@@ -405,7 +405,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               <Menu
                 label={t("Durée")}
                 width={150}
-                items={[4, 5, 6, 8, 10].map((n) => ({ label: `${n} s`, checked: d.videoDuration === n, onSelect: () => setDraft({ videoDuration: n }) }))}
+                items={[4, 5, 6, 8, 10, 15, 20, 30].map((n) => ({ label: `${n} s`, checked: d.videoDuration === n, onSelect: () => setDraft({ videoDuration: n }) }))}
                 trigger={(p) => (
                   <button type="button" {...p} title={t("Durée de la vidéo")} className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8">
                     <Clock className="size-4" aria-hidden />

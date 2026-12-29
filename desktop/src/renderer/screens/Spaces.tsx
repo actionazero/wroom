@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Code, Eye, LayoutDashboard, Pencil, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import { Clock, Code, Eye, History, LayoutDashboard, Pencil, Plus, RefreshCw, Save, Share2, Trash2 } from "lucide-react";
 import type { Space, SpaceSummary } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
-import { pushToast } from "../lib/store";
+import { onEntity, pushToast, useUi } from "../lib/store";
 import { Confirm, Dialog } from "../components/Overlay";
 import { Button, Field, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
 
@@ -146,6 +146,10 @@ export function Spaces({ initialId }: { initialId?: string }) {
   const [loading, setLoading] = useState(true);
   const [dialog, setDialog] = useState<SpaceForm | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SpaceSummary | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [versions, setVersions] = useState<{ id: number; title: string; author: string; createdAt: number; bytes: number }[]>([]);
+  const api = useUi((s) => s.snap?.api);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const refresh = useCallback(async () => {
@@ -167,23 +171,33 @@ export function Spaces({ initialId }: { initialId?: string }) {
     if (initialId) setSelected(initialId);
   }, [initialId]);
 
-  useEffect(() => {
-    if (!selected) {
+  const loadDetail = useCallback(async (id: string | null) => {
+    if (!id) {
       setDetail(null);
       return;
     }
-    let cancelled = false;
-    void call<{ space: Space }>("space.get", { id: selected }, { quiet: true })
-      .then((r) => {
-        if (!cancelled) setDetail(r.space);
-      })
-      .catch(() => {
-        if (!cancelled) setDetail(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selected]);
+    try {
+      const r = await call<{ space: Space }>("space.get", { id }, { quiet: true });
+      setDetail(r.space);
+    } catch {
+      setDetail(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDetail(selected);
+  }, [selected, loadDetail]);
+
+  useEffect(
+    () =>
+      onEntity((type, payload) => {
+        if (type !== "space.updated") return;
+        const id = (payload as { id?: string })?.id;
+        void refresh();
+        if (!id || id === selected) void loadDetail(selected);
+      }),
+    [refresh, loadDetail, selected],
+  );
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {
@@ -201,6 +215,92 @@ export function Spaces({ initialId }: { initialId?: string }) {
   const edit = () => {
     if (!detail) return;
     setDialog({ id: detail.id, title: detail.title, description: detail.description, icon: detail.icon, html: detail.html });
+  };
+
+  const share = async () => {
+    if (!detail) return;
+    setBusyAction("share");
+    try {
+      const r = await call<{ token: string; path: string }>("space.share", { id: detail.id });
+      const port = api?.port ?? 47821;
+      const host = api?.access === "lan" ? location.hostname : "127.0.0.1";
+      const url = `http://${host}:${port}${r.path}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        pushToast({ tone: "ok", title: t("Lien de partage copié"), body: url }, 5000);
+      } catch {
+        pushToast({ tone: "info", title: t("Lien de partage"), body: url }, 7000);
+      }
+      await refresh();
+      await loadDetail(detail.id);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const unshare = async () => {
+    if (!detail) return;
+    setBusyAction("unshare");
+    try {
+      await call("space.unshare", { id: detail.id }, { quiet: true });
+      pushToast({ tone: "ok", title: t("Partage révoqué") }, 2500);
+      await refresh();
+      await loadDetail(detail.id);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const refreshNow = async () => {
+    if (!detail) return;
+    setBusyAction("refresh");
+    try {
+      await call("space.refreshNow", { id: detail.id });
+      pushToast({ tone: "ok", title: t("L'agent met à jour l'espace…") }, 3500);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const setRefresh = async (minutes: number) => {
+    if (!detail) return;
+    try {
+      await call("space.setRefresh", { id: detail.id, minutes }, { quiet: true });
+      await loadDetail(detail.id);
+      await refresh();
+    } catch {
+      /* toast */
+    }
+  };
+
+  const openHistory = async () => {
+    if (!detail) return;
+    try {
+      const r = await call<{ items: { id: number; title: string; author: string; createdAt: number; bytes: number }[] }>("space.versions", { id: detail.id }, { quiet: true });
+      setVersions(r.items ?? []);
+      setHistoryOpen(true);
+    } catch {
+      /* toast */
+    }
+  };
+
+  const restoreVersion = async (versionId: number) => {
+    if (!detail) return;
+    try {
+      await call("space.restoreVersion", { id: detail.id, versionId }, { quiet: true });
+      setHistoryOpen(false);
+      pushToast({ tone: "ok", title: t("Version restaurée") }, 2500);
+      await loadDetail(detail.id);
+      await refresh();
+    } catch {
+      /* toast */
+    }
   };
 
   const remove = async () => {
@@ -273,8 +373,34 @@ export function Spaces({ initialId }: { initialId?: string }) {
                       <Pill tone="ok"><Code className="size-3.5" aria-hidden />{t("HTML interactif")}</Pill>
                     </div>
                     {detail.description && <p className="mt-1 text-sm text-ink-2">{detail.description}</p>}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+                      <Clock className="size-3.5" aria-hidden />
+                      <label className="inline-flex items-center gap-1.5">
+                        <span>{t("Rafraîchissement auto")}</span>
+                        <select
+                          value={detail.refreshMinutes ?? 0}
+                          onChange={(e) => void setRefresh(Number(e.target.value))}
+                          aria-label={t("Rafraîchissement automatique")}
+                          className="h-7 rounded-md border border-line-strong bg-surface px-1.5 text-xs text-ink"
+                        >
+                          <option value={0}>{t("Désactivé")}</option>
+                          <option value={15}>{t("15 minutes")}</option>
+                          <option value={60}>{t("1 heure")}</option>
+                          <option value={360}>{t("6 heures")}</option>
+                          <option value={1440}>{t("24 heures")}</option>
+                        </select>
+                      </label>
+                      {detail.shareToken && <Pill tone="ok">{t("Partagé (lecture seule)")}</Pill>}
+                      {detail.lastRefreshAt ? <span>{t("Dernière mise à jour par l'agent :")} {new Date(detail.lastRefreshAt).toLocaleString()}</span> : null}
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                    <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} loading={busyAction === "refresh"} onClick={() => void refreshNow()} title={t("Demander à l'agent de mettre à jour cet espace avec les données fraîches.")}>{t("Mettre à jour")}</Button>
+                    <Button size="sm" variant="secondary" icon={<Share2 className="size-3.5" />} loading={busyAction === "share"} onClick={() => void share()}>{detail.shareToken ? t("Copier le lien") : t("Partager")}</Button>
+                    {detail.shareToken && (
+                      <Button size="sm" variant="ghost" loading={busyAction === "unshare"} onClick={() => void unshare()}>{t("Révoquer")}</Button>
+                    )}
+                    <Button size="sm" variant="ghost" icon={<History className="size-3.5" />} onClick={() => void openHistory()}>{t("Historique")}</Button>
                     <Button size="sm" variant="secondary" icon={<Pencil className="size-3.5" />} onClick={edit}>{t("Modifier")}</Button>
                     <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget(detail)}><Trash2 className="size-4" /></IconButton>
                   </div>
@@ -295,6 +421,31 @@ export function Spaces({ initialId }: { initialId?: string }) {
       )}
 
       {dialog && <SpaceDialog open initial={dialog} onClose={() => setDialog(null)} onSaved={(id) => { setSelected(id); void refresh(); }} />}
+      {historyOpen && (
+        <Dialog
+          open
+          onClose={() => setHistoryOpen(false)}
+          title={t("Historique des versions")}
+          width={560}
+          footer={<Button variant="ghost" onClick={() => setHistoryOpen(false)}>{t("Fermer")}</Button>}
+        >
+          {versions.length === 0 ? (
+            <p className="text-sm text-ink-3">{t("Aucune version antérieure enregistrée pour cet espace.")}</p>
+          ) : (
+            <div className="flex max-h-[360px] flex-col divide-y divide-line/60 overflow-y-auto">
+              {versions.map((v) => (
+                <div key={v.id} className="flex items-center gap-3 py-2.5 text-sm">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-ink">{v.title}</div>
+                    <div className="text-xs text-ink-3">{new Date(v.createdAt).toLocaleString()} · {v.author === "user" ? t("Vous") : v.author === "agent" ? t("Agent") : v.author} · {Math.max(1, Math.round(v.bytes / 1024))} Ko</div>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => void restoreVersion(v.id)}>{t("Restaurer")}</Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Dialog>
+      )}
       <Confirm
         open={!!deleteTarget}
         title={t("Supprimer cet espace ?")}

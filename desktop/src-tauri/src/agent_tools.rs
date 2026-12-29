@@ -149,6 +149,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("computer_click", "Computer Use — cliquer (left/right/middle).", json!({"button": {"type": "string"}}), &[]),
         spec("computer_type_text", "Computer Use — saisir du texte au clavier.", json!({"text": {"type": "string"}}), &["text"]),
         spec("computer_press_key", "Computer Use — appuyer sur une touche ou combinaison.", json!({"key": {"type": "string"}}), &["key"]),
+        spec("delegate_task", "Déléguer une sous-tâche à un sous-agent isolé (contexte séparé, mêmes politiques/approbations/audit, sans récursion). Retourne son résultat final.", json!({"task": {"type": "string", "description": "Sous-tâche précise à accomplir"}, "context": {"type": "string", "description": "Contexte utile (facultatif)"}, "tools": {"type": "array", "items": {"type": "string"}, "description": "Liste optionnelle de noms d'outils autorisés pour le sous-agent"}, "max_steps": {"type": "number", "description": "Étapes max du sous-agent (défaut 8, max 20)"}}), &["task"]),
         spec("skill_create", "Créer un outil personnalisé (script bash ou python) réutilisable ensuite par l'agent.", json!({"name": {"type": "string", "description": "minuscules, chiffres, _"}, "description": {"type": "string"}, "language": {"type": "string", "enum": ["bash", "python"]}, "code": {"type": "string"}}), &["name", "description", "language", "code"]),
     ]
 }
@@ -443,701 +444,884 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 
 // ---------------------------------------------------------------- execution
 
-pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value, String> {
-    if let Some(short) = name.strip_prefix("computer_") {
-        let state = ctx.app.state::<crate::store::AppState>();
-        return crate::computer::run_tool(
-            ctx.app,
-            &state.db,
-            &state.paths,
-            &state.approvals,
-            short,
-            args,
-            true,
-        )
-        .await;
-    }
-    if crate::connectors::is_connector_tool(name) {
-        return crate::connectors::call_tool(ctx.store, ctx.data_dir, name, args).await;
-    }
-    if let Some((sid, tool)) = crate::mcp_client::split_namespaced(name) {
-        let server = ctx.store.mcp_get(&sid).ok_or("Serveur MCP introuvable")?;
-        if server["enabled"].as_bool() != Some(true) {
-            return Err("Serveur MCP désactivé.".into());
+async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
+    let task = args
+        .get("task")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("task manquant")?;
+    let context = args.get("context").and_then(|v| v.as_str()).unwrap_or("");
+    let max_steps = args
+        .get("max_steps")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(8)
+        .clamp(1, 20) as usize;
+    let allowed: Option<Vec<String>> = args.get("tools").and_then(|v| v.as_array()).map(|a| {
+        a.iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect()
+    });
+    let mut defs = all_defs(ctx.store);
+    defs.retain(|d| {
+        let n = d["name"].as_str().unwrap_or("");
+        if n == "delegate_task" {
+            return false;
         }
-        return crate::mcp_client::call_tool(&server, &tool, args).await;
-    }
-    if let Some(skill_name) = name.strip_prefix("skill_") {
-        let skill = ctx
-            .store
-            .skill_get(skill_name)
-            .ok_or("Outil personnalisé introuvable")?;
-        let language = skill["language"].as_str().unwrap_or("bash");
-        let code = skill["code"].as_str().unwrap_or("");
-        let input = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
-        let escaped = input.replace('\'', "'\\''");
-        let ws = sandbox::workspace_dir(ctx.data_dir);
-        let tmp = ws.join(".wroom-tmp");
-        std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        let file = tmp.join(format!(
-            "skill_{skill_name}.{}",
-            if language == "python" { "py" } else { "sh" }
-        ));
-        std::fs::write(&file, code).map_err(|e| e.to_string())?;
-        let rel = format!(
-            ".wroom-tmp/skill_{skill_name}.{}",
-            if language == "python" { "py" } else { "sh" }
-        );
-        let cmd = if language == "python" {
-            format!("SKILL_INPUT='{escaped}' python3 {rel}")
+        if n.starts_with("computer_")
+            && !allowed
+                .as_ref()
+                .map(|a| a.iter().any(|x| x == n))
+                .unwrap_or(false)
+        {
+            return false;
+        }
+        if let Some(a) = &allowed {
+            a.iter().any(|x| x == n)
         } else {
-            format!("SKILL_INPUT='{escaped}' bash {rel}")
-        };
-        let timeout = args
-            .get("timeout_s")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(60)
-            .clamp(1, 180) as u64;
+            true
+        }
+    });
+    let tool_specs: Vec<Value> = defs.iter().map(crate::agent_llm::tool_to_openai).collect();
+    let mut messages = vec![
+        json!({"role": "system", "content": "Tu es un sous-agent délégué par l'agent principal de Wroom. Accomplis la tâche confiée avec les outils autorisés, vérifie les résultats et réponds de façon concise avec les faits, chemins ou sources utiles. Les actions sensibles suivent les mêmes politiques et approbations. Ne délègue pas à d'autres sous-agents."}),
+        json!({"role": "user", "content": format!("Tâche : {task}\n\nContexte fourni : {context}")}),
+    ];
+    let purchase_guard = ctx
+        .store
+        .kv_get("purchaseGuard")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(true);
+    let mut steps = 0usize;
+    let mut calls_done = 0usize;
+    while steps < max_steps {
+        steps += 1;
+        let (reply, _label, _model) = crate::agent_llm::chat_with_tools(
+            ctx.providers,
+            None,
+            None,
+            None,
+            &messages,
+            &tool_specs,
+        )
+        .await?;
+        if reply.tool_calls.is_empty() {
+            let content = reply.content.trim();
+            if content.is_empty() {
+                continue;
+            }
+            return Ok(
+                json!({"result": content, "steps": steps, "toolCalls": calls_done, "subagent": true}),
+            );
+        }
+        let calls_json: Vec<Value> = reply
+            .tool_calls
+            .iter()
+            .map(|c| json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
+            .collect();
+        messages
+            .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
+        for call in &reply.tool_calls {
+            calls_done += 1;
+            let mut policy = ctx
+                .store
+                .policy_get(&call.name)
+                .unwrap_or_else(|| default_policy(&call.name).to_string());
+            if policy == "allow"
+                && purchase_guard
+                && crate::agent::looks_like_purchase(&call.name, &call.arguments)
+            {
+                policy = "ask".into();
+            }
+            let (allowed_call, decision, reason) = if policy == "deny" {
+                (
+                    false,
+                    "denied_policy",
+                    Some("Action refusée par la politique d'outils.".to_string()),
+                )
+            } else if policy == "ask" {
+                let state = ctx.app.state::<crate::store::AppState>();
+                match crate::agent::request_approval(
+                    ctx.app,
+                    &state.approvals,
+                    &call.name,
+                    &call.arguments,
+                )
+                .await
+                {
+                    Ok(()) => (true, "approved", None),
+                    Err(e) => (false, "denied_user", Some(e)),
+                }
+            } else {
+                (true, "allowed", None)
+            };
+            let (ok, text, dur) = if !allowed_call {
+                (
+                    false,
+                    format!("Action non exécutée : {}", reason.unwrap_or_default()),
+                    0i64,
+                )
+            } else {
+                let started = std::time::Instant::now();
+                let outcome = tokio::time::timeout(
+                    Duration::from_secs(180),
+                    execute(ctx, &call.name, &call.arguments),
+                )
+                .await;
+                let (ok, v) = match outcome {
+                    Ok(Ok(v)) => (true, v),
+                    Ok(Err(e)) => (false, json!({"error": e})),
+                    Err(_) => (
+                        false,
+                        json!({"error": "Outil interrompu : délai dépassé (180 s)."}),
+                    ),
+                };
+                let text = if ok {
+                    v.to_string()
+                } else {
+                    v["error"].as_str().unwrap_or("Erreur inconnue").to_string()
+                };
+                (
+                    ok,
+                    truncate_chars(&text, 6000),
+                    started.elapsed().as_millis() as i64,
+                )
+            };
+            ctx.store.audit_add(
+                Some(ctx.run_id),
+                None,
+                "subagent_tool",
+                Some(&call.name),
+                Some(&call.arguments),
+                Some(decision),
+                if ok { "ok" } else { "error" },
+                Some(&text),
+                Some(dur),
+            );
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "name": call.name,
+                "content": crate::agent::for_llm_tool(&call.name, &text)
+            }));
+        }
+    }
+    Err(format!(
+        "Sous-agent : limite d'étapes atteinte ({max_steps}) sans réponse finale."
+    ))
+}
+
+pub fn execute<'a>(
+    ctx: &'a ToolCtx<'a>,
+    name: &'a str,
+    args: &'a Value,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>> {
+    Box::pin(async move {
+        if let Some(short) = name.strip_prefix("computer_") {
+            let state = ctx.app.state::<crate::store::AppState>();
+            return crate::computer::run_tool(
+                ctx.app,
+                &state.db,
+                &state.paths,
+                &state.approvals,
+                short,
+                args,
+                true,
+            )
+            .await;
+        }
+        if crate::connectors::is_connector_tool(name) {
+            return crate::connectors::call_tool(ctx.store, ctx.data_dir, name, args).await;
+        }
+        if let Some((sid, tool)) = crate::mcp_client::split_namespaced(name) {
+            let server = ctx.store.mcp_get(&sid).ok_or("Serveur MCP introuvable")?;
+            if server["enabled"].as_bool() != Some(true) {
+                return Err("Serveur MCP désactivé.".into());
+            }
+            return crate::mcp_client::call_tool(&server, &tool, args).await;
+        }
+        if let Some(skill_name) = name.strip_prefix("skill_") {
+            let skill = ctx
+                .store
+                .skill_get(skill_name)
+                .ok_or("Outil personnalisé introuvable")?;
+            let language = skill["language"].as_str().unwrap_or("bash");
+            let code = skill["code"].as_str().unwrap_or("");
+            let input = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
+            let escaped = input.replace('\'', "'\\''");
+            let ws = sandbox::workspace_dir(ctx.data_dir);
+            let tmp = ws.join(".wroom-tmp");
+            std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+            let file = tmp.join(format!(
+                "skill_{skill_name}.{}",
+                if language == "python" { "py" } else { "sh" }
+            ));
+            std::fs::write(&file, code).map_err(|e| e.to_string())?;
+            let rel = format!(
+                ".wroom-tmp/skill_{skill_name}.{}",
+                if language == "python" { "py" } else { "sh" }
+            );
+            let cmd = if language == "python" {
+                format!("SKILL_INPUT='{escaped}' python3 {rel}")
+            } else {
+                format!("SKILL_INPUT='{escaped}' bash {rel}")
+            };
+            let timeout = args
+                .get("timeout_s")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(60)
+                .clamp(1, 180) as u64;
+            let allow_unsandboxed = ctx
+                .store
+                .kv_get("allowUnsandboxed")
+                .map(|v| v == "true")
+                .unwrap_or(false);
+            return sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed)
+                .await
+                .map(|o| o.to_json());
+        }
+        let ws = sandbox::workspace_dir(ctx.data_dir);
         let allow_unsandboxed = ctx
             .store
             .kv_get("allowUnsandboxed")
             .map(|v| v == "true")
             .unwrap_or(false);
-        return sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed)
-            .await
-            .map(|o| o.to_json());
-    }
-    let ws = sandbox::workspace_dir(ctx.data_dir);
-    let allow_unsandboxed = ctx
-        .store
-        .kv_get("allowUnsandboxed")
-        .map(|v| v == "true")
-        .unwrap_or(false);
-    match name {
-        "update_plan" => {
-            let steps = args.get("steps").cloned().unwrap_or(json!([]));
-            if !steps.is_array() {
-                return Err("steps doit être un tableau de chaînes.".into());
+        match name {
+            "update_plan" => {
+                let steps = args.get("steps").cloned().unwrap_or(json!([]));
+                if !steps.is_array() {
+                    return Err("steps doit être un tableau de chaînes.".into());
+                }
+                let plan = json!({"steps": steps, "current": args.get("current").and_then(|v| v.as_i64()).unwrap_or(0), "note": args.get("note").and_then(|v| v.as_str()).unwrap_or("")});
+                ctx.store
+                    .run_update(ctx.run_id, &[("plan", plan.clone())])?;
+                Ok(json!({"plan": plan}))
             }
-            let plan = json!({"steps": steps, "current": args.get("current").and_then(|v| v.as_i64()).unwrap_or(0), "note": args.get("note").and_then(|v| v.as_str()).unwrap_or("")});
-            ctx.store
-                .run_update(ctx.run_id, &[("plan", plan.clone())])?;
-            Ok(json!({"plan": plan}))
-        }
-        "list_files" => {
-            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let dir = sandbox::safe_join(&ws, rel)?;
-            let mut entries = Vec::new();
-            let rd = std::fs::read_dir(&dir).map_err(|e| format!("Dossier illisible : {e}"))?;
-            for e in rd.flatten().take(400) {
-                let meta = e.metadata().ok();
-                entries.push(json!({
+            "list_files" => {
+                let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let dir = sandbox::safe_join(&ws, rel)?;
+                let mut entries = Vec::new();
+                let rd = std::fs::read_dir(&dir).map_err(|e| format!("Dossier illisible : {e}"))?;
+                for e in rd.flatten().take(400) {
+                    let meta = e.metadata().ok();
+                    entries.push(json!({
                     "name": e.file_name().to_string_lossy(), "dir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
                     "size": meta.as_ref().map(|m| m.len()).unwrap_or(0)
                 }));
-            }
-            Ok(json!({"path": rel, "entries": entries}))
-        }
-        "read_file" => {
-            let rel = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or("path manquant")?;
-            let path = sandbox::safe_join(&ws, rel)?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("Lecture impossible : {e}"))?;
-            if bytes.len() > 2_000_000 {
-                return Err("Fichier trop volumineux (> 2 Mo).".into());
-            }
-            let max = args
-                .get("max_chars")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(20000)
-                .clamp(200, 60000) as usize;
-            let text = truncate_chars(&String::from_utf8_lossy(&bytes), max);
-            Ok(json!({"path": rel, "content": text, "bytes": bytes.len()}))
-        }
-        "write_file" => {
-            let rel = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or("path manquant")?;
-            let content = args
-                .get("content")
-                .and_then(|v| v.as_str())
-                .ok_or("content manquant")?;
-            let path = sandbox::safe_join(&ws, rel)?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&path, content).map_err(|e| format!("Écriture impossible : {e}"))?;
-            Ok(json!({"path": rel, "bytes": content.len()}))
-        }
-        "delete_file" => {
-            let rel = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or("path manquant")?;
-            let path = sandbox::safe_join(&ws, rel)?;
-            if path == ws {
-                return Err("Impossible de supprimer le dossier de travail.".into());
-            }
-            if path.is_dir() {
-                std::fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
-            } else {
-                std::fs::remove_file(&path).map_err(|e| format!("Suppression impossible : {e}"))?;
-            }
-            Ok(json!({"deleted": rel}))
-        }
-        "run_shell" => {
-            let command = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .ok_or("command manquant")?;
-            let timeout = args
-                .get("timeout_s")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(30)
-                .clamp(1, 300) as u64;
-            let network = args
-                .get("network")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let out =
-                sandbox::run_command(&ws, command, timeout, network, allow_unsandboxed).await?;
-            Ok(out.to_json())
-        }
-        "run_python" => {
-            let code = args
-                .get("code")
-                .and_then(|v| v.as_str())
-                .ok_or("code manquant")?;
-            let timeout = args
-                .get("timeout_s")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(30)
-                .clamp(1, 300) as u64;
-            let out = sandbox::run_python(&ws, code, timeout, allow_unsandboxed).await?;
-            Ok(out.to_json())
-        }
-        "web_fetch" => {
-            let url = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .ok_or("url manquant")?
-                .trim();
-            if let Some(d) = crate::net_guard::blocked_domain(
-                url,
-                &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
-            ) {
-                return Err(format!("Domaine bloqué par les réglages : {d}"));
-            }
-            let allow_private = crate::net_guard::allow_private(ctx.store);
-            let safe = crate::net_guard::check_url(url, allow_private).await?;
-            let resp = crate::net_guard::client(20, allow_private)
-                .get(safe)
-                .send()
-                .await
-                .map_err(|e| format!("Requête web : {e}"))?;
-            let status = resp.status().as_u16();
-            let ct = resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            if let Some(len) = resp.content_length() {
-                if len > 3_000_000 {
-                    return Err(format!("Page trop volumineuse ({len} octets)."));
                 }
+                Ok(json!({"path": rel, "entries": entries}))
             }
-            let text = resp.text().await.unwrap_or_default();
-            let clean = if ct.contains("html") {
-                html_to_text(&text)
-            } else {
-                text
-            };
-            let max = args
-                .get("max_chars")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(12000)
-                .clamp(500, 40000) as usize;
-            Ok(
-                json!({"url": url, "status": status, "contentType": ct, "text": truncate_chars(&clean, max)}),
-            )
-        }
-        "web_search" => {
-            let query = args
-                .get("query")
-                .and_then(|v| v.as_str())
-                .ok_or("query manquant")?;
-            let max = args
-                .get("max_results")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(5) as usize;
-            web_search(ctx, query, max).await
-        }
-        "browser_open" => {
-            let url = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .ok_or("url manquant")?;
-            if let Some(d) = crate::net_guard::blocked_domain(
-                url,
-                &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
-            ) {
-                return Err(format!("Domaine bloqué par les réglages : {d}"));
+            "read_file" => {
+                let rel = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("path manquant")?;
+                let path = sandbox::safe_join(&ws, rel)?;
+                let bytes =
+                    std::fs::read(&path).map_err(|e| format!("Lecture impossible : {e}"))?;
+                if bytes.len() > 2_000_000 {
+                    return Err("Fichier trop volumineux (> 2 Mo).".into());
+                }
+                let max = args
+                    .get("max_chars")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(20000)
+                    .clamp(200, 60000) as usize;
+                let text = truncate_chars(&String::from_utf8_lossy(&bytes), max);
+                Ok(json!({"path": rel, "content": text, "bytes": bytes.len()}))
             }
-            let allow_private = crate::net_guard::allow_private(ctx.store);
-            let safe = crate::net_guard::check_url(url, allow_private).await?;
-            crate::browser::open(ctx.data_dir, safe.as_str()).await
-        }
-        "browser_read" => {
-            let max = args
-                .get("max_chars")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(12000) as usize;
-            crate::browser::read(ctx.data_dir, max).await
-        }
-        "browser_click" => {
-            let selector = args.get("selector").and_then(|v| v.as_str());
-            let text = args.get("text").and_then(|v| v.as_str());
-            if selector.is_none() && text.is_none() {
-                return Err("Précisez selector ou text.".into());
+            "write_file" => {
+                let rel = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("path manquant")?;
+                let content = args
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .ok_or("content manquant")?;
+                let path = sandbox::safe_join(&ws, rel)?;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&path, content).map_err(|e| format!("Écriture impossible : {e}"))?;
+                Ok(json!({"path": rel, "bytes": content.len()}))
             }
-            crate::browser::click(ctx.data_dir, selector, text).await
-        }
-        "browser_type" => {
-            let selector = args.get("selector").and_then(|v| v.as_str());
-            let text = args
-                .get("text")
-                .and_then(|v| v.as_str())
-                .ok_or("text manquant")?;
-            let submit = args
-                .get("submit")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            crate::browser::type_text(ctx.data_dir, selector, text, submit).await
-        }
-        "browser_key" => {
-            let key = args
-                .get("key")
-                .and_then(|v| v.as_str())
-                .ok_or("key manquant")?;
-            crate::browser::press_key(ctx.data_dir, key).await
-        }
-        "browser_screenshot" => {
-            let path = args.get("path").and_then(|v| v.as_str());
-            crate::browser::screenshot(ctx.data_dir, path).await
-        }
-        "browser_tabs" => crate::browser::tabs(ctx.data_dir).await,
-        "browser_new_tab" => {
-            let url = args.get("url").and_then(|v| v.as_str());
-            if let Some(u) = url.filter(|u| u.starts_with("http")) {
+            "delete_file" => {
+                let rel = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("path manquant")?;
+                let path = sandbox::safe_join(&ws, rel)?;
+                if path == ws {
+                    return Err("Impossible de supprimer le dossier de travail.".into());
+                }
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::remove_file(&path)
+                        .map_err(|e| format!("Suppression impossible : {e}"))?;
+                }
+                Ok(json!({"deleted": rel}))
+            }
+            "run_shell" => {
+                let command = args
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .ok_or("command manquant")?;
+                let timeout = args
+                    .get("timeout_s")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(30)
+                    .clamp(1, 300) as u64;
+                let network = args
+                    .get("network")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let out =
+                    sandbox::run_command(&ws, command, timeout, network, allow_unsandboxed).await?;
+                Ok(out.to_json())
+            }
+            "run_python" => {
+                let code = args
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .ok_or("code manquant")?;
+                let timeout = args
+                    .get("timeout_s")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(30)
+                    .clamp(1, 300) as u64;
+                let out = sandbox::run_python(&ws, code, timeout, allow_unsandboxed).await?;
+                Ok(out.to_json())
+            }
+            "web_fetch" => {
+                let url = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .ok_or("url manquant")?
+                    .trim();
                 if let Some(d) = crate::net_guard::blocked_domain(
-                    u,
+                    url,
                     &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
                 ) {
                     return Err(format!("Domaine bloqué par les réglages : {d}"));
                 }
                 let allow_private = crate::net_guard::allow_private(ctx.store);
-                let safe = crate::net_guard::check_url(u, allow_private).await?;
-                crate::browser::new_tab(ctx.data_dir, Some(safe.as_str())).await
-            } else {
-                crate::browser::new_tab(ctx.data_dir, url).await
-            }
-        }
-        "browser_scroll" => {
-            let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(600);
-            crate::browser::scroll(ctx.data_dir, dy).await
-        }
-        "browser_wait" => {
-            let selector = args.get("selector").and_then(|v| v.as_str());
-            let text = args.get("text").and_then(|v| v.as_str());
-            if selector.is_none() && text.is_none() {
-                return Err("Précisez selector ou text.".into());
-            }
-            let timeout = args
-                .get("timeout_ms")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(10_000) as u64;
-            crate::browser::wait_for(ctx.data_dir, selector, text, timeout).await
-        }
-        "browser_select" => {
-            let selector = args
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .ok_or("selector manquant")?;
-            let value = args
-                .get("value")
-                .and_then(|v| v.as_str())
-                .ok_or("value manquant")?;
-            crate::browser::select_option(ctx.data_dir, selector, value).await
-        }
-        "create_document" => {
-            let format = args
-                .get("format")
-                .and_then(|v| v.as_str())
-                .ok_or("format manquant")?;
-            let title = args
-                .get("title")
-                .and_then(|v| v.as_str())
-                .ok_or("title manquant")?;
-            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            let rows = args.get("rows");
-            let dir = ctx.data_dir.join("documents");
-            let path = crate::documents::save_document(&dir, format, title, content, rows)?;
-            Ok(
-                json!({"path": path.to_string_lossy().to_string(), "title": title, "format": format}),
-            )
-        }
-        "ocr_image" => {
-            if !binary_available("tesseract") {
-                return Err(
-                    "tesseract introuvable : installez-le (pacman -S tesseract) pour l'OCR.".into(),
-                );
-            }
-            let rel = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or("path manquant")?;
-            let path = sandbox::safe_join(&ws, rel)?;
-            if !path.is_file() {
-                return Err(format!("Image introuvable dans le workspace : {rel}"));
-            }
-            let default_lang =
-                if std::path::Path::new("/usr/share/tessdata/fra.traineddata").is_file() {
-                    "fra+eng"
+                let safe = crate::net_guard::check_url(url, allow_private).await?;
+                let resp = crate::net_guard::client(20, allow_private)
+                    .get(safe)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Requête web : {e}"))?;
+                let status = resp.status().as_u16();
+                let ct = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(len) = resp.content_length() {
+                    if len > 3_000_000 {
+                        return Err(format!("Page trop volumineuse ({len} octets)."));
+                    }
+                }
+                let text = resp.text().await.unwrap_or_default();
+                let clean = if ct.contains("html") {
+                    html_to_text(&text)
                 } else {
-                    "eng"
+                    text
                 };
-            let lang = args
-                .get("lang")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_lang);
-            let out = tokio::time::timeout(
-                Duration::from_secs(90),
-                tokio::process::Command::new("tesseract")
-                    .arg(&path)
-                    .arg("stdout")
-                    .args(["-l", lang])
-                    .output(),
-            )
-            .await
-            .map_err(|_| "OCR interrompu (timeout).".to_string())?
-            .map_err(|e| format!("tesseract : {e}"))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "tesseract a échoué : {}",
-                    truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
-                ));
-            }
-            Ok(
-                json!({"path": rel, "text": truncate_chars(&String::from_utf8_lossy(&out.stdout), 30000)}),
-            )
-        }
-        "voice_transcribe" => {
-            let model = ctx.store.kv_get("voiceModelPath");
-            if let Some(rel) = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                let path = sandbox::safe_join(&ws, rel)?;
-                let text =
-                    crate::voice::transcribe_file(&path, ctx.data_dir, model.as_deref()).await?;
-                Ok(json!({"text": text}))
-            } else {
-                let seconds = args
-                    .get("seconds")
+                let max = args
+                    .get("max_chars")
                     .and_then(|v| v.as_i64())
-                    .unwrap_or(5)
-                    .clamp(1, 60) as u32;
-                let text = crate::voice::record_and_transcribe(
-                    seconds,
-                    ctx.data_dir,
-                    model.as_deref(),
-                    false,
+                    .unwrap_or(12000)
+                    .clamp(500, 40000) as usize;
+                Ok(
+                    json!({"url": url, "status": status, "contentType": ct, "text": truncate_chars(&clean, max)}),
                 )
-                .await?;
-                Ok(json!({"text": text}))
             }
-        }
-        "voice_speak" => {
-            let text = args
-                .get("text")
-                .and_then(|v| v.as_str())
-                .ok_or("text manquant")?;
-            let lang = args
-                .get("lang")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| ctx.store.kv_get("voiceLang"))
-                .unwrap_or_else(|| "fr".into());
-            let piper = ctx.store.kv_get("voicePiperModel");
-            let msg =
-                crate::voice::speak(text, &lang, piper.as_deref(), Some(ctx.data_dir)).await?;
-            Ok(json!({"message": msg}))
-        }
-        "memory_save" => {
-            let text = args
-                .get("text")
-                .and_then(|v| v.as_str())
-                .ok_or("text manquant")?;
-            let tags = args.get("tags").and_then(|v| v.as_str()).unwrap_or("");
-            let model = ctx
-                .store
-                .kv_get("embeddingModel")
-                .unwrap_or_else(|| "nomic-embed-text".into());
-            let emb = crate::agent_llm::embed(ctx.providers, &model, text).await;
-            let id = ctx.store.memory_add(text, tags, emb.as_deref())?;
-            Ok(json!({"saved": true, "id": id, "embedded": emb.is_some()}))
-        }
-        "memory_search" => {
-            let query = args
-                .get("query")
-                .and_then(|v| v.as_str())
-                .ok_or("query manquant")?;
-            let limit = args
-                .get("limit")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(8)
-                .clamp(1, 30) as usize;
-            let model = ctx
-                .store
-                .kv_get("embeddingModel")
-                .unwrap_or_else(|| "nomic-embed-text".into());
-            let qemb = crate::agent_llm::embed(ctx.providers, &model, query).await;
-            let q_lower = query.to_lowercase();
-            let terms: Vec<&str> = q_lower.split_whitespace().filter(|w| w.len() > 2).collect();
-            let mut scored: Vec<(f32, Value)> = Vec::new();
-            for m in ctx.store.memories_all() {
-                let text = m["text"].as_str().unwrap_or("").to_string();
-                let mut score = 0.0f32;
-                if let (Some(qv), Some(emb)) = (&qemb, m["embedding"].as_array()) {
-                    let bv: Vec<f32> = emb
-                        .iter()
-                        .filter_map(|x| x.as_f64().map(|f| f as f32))
-                        .collect();
-                    score = cosine(qv, &bv);
+            "web_search" => {
+                let query = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .ok_or("query manquant")?;
+                let max = args
+                    .get("max_results")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(5) as usize;
+                web_search(ctx, query, max).await
+            }
+            "browser_open" => {
+                let url = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .ok_or("url manquant")?;
+                if let Some(d) = crate::net_guard::blocked_domain(
+                    url,
+                    &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
+                ) {
+                    return Err(format!("Domaine bloqué par les réglages : {d}"));
                 }
-                if score <= 0.01 {
-                    let lower = text.to_lowercase();
-                    let hits = terms.iter().filter(|t| lower.contains(**t)).count() as f32;
-                    score = if terms.is_empty() {
-                        0.0
+                let allow_private = crate::net_guard::allow_private(ctx.store);
+                let safe = crate::net_guard::check_url(url, allow_private).await?;
+                crate::browser::open(ctx.data_dir, safe.as_str()).await
+            }
+            "browser_read" => {
+                let max = args
+                    .get("max_chars")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(12000) as usize;
+                crate::browser::read(ctx.data_dir, max).await
+            }
+            "browser_click" => {
+                let selector = args.get("selector").and_then(|v| v.as_str());
+                let text = args.get("text").and_then(|v| v.as_str());
+                if selector.is_none() && text.is_none() {
+                    return Err("Précisez selector ou text.".into());
+                }
+                crate::browser::click(ctx.data_dir, selector, text).await
+            }
+            "browser_type" => {
+                let selector = args.get("selector").and_then(|v| v.as_str());
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or("text manquant")?;
+                let submit = args
+                    .get("submit")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                crate::browser::type_text(ctx.data_dir, selector, text, submit).await
+            }
+            "browser_key" => {
+                let key = args
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .ok_or("key manquant")?;
+                crate::browser::press_key(ctx.data_dir, key).await
+            }
+            "browser_screenshot" => {
+                let path = args.get("path").and_then(|v| v.as_str());
+                crate::browser::screenshot(ctx.data_dir, path).await
+            }
+            "browser_tabs" => crate::browser::tabs(ctx.data_dir).await,
+            "browser_new_tab" => {
+                let url = args.get("url").and_then(|v| v.as_str());
+                if let Some(u) = url.filter(|u| u.starts_with("http")) {
+                    if let Some(d) = crate::net_guard::blocked_domain(
+                        u,
+                        &ctx.store.kv_get("blockedDomains").unwrap_or_default(),
+                    ) {
+                        return Err(format!("Domaine bloqué par les réglages : {d}"));
+                    }
+                    let allow_private = crate::net_guard::allow_private(ctx.store);
+                    let safe = crate::net_guard::check_url(u, allow_private).await?;
+                    crate::browser::new_tab(ctx.data_dir, Some(safe.as_str())).await
+                } else {
+                    crate::browser::new_tab(ctx.data_dir, url).await
+                }
+            }
+            "browser_scroll" => {
+                let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(600);
+                crate::browser::scroll(ctx.data_dir, dy).await
+            }
+            "browser_wait" => {
+                let selector = args.get("selector").and_then(|v| v.as_str());
+                let text = args.get("text").and_then(|v| v.as_str());
+                if selector.is_none() && text.is_none() {
+                    return Err("Précisez selector ou text.".into());
+                }
+                let timeout = args
+                    .get("timeout_ms")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(10_000) as u64;
+                crate::browser::wait_for(ctx.data_dir, selector, text, timeout).await
+            }
+            "browser_select" => {
+                let selector = args
+                    .get("selector")
+                    .and_then(|v| v.as_str())
+                    .ok_or("selector manquant")?;
+                let value = args
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .ok_or("value manquant")?;
+                crate::browser::select_option(ctx.data_dir, selector, value).await
+            }
+            "create_document" => {
+                let format = args
+                    .get("format")
+                    .and_then(|v| v.as_str())
+                    .ok_or("format manquant")?;
+                let title = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .ok_or("title manquant")?;
+                let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                let rows = args.get("rows");
+                let dir = ctx.data_dir.join("documents");
+                let path = crate::documents::save_document(&dir, format, title, content, rows)?;
+                Ok(
+                    json!({"path": path.to_string_lossy().to_string(), "title": title, "format": format}),
+                )
+            }
+            "ocr_image" => {
+                if !binary_available("tesseract") {
+                    return Err(
+                        "tesseract introuvable : installez-le (pacman -S tesseract) pour l'OCR."
+                            .into(),
+                    );
+                }
+                let rel = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .ok_or("path manquant")?;
+                let path = sandbox::safe_join(&ws, rel)?;
+                if !path.is_file() {
+                    return Err(format!("Image introuvable dans le workspace : {rel}"));
+                }
+                let default_lang =
+                    if std::path::Path::new("/usr/share/tessdata/fra.traineddata").is_file() {
+                        "fra+eng"
                     } else {
-                        hits / terms.len() as f32
+                        "eng"
                     };
+                let lang = args
+                    .get("lang")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(default_lang);
+                let out = tokio::time::timeout(
+                    Duration::from_secs(90),
+                    tokio::process::Command::new("tesseract")
+                        .arg(&path)
+                        .arg("stdout")
+                        .args(["-l", lang])
+                        .output(),
+                )
+                .await
+                .map_err(|_| "OCR interrompu (timeout).".to_string())?
+                .map_err(|e| format!("tesseract : {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "tesseract a échoué : {}",
+                        truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
+                    ));
                 }
-                if score > 0.01 {
-                    scored.push((score, json!({"id": m["id"], "text": text, "tags": m["tags"], "ts": m["ts"], "score": (score * 1000.0).round() / 1000.0})));
+                Ok(
+                    json!({"path": rel, "text": truncate_chars(&String::from_utf8_lossy(&out.stdout), 30000)}),
+                )
+            }
+            "voice_transcribe" => {
+                let model = ctx.store.kv_get("voiceModelPath");
+                if let Some(rel) = args
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    let path = sandbox::safe_join(&ws, rel)?;
+                    let text = crate::voice::transcribe_file(&path, ctx.data_dir, model.as_deref())
+                        .await?;
+                    Ok(json!({"text": text}))
+                } else {
+                    let seconds = args
+                        .get("seconds")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(5)
+                        .clamp(1, 60) as u32;
+                    let text = crate::voice::record_and_transcribe(
+                        seconds,
+                        ctx.data_dir,
+                        model.as_deref(),
+                        false,
+                    )
+                    .await?;
+                    Ok(json!({"text": text}))
                 }
             }
-            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            let items: Vec<Value> = scored.into_iter().take(limit).map(|(_, v)| v).collect();
-            Ok(json!({"items": items, "embedded": qemb.is_some()}))
-        }
-        "space_list" => {
-            let items: Vec<Value> = ctx
+            "voice_speak" => {
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or("text manquant")?;
+                let lang = args
+                    .get("lang")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| ctx.store.kv_get("voiceLang"))
+                    .unwrap_or_else(|| "fr".into());
+                let piper = ctx.store.kv_get("voicePiperModel");
+                let msg =
+                    crate::voice::speak(text, &lang, piper.as_deref(), Some(ctx.data_dir)).await?;
+                Ok(json!({"message": msg}))
+            }
+            "memory_save" => {
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or("text manquant")?;
+                let tags = args.get("tags").and_then(|v| v.as_str()).unwrap_or("");
+                let model = ctx
+                    .store
+                    .kv_get("embeddingModel")
+                    .unwrap_or_else(|| "nomic-embed-text".into());
+                let emb = crate::agent_llm::embed(ctx.providers, &model, text).await;
+                let id = ctx.store.memory_add(text, tags, emb.as_deref())?;
+                Ok(json!({"saved": true, "id": id, "embedded": emb.is_some()}))
+            }
+            "memory_search" => {
+                let query = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .ok_or("query manquant")?;
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(8)
+                    .clamp(1, 30) as usize;
+                let model = ctx
+                    .store
+                    .kv_get("embeddingModel")
+                    .unwrap_or_else(|| "nomic-embed-text".into());
+                let qemb = crate::agent_llm::embed(ctx.providers, &model, query).await;
+                let q_lower = query.to_lowercase();
+                let terms: Vec<&str> = q_lower.split_whitespace().filter(|w| w.len() > 2).collect();
+                let mut scored: Vec<(f32, Value)> = Vec::new();
+                for m in ctx.store.memories_all() {
+                    let text = m["text"].as_str().unwrap_or("").to_string();
+                    let mut score = 0.0f32;
+                    if let (Some(qv), Some(emb)) = (&qemb, m["embedding"].as_array()) {
+                        let bv: Vec<f32> = emb
+                            .iter()
+                            .filter_map(|x| x.as_f64().map(|f| f as f32))
+                            .collect();
+                        score = cosine(qv, &bv);
+                    }
+                    if score <= 0.01 {
+                        let lower = text.to_lowercase();
+                        let hits = terms.iter().filter(|t| lower.contains(**t)).count() as f32;
+                        score = if terms.is_empty() {
+                            0.0
+                        } else {
+                            hits / terms.len() as f32
+                        };
+                    }
+                    if score > 0.01 {
+                        scored.push((score, json!({"id": m["id"], "text": text, "tags": m["tags"], "ts": m["ts"], "score": (score * 1000.0).round() / 1000.0})));
+                    }
+                }
+                scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                let items: Vec<Value> = scored.into_iter().take(limit).map(|(_, v)| v).collect();
+                Ok(json!({"items": items, "embedded": qemb.is_some()}))
+            }
+            "space_list" => {
+                let items: Vec<Value> = ctx
                 .store
                 .spaces_list()
                 .into_iter()
                 .map(|s| json!({"id": s["id"], "title": s["title"], "description": s["description"], "icon": s["icon"], "updatedAt": s["updatedAt"]}))
                 .collect();
-            Ok(json!({"items": items}))
-        }
-        "space_get" => {
-            let id = args
-                .get("id")
-                .and_then(|v| v.as_str())
-                .ok_or("id manquant")?;
-            ctx.store
-                .space_get(id)
-                .ok_or_else(|| "Espace introuvable.".into())
-        }
-        "space_create" | "space_update" => {
-            let id_opt = args
-                .get("id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty());
-            let existing = id_opt.and_then(|id| ctx.store.space_get(id));
-            if id_opt.is_some() && existing.is_none() {
-                return Err("Espace introuvable.".into());
+                Ok(json!({"items": items}))
             }
-            let pick = |key: &str| {
-                args.get(key)
+            "space_get" => {
+                let id = args
+                    .get("id")
                     .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            };
-            let title = pick("title")
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|e| e["title"].as_str().map(String::from))
-                })
-                .ok_or("title manquant")?;
-            let description = pick("description")
-                .or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|e| e["description"].as_str().map(String::from))
-                })
-                .unwrap_or_default();
-            let icon = pick("icon")
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|e| e["icon"].as_str().map(String::from))
-                })
-                .unwrap_or_else(|| "📊".into());
-            let html = pick("html")
+                    .ok_or("id manquant")?;
+                ctx.store
+                    .space_get(id)
+                    .ok_or_else(|| "Espace introuvable.".into())
+            }
+            "space_create" | "space_update" => {
+                let id_opt = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                let existing = id_opt.and_then(|id| ctx.store.space_get(id));
+                if id_opt.is_some() && existing.is_none() {
+                    return Err("Espace introuvable.".into());
+                }
+                let pick = |key: &str| {
+                    args.get(key)
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                };
+                let title = pick("title")
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|e| e["title"].as_str().map(String::from))
+                    })
+                    .ok_or("title manquant")?;
+                let description = pick("description")
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|e| e["description"].as_str().map(String::from))
+                    })
+                    .unwrap_or_default();
+                let icon = pick("icon")
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        existing
+                            .as_ref()
+                            .and_then(|e| e["icon"].as_str().map(String::from))
+                    })
+                    .unwrap_or_else(|| "📊".into());
+                let html = pick("html")
                 .or_else(|| existing.as_ref().and_then(|e| e["html"].as_str().map(String::from)))
                 .unwrap_or_else(|| "<div style=\"font-family:system-ui;padding:24px\"><h1>Nouvel espace</h1><p>Modifiez ce contenu ou demandez à l'agent de le créer.</p></div>".into());
-            if html.len() > 800_000 {
-                return Err("HTML trop volumineux (800 Ko maximum).".into());
+                if html.len() > 800_000 {
+                    return Err("HTML trop volumineux (800 Ko maximum).".into());
+                }
+                let state = args.get("state").filter(|v| !v.is_null());
+                let saved = ctx.store.space_save(
+                    id_opt,
+                    title.trim(),
+                    description.trim(),
+                    icon.trim(),
+                    &html,
+                    state,
+                )?;
+                crate::agent::emit_agent(ctx.app, "space.updated", json!({"id": saved["id"]}));
+                Ok(
+                    json!({"space": {"id": saved["id"], "title": saved["title"], "description": saved["description"], "icon": saved["icon"], "updatedAt": saved["updatedAt"]}, "route": format!("/spaces/{}", saved["id"].as_str().unwrap_or("")), "hint": "État persistant : window.wroomSpace.save(objet) dans le HTML."}),
+                )
             }
-            let state = args.get("state").filter(|v| !v.is_null());
-            let saved = ctx.store.space_save(
-                id_opt,
-                title.trim(),
-                description.trim(),
-                icon.trim(),
-                &html,
-                state,
-            )?;
-            Ok(
-                json!({"space": {"id": saved["id"], "title": saved["title"], "description": saved["description"], "icon": saved["icon"], "updatedAt": saved["updatedAt"]}, "route": format!("/spaces/{}", saved["id"].as_str().unwrap_or("")), "hint": "État persistant : window.wroomSpace.save(objet) dans le HTML."}),
-            )
-        }
-        "idea_list" => Ok(json!({"items": ctx.store.ideas_list()})),
-        "idea_add" => {
-            let title = args
-                .get("title")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .ok_or("title manquant")?;
-            if title.is_empty() {
-                return Err("title manquant".into());
+            "idea_list" => Ok(json!({"items": ctx.store.ideas_list()})),
+            "idea_add" => {
+                let title = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .ok_or("title manquant")?;
+                if title.is_empty() {
+                    return Err("title manquant".into());
+                }
+                let description = args
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let idea = ctx.store.idea_save(
+                    None,
+                    truncate_chars(title, 140).as_str(),
+                    &truncate_chars(description, 1200),
+                    "new",
+                    "agent",
+                )?;
+                Ok(json!({"idea": idea}))
             }
-            let description = args
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let idea = ctx.store.idea_save(
-                None,
-                truncate_chars(title, 140).as_str(),
-                &truncate_chars(description, 1200),
-                "new",
-                "agent",
-            )?;
-            Ok(json!({"idea": idea}))
-        }
-        "goal_list" => Ok(json!({"items": ctx.store.goals_list()})),
-        "goal_add" => {
-            let title = args
-                .get("title")
-                .and_then(|v| v.as_str())
-                .ok_or("title manquant")?;
-            let desc = args
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let milestones: Vec<Value> = args
-                .get("milestones")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .map(|m| json!({"text": m.as_str().unwrap_or(""), "done": false}))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let id =
+            "goal_list" => Ok(json!({"items": ctx.store.goals_list()})),
+            "goal_add" => {
+                let title = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .ok_or("title manquant")?;
+                let desc = args
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let milestones: Vec<Value> = args
+                    .get("milestones")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .map(|m| json!({"text": m.as_str().unwrap_or(""), "done": false}))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let id = ctx.store.goal_save(
+                    None,
+                    title,
+                    desc,
+                    "active",
+                    0,
+                    &Value::Array(milestones),
+                )?;
+                Ok(json!({"created": true, "id": id}))
+            }
+            "goal_update" => {
+                let id = args
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("id manquant")?;
+                let existing = ctx.store.goal_get(id).ok_or("Objectif introuvable")?;
+                let title = existing["title"].as_str().unwrap_or("");
+                let desc = existing["description"].as_str().unwrap_or("");
+                let status = args
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(existing["status"].as_str().unwrap_or("active"));
+                let progress = args
+                    .get("progress")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(existing["progress"].as_i64().unwrap_or(0));
+                let milestones = existing["milestones"].clone();
                 ctx.store
-                    .goal_save(None, title, desc, "active", 0, &Value::Array(milestones))?;
-            Ok(json!({"created": true, "id": id}))
-        }
-        "goal_update" => {
-            let id = args
-                .get("id")
-                .and_then(|v| v.as_str())
-                .ok_or("id manquant")?;
-            let existing = ctx.store.goal_get(id).ok_or("Objectif introuvable")?;
-            let title = existing["title"].as_str().unwrap_or("");
-            let desc = existing["description"].as_str().unwrap_or("");
-            let status = args
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or(existing["status"].as_str().unwrap_or("active"));
-            let progress = args
-                .get("progress")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(existing["progress"].as_i64().unwrap_or(0));
-            let milestones = existing["milestones"].clone();
-            ctx.store
-                .goal_save(Some(id), title, desc, status, progress, &milestones)?;
-            Ok(json!({"updated": true, "id": id, "progress": progress, "status": status}))
-        }
-        "workflow_list" => Ok(json!({"items": ctx.store.workflows_list()})),
-        "workflow_create" => {
-            let name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .ok_or("name manquant")?;
-            let prompt = args
-                .get("prompt")
-                .and_then(|v| v.as_str())
-                .ok_or("prompt manquant")?;
-            let kind = args
-                .get("trigger_kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("manual");
-            let config = args
-                .get("trigger_config")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let id = ctx
-                .store
-                .workflow_save(None, name, true, kind, &config, prompt, None)?;
-            Ok(json!({"created": true, "id": id}))
-        }
-        "skill_create" => {
-            let name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_lowercase();
-            if name.len() < 2
-                || name.len() > 40
-                || !name
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            {
-                return Err("Nom d'outil invalide (2–40 caractères : a-z, 0-9, _).".into());
+                    .goal_save(Some(id), title, desc, status, progress, &milestones)?;
+                Ok(json!({"updated": true, "id": id, "progress": progress, "status": status}))
             }
-            let description = args
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let language = args
-                .get("language")
-                .and_then(|v| v.as_str())
-                .unwrap_or("bash");
-            if !matches!(language, "bash" | "python") {
-                return Err("Langage non pris en charge (bash ou python).".into());
+            "workflow_list" => Ok(json!({"items": ctx.store.workflows_list()})),
+            "workflow_create" => {
+                let name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .ok_or("name manquant")?;
+                let prompt = args
+                    .get("prompt")
+                    .and_then(|v| v.as_str())
+                    .ok_or("prompt manquant")?;
+                let kind = args
+                    .get("trigger_kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("manual");
+                let config = args
+                    .get("trigger_config")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let id = ctx
+                    .store
+                    .workflow_save(None, name, true, kind, &config, prompt, None)?;
+                Ok(json!({"created": true, "id": id}))
             }
-            let code = args.get("code").and_then(|v| v.as_str()).unwrap_or("");
-            if code.trim().is_empty() {
-                return Err("Code vide.".into());
+            "skill_create" => {
+                let name = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                if name.len() < 2
+                    || name.len() > 40
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                {
+                    return Err("Nom d'outil invalide (2–40 caractères : a-z, 0-9, _).".into());
+                }
+                let description = args
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let language = args
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bash");
+                if !matches!(language, "bash" | "python") {
+                    return Err("Langage non pris en charge (bash ou python).".into());
+                }
+                let code = args.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                if code.trim().is_empty() {
+                    return Err("Code vide.".into());
+                }
+                let id = ctx.store.skill_save(&name, description, language, code)?;
+                Ok(json!({"created": true, "id": id, "toolName": format!("skill_{name}")}))
             }
-            let id = ctx.store.skill_save(&name, description, language, code)?;
-            Ok(json!({"created": true, "id": id, "toolName": format!("skill_{name}")}))
+            "delegate_task" => run_subagent(ctx, args).await,
+            other => Err(format!("Outil inconnu : {other}")),
         }
-        other => Err(format!("Outil inconnu : {other}")),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1174,5 +1358,15 @@ mod tests {
         assert_eq!(items[0]["url"], "https://example.com/page");
         assert!(items[0]["title"].as_str().unwrap().contains("Exemple"));
         assert!(items[0]["snippet"].as_str().unwrap().contains("résumé"));
+    }
+    #[test]
+    fn exposes_delegate_task_tool() {
+        let defs = builtin_defs();
+        let d = defs
+            .iter()
+            .find(|d| d["name"] == "delegate_task")
+            .expect("delegate_task tool");
+        assert!(d["description"].as_str().unwrap().contains("sous-agent"));
+        assert_eq!(d["inputSchema"]["required"][0], "task");
     }
 }

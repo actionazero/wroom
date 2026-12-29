@@ -73,15 +73,65 @@ pub struct AppState {
     pub pulls: tokio::sync::Mutex<HashMap<String, Value>>,
     pub approvals:
         std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    /// Metadata of pending agent approvals (tool, arguments, createdAt) for remote/mobile UI.
+    pub approval_info: std::sync::Arc<tokio::sync::Mutex<HashMap<String, serde_json::Value>>>,
     pub run_cancels:
         std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub agent: crate::agent_db::AgentStore,
     pub started: std::time::Instant,
 }
 
+fn copy_tree(src: &Path, dst: &Path) {
+    let Ok(rd) = fs::read_dir(src) else { return };
+    let _ = fs::create_dir_all(dst);
+    for e in rd.flatten() {
+        let p = e.path();
+        let target = dst.join(e.file_name());
+        if p.is_dir() {
+            copy_tree(&p, &target);
+        } else if let Ok(bytes) = fs::read(&p) {
+            let _ = fs::write(&target, bytes);
+        }
+    }
+}
+
+/// Applies a backup staged by `agent.backupRestore` at startup (before state.json/agent.db are loaded).
+fn apply_pending_restore(paths: &AppPaths) {
+    let pending = paths.data_dir.join("restore-pending");
+    if !pending.is_dir() {
+        return;
+    }
+    if let Ok(bytes) = fs::read(pending.join("state.json")) {
+        let _ = fs::write(&paths.db_file, bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&paths.db_file, fs::Permissions::from_mode(0o600));
+        }
+    }
+    let agent_db = pending.join("agent.db");
+    if agent_db.is_file() {
+        let target = paths.data_dir.join("agent.db");
+        let _ = fs::copy(&agent_db, &target);
+        let _ = fs::remove_file(paths.data_dir.join("agent.db-wal"));
+        let _ = fs::remove_file(paths.data_dir.join("agent.db-shm"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o600));
+        }
+    }
+    let pending_ws = pending.join("workspace");
+    if pending_ws.is_dir() {
+        copy_tree(&pending_ws, &crate::sandbox::workspace_dir(&paths.data_dir));
+    }
+    let _ = fs::remove_dir_all(&pending);
+}
+
 impl AppState {
     pub fn load(paths: AppPaths) -> Self {
         paths.ensure();
+        apply_pending_restore(&paths);
         // Migrate any legacy plain-text API keys from state.json into the OS keyring.
         let raw_text = fs::read_to_string(&paths.db_file).ok();
         let mut migrated = false;
@@ -166,6 +216,7 @@ impl AppState {
             api_port_bound: std::sync::atomic::AtomicU16::new(0),
             pulls: tokio::sync::Mutex::new(HashMap::new()),
             approvals: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            approval_info: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             run_cancels: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             agent,
             started: std::time::Instant::now(),

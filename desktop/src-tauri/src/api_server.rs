@@ -149,6 +149,8 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         )
         .route("/v1/agent/tools", get(list_agent_tools))
         .route("/v1/agent/audit", get(list_agent_audit))
+        .route("/v1/agent/approvals", get(list_agent_approvals))
+        .route("/v1/agent/approvals/{id}", post(resolve_agent_approval))
         .route("/v1/goals", get(list_goals).post(create_goal))
         .route("/v1/goals/{id}", axum::routing::delete(delete_goal))
         .route("/v1/workflows", get(list_workflows).post(create_workflow))
@@ -169,6 +171,7 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/app/manifest.webmanifest", get(pwa_manifest))
         .route("/app/sw.js", get(pwa_sw))
         .route("/app/icon.png", get(pwa_icon))
+        .route("/v1/spaces/share/{token}", get(space_share_page))
         .route("/v1/push/key", get(push_key))
         .route("/v1/push/subscribe", post(push_subscribe))
         .route("/v1/push/unsubscribe", post(push_unsubscribe))
@@ -300,6 +303,8 @@ async fn openapi() -> Json<Value> {
             "/v1/agent/sessions/{id}": {"delete": {"summary": "Delete an agent session (staff)"}},
             "/v1/agent/tools": {"get": {"summary": "List agent tools and policies"}},
             "/v1/agent/audit": {"get": {"summary": "List the audit log"}},
+            "/v1/agent/approvals": {"get": {"summary": "List pending approvals (staff)"}},
+            "/v1/agent/approvals/{id}": {"post": {"summary": "Approve or deny a pending action (staff)"}},
             "/v1/goals": {"get": {"summary": "List goals"}, "post": {"summary": "Create or update a goal (staff)"}},
             "/v1/goals/{id}": {"delete": {"summary": "Delete a goal (staff)"}},
             "/v1/workflows": {"get": {"summary": "List workflows"}, "post": {"summary": "Create or update a workflow (staff)"}},
@@ -308,6 +313,7 @@ async fn openapi() -> Json<Value> {
             "/v1/hooks/{secret}": {"post": {"summary": "Incoming webhook that starts an agent run or workflow"}},
             "/v1/connectors/whatsapp/webhook": {"get": {"summary": "Meta WhatsApp webhook verification"}, "post": {"summary": "Incoming WhatsApp messages -> agent runs"}},
             "/app": {"get": {"summary": "Installable mobile PWA interface for the agent"}},
+            "/v1/spaces/share/{token}": {"get": {"summary": "Public read-only shared Space (HTML)"}},
             "/v1/push/key": {"get": {"summary": "VAPID public key for Web Push subscriptions"}},
             "/v1/push/subscribe": {"post": {"summary": "Register a PWA Web Push subscription (staff)"}},
             "/v1/push/unsubscribe": {"post": {"summary": "Remove a PWA Web Push subscription (staff)"}},
@@ -1047,6 +1053,62 @@ async fn list_agent_tools(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) ->
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
+async fn list_agent_approvals(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/agent/approvals", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<AppState>();
+    let approvals = state.approvals.lock().await;
+    let info = state.approval_info.lock().await;
+    let mut items: Vec<Value> = info
+        .values()
+        .filter(|v| approvals.contains_key(v["id"].as_str().unwrap_or("")))
+        .cloned()
+        .collect();
+    items.sort_by_key(|v| v["createdAt"].as_i64().unwrap_or(0));
+    drop(info);
+    drop(approvals);
+    log_request(&ctx, Some(key), "GET", "/v1/agent/approvals", 200).await;
+    (StatusCode::OK, Json(json!({"items": items}))).into_response()
+}
+
+async fn resolve_agent_approval(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/agent/approvals/{id}", "staff").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let allow = body.get("allow").and_then(|v| v.as_bool()).unwrap_or(false);
+    let resolved =
+        crate::agent::resolve_approval_with_info(&ctx.app, &ctx.approvals, &id, allow).await;
+    log_request(
+        &ctx,
+        Some(key),
+        "POST",
+        "/v1/agent/approvals/{id}",
+        if resolved { 200 } else { 404 },
+    )
+    .await;
+    if resolved {
+        (
+            StatusCode::OK,
+            Json(json!({"resolved": true, "id": id, "allow": allow})),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"resolved": false, "id": id})),
+        )
+            .into_response()
+    }
+}
+
 async fn list_agent_audit(
     State(ctx): State<Arc<ApiCtx>>,
     headers: HeaderMap,
@@ -1430,6 +1492,12 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 #composer { border-top:1px solid var(--line); background:var(--card); padding:10px 12px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:8px; align-items:flex-end; max-width:860px; width:100%; margin:0 auto; }
 #composer textarea { resize:none; min-height:46px; max-height:140px; }
 .hint { color:var(--muted); font-size:12px; }
+#approvals { display:flex; flex-direction:column; gap:8px; padding:0 12px; max-width:860px; width:100%; margin:8px auto 0; }
+.approval { background:var(--card); border:1px solid #f59e0b; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+.approval .tool { font-weight:700; font-size:14px; }
+.approval pre { margin:0; white-space:pre-wrap; word-break:break-word; font-size:12px; color:var(--muted); max-height:120px; overflow:auto; }
+.approval .actions { display:flex; gap:8px; }
+.approval button.deny { background:transparent; color:var(--muted); border:1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -1442,6 +1510,7 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
   <p class="hint" id="authMsg"></p>
 </div>
 <div id="main">
+  <div id="approvals"></div>
   <div id="log"></div>
   <div id="composer"><textarea id="prompt" rows="1" placeholder="Décrivez votre objectif…"></textarea><button id="sendBtn">Envoyer</button></div>
 </div>
@@ -1561,6 +1630,39 @@ async function pollRuns() {
 updateBell();
 setInterval(pollRuns, 8000);
 setTimeout(pollRuns, 1000);
+const approvalEls = new Map();
+async function resolveApproval(id, allow, tool, card) {
+  try {
+    await api('/v1/agent/approvals/' + encodeURIComponent(id), { method: 'POST', body: JSON.stringify({ allow }) });
+    add('assistant', (allow ? 'Action autorisée : ' : 'Action refusée : ') + tool);
+    card.remove(); approvalEls.delete(id);
+  } catch (e) { alert(e.message || String(e)); }
+}
+async function pollApprovals() {
+  if (!key) return;
+  try {
+    const data = await api('/v1/agent/approvals');
+    const items = data.items || [];
+    const ids = new Set(items.map((a) => a.id));
+    for (const [id, el] of approvalEls) { if (!ids.has(id)) { el.remove(); approvalEls.delete(id); } }
+    for (const a of items) {
+      if (approvalEls.has(a.id)) continue;
+      const card = document.createElement('div');
+      card.className = 'approval';
+      const head = document.createElement('div'); head.className = 'tool'; head.textContent = 'Approbation requise — ' + (a.tool || 'action');
+      const pre = document.createElement('pre'); pre.textContent = JSON.stringify(a.arguments || {}, null, 2);
+      const actions = document.createElement('div'); actions.className = 'actions';
+      const ok = document.createElement('button'); ok.textContent = 'Autoriser';
+      ok.onclick = () => resolveApproval(a.id, true, a.tool || 'action', card);
+      const no = document.createElement('button'); no.className = 'deny'; no.textContent = 'Refuser';
+      no.onclick = () => resolveApproval(a.id, false, a.tool || 'action', card);
+      actions.append(ok, no); card.append(head, pre, actions);
+      $('approvals').appendChild(card); approvalEls.set(a.id, card);
+    }
+  } catch (e) {}
+}
+setInterval(pollApprovals, 2500);
+setTimeout(pollApprovals, 800);
 $('sendBtn').onclick = send;
 $('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('prompt').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(140, e.target.scrollHeight) + 'px'; });
@@ -1570,6 +1672,56 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/app/sw.js')
 </body>
 </html>
 "##;
+
+async fn space_share_page(
+    State(ctx): State<Arc<ApiCtx>>,
+    AxPath(token): AxPath<String>,
+) -> Response {
+    let store = crate::agent_db::AgentStore::new(&ctx.paths.data_dir);
+    let Some(space) = store.space_by_share_token(&token) else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Espace partagé introuvable ou lien révoqué.",
+        )
+            .into_response();
+    };
+    let html = space["html"].as_str().unwrap_or("");
+    let title = space["title"].as_str().unwrap_or("Espace Wroom");
+    let state = serde_json::to_string(space.get("state").unwrap_or(&json!({})))
+        .unwrap_or_else(|_| "{}".into())
+        .replace('<', "\\u003c");
+    let inject = format!(
+        "<script>window.wroomSpace={{state:{state},save:function(s){{this.state=s;}}}};</script>"
+    );
+    let doc = if html.to_lowercase().contains("</body>") {
+        let idx = html.to_lowercase().rfind("</body>").unwrap_or(html.len());
+        format!("{}{}{}", &html[..idx], inject, &html[idx..])
+    } else if html.to_lowercase().contains("<html") {
+        format!("{html}{inject}")
+    } else {
+        format!("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>html,body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}}</style></head><body>{inject}{html}</body></html>", xml_escape(title))
+    };
+    (
+        [
+            (
+                reqwest::header::CONTENT_TYPE.as_str(),
+                "text/html; charset=utf-8",
+            ),
+            (reqwest::header::CACHE_CONTROL.as_str(), "no-cache"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Referrer-Policy", "no-referrer"),
+        ],
+        doc,
+    )
+        .into_response()
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
 
 async fn push_key(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/push/key", "read").await {
@@ -2143,5 +2295,7 @@ mod security_tests {
         assert!(PWA_HTML.contains("subscribePush"));
         assert!(PWA_HTML.contains("/v1/push/subscribe"));
         assert!(PWA_HTML.contains("/v1/push/key"));
+        assert!(PWA_HTML.contains("/v1/agent/approvals"));
+        assert!(PWA_SW.contains("notificationclick"));
     }
 }

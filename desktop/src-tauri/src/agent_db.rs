@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, employee_id TEXT,
   provider_id TEXT, model TEXT,
+  parent_id TEXT, kind TEXT NOT NULL DEFAULT 'main',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -148,8 +149,16 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE TABLE IF NOT EXISTS spaces (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
   icon TEXT NOT NULL DEFAULT '📊', html TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '{}',
+  share_token TEXT, refresh_minutes INTEGER NOT NULL DEFAULT 0, last_refresh_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS space_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, space_id TEXT NOT NULL,
+  title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '📊',
+  html TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '{}',
+  author TEXT NOT NULL DEFAULT 'user', created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_space_versions_space ON space_versions(space_id, id DESC);
 CREATE TABLE IF NOT EXISTS ideas (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'new', source TEXT NOT NULL DEFAULT 'manual',
@@ -210,6 +219,49 @@ CREATE TABLE IF NOT EXISTS ideas (
                 let _ = conn.execute("ALTER TABLE runs ADD COLUMN reasoning_effort TEXT", []);
             }
             let _ = conn.execute_batch("PRAGMA user_version = 4;");
+        }
+        if version < 5 {
+            let cols: Vec<String> = conn
+                .prepare("PRAGMA table_info(sessions)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).collect())
+                })
+                .unwrap_or_default();
+            if !cols.iter().any(|c| c == "parent_id") {
+                let _ = conn.execute("ALTER TABLE sessions ADD COLUMN parent_id TEXT", []);
+            }
+            if !cols.iter().any(|c| c == "kind") {
+                let _ = conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'main'",
+                    [],
+                );
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 5;");
+        }
+        if version < 6 {
+            let cols: Vec<String> = conn
+                .prepare("PRAGMA table_info(spaces)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).collect())
+                })
+                .unwrap_or_default();
+            if !cols.iter().any(|c| c == "share_token") {
+                let _ = conn.execute("ALTER TABLE spaces ADD COLUMN share_token TEXT", []);
+            }
+            if !cols.iter().any(|c| c == "refresh_minutes") {
+                let _ = conn.execute(
+                    "ALTER TABLE spaces ADD COLUMN refresh_minutes INTEGER NOT NULL DEFAULT 0",
+                    [],
+                );
+            }
+            if !cols.iter().any(|c| c == "last_refresh_at") {
+                let _ = conn.execute("ALTER TABLE spaces ADD COLUMN last_refresh_at INTEGER", []);
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 6;");
         }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
@@ -282,11 +334,92 @@ CREATE TABLE IF NOT EXISTS ideas (
 
     // ------------------------------------------------------------ sessions & messages
     pub fn session_create(&self, title: &str, employee_id: Option<&str>) -> Result<String, String> {
+        self.session_create_ex(title, employee_id, None, "main")
+    }
+
+    pub fn session_create_ex(
+        &self,
+        title: &str,
+        employee_id: Option<&str>,
+        parent_id: Option<&str>,
+        kind: &str,
+    ) -> Result<String, String> {
         let id = format!("ses_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let now = now_ms();
         let conn = self.conn()?;
-        conn.execute("INSERT INTO sessions(id,title,employee_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)", params![id, title, employee_id, now]).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO sessions(id,title,employee_id,parent_id,kind,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)",
+            params![id, title, employee_id, parent_id, kind, now],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(id)
+    }
+
+    pub fn session_rename(&self, id: &str, title: &str) -> Result<(), String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Le titre est requis.".into());
+        }
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE sessions SET title=?2, updated_at=?3 WHERE id=?1",
+                params![id, title, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("Session introuvable.".into());
+        }
+        Ok(())
+    }
+
+    /// Creates a side chat or a branch from an existing session, copying messages up to `up_to_message_id`.
+    pub fn session_fork(
+        &self,
+        source_id: &str,
+        up_to_message_id: Option<i64>,
+        kind: &str,
+        title: Option<&str>,
+    ) -> Result<String, String> {
+        let source = self.session_get(source_id).ok_or("Session introuvable.")?;
+        let kind = match kind {
+            "side" => "side",
+            "fork" => "fork",
+            _ => "fork",
+        };
+        let src_title = source["title"].as_str().unwrap_or("Conversation");
+        let default_title = if kind == "side" {
+            format!("Chat latéral — {src_title}")
+        } else {
+            format!("Branche — {src_title}")
+        };
+        let new_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&default_title);
+        let new_id = self.session_create_ex(
+            new_title,
+            source["employeeId"].as_str(),
+            Some(source_id),
+            kind,
+        )?;
+        let conn = self.conn()?;
+        if let Some(cutoff) = up_to_message_id {
+            conn.execute(
+                "INSERT INTO messages(session_id,run_id,role,content,tool_calls,tool_call_id,tool_name,ok,created_at)
+                 SELECT ?1,run_id,role,content,tool_calls,tool_call_id,tool_name,ok,created_at FROM messages WHERE session_id=?2 AND id<=?3 ORDER BY id",
+                params![new_id, source_id, cutoff],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "INSERT INTO messages(session_id,run_id,role,content,tool_calls,tool_call_id,tool_name,ok,created_at)
+                 SELECT ?1,run_id,role,content,tool_calls,tool_call_id,tool_name,ok,created_at FROM messages WHERE session_id=?2 ORDER BY id",
+                params![new_id, source_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(new_id)
     }
 
     pub fn session_touch(&self, id: &str, title: Option<&str>) -> Result<(), String> {
@@ -308,11 +441,12 @@ CREATE TABLE IF NOT EXISTS ideas (
 
     pub fn session_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,title,employee_id,provider_id,model,created_at,updated_at FROM sessions WHERE id=?1", params![id], |r| {
+        conn.query_row("SELECT id,title,employee_id,provider_id,model,created_at,updated_at,parent_id,kind FROM sessions WHERE id=?1", params![id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
                 "employeeId": r.get::<_, Option<String>>(2)?, "providerId": r.get::<_, Option<String>>(3)?,
-                "model": r.get::<_, Option<String>>(4)?, "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?
+                "model": r.get::<_, Option<String>>(4)?, "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?,
+                "parentId": r.get::<_, Option<String>>(7)?, "kind": r.get::<_, String>(8)?
             }))
         }).ok()
     }
@@ -320,14 +454,15 @@ CREATE TABLE IF NOT EXISTS ideas (
     pub fn sessions_list(&self, limit: i64) -> Result<Vec<Value>, String> {
         let conn = self.conn()?;
         let mut stmt = conn
-            .prepare("SELECT s.id,s.title,s.employee_id,s.created_at,s.updated_at,(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n FROM sessions s ORDER BY s.updated_at DESC LIMIT ?1")
+            .prepare("SELECT s.id,s.title,s.employee_id,s.created_at,s.updated_at,(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n,s.parent_id,s.kind FROM sessions s ORDER BY s.updated_at DESC LIMIT ?1")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![limit.clamp(1, 200)], |r| {
                 Ok(json!({
                     "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
                     "employeeId": r.get::<_, Option<String>>(2)?, "createdAt": r.get::<_, i64>(3)?,
-                    "updatedAt": r.get::<_, i64>(4)?, "messageCount": r.get::<_, i64>(5)?
+                    "updatedAt": r.get::<_, i64>(4)?, "messageCount": r.get::<_, i64>(5)?,
+                    "parentId": r.get::<_, Option<String>>(6)?, "kind": r.get::<_, String>(7)?
                 }))
             })
             .map_err(|e| e.to_string())?;
@@ -1079,7 +1214,7 @@ CREATE TABLE IF NOT EXISTS ideas (
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
-            "SELECT id,title,description,icon,state,created_at,updated_at FROM spaces ORDER BY updated_at DESC",
+            "SELECT id,title,description,icon,state,created_at,updated_at,share_token,refresh_minutes,last_refresh_at FROM spaces ORDER BY updated_at DESC",
         ) else {
             return Vec::new();
         };
@@ -1089,7 +1224,9 @@ CREATE TABLE IF NOT EXISTS ideas (
                 Ok(json!({
                     "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
                     "description": r.get::<_, String>(2)?, "icon": r.get::<_, String>(3)?,
-                    "state": parse(state), "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?
+                    "state": parse(state), "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?,
+                    "shareToken": r.get::<_, Option<String>>(7)?, "refreshMinutes": r.get::<_, i64>(8)?,
+                    "lastRefreshAt": r.get::<_, Option<i64>>(9)?
                 }))
             })
             .ok();
@@ -1100,7 +1237,7 @@ CREATE TABLE IF NOT EXISTS ideas (
     pub fn space_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
         conn.query_row(
-            "SELECT id,title,description,icon,html,state,created_at,updated_at FROM spaces WHERE id=?1",
+            "SELECT id,title,description,icon,html,state,created_at,updated_at,share_token,refresh_minutes,last_refresh_at FROM spaces WHERE id=?1",
             params![id],
             |r| {
                 let state: String = r.get(5)?;
@@ -1108,7 +1245,9 @@ CREATE TABLE IF NOT EXISTS ideas (
                     "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
                     "description": r.get::<_, String>(2)?, "icon": r.get::<_, String>(3)?,
                     "html": r.get::<_, String>(4)?, "state": parse(state),
-                    "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?
+                    "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?,
+                    "shareToken": r.get::<_, Option<String>>(8)?, "refreshMinutes": r.get::<_, i64>(9)?,
+                    "lastRefreshAt": r.get::<_, Option<i64>>(10)?
                 }))
             },
         )
@@ -1136,12 +1275,21 @@ CREATE TABLE IF NOT EXISTS ideas (
                     )
                     .optional()
                     .map_err(|e| e.to_string())?;
-                if current.is_none() {
-                    return Err("Espace introuvable.".into());
-                }
-                let state_json = state
-                    .map(|v| s(v.clone()))
-                    .unwrap_or_else(|| current.unwrap_or_else(|| "{}".into()));
+                let current = match current {
+                    Some(c) => c,
+                    None => return Err("Espace introuvable.".into()),
+                };
+                // Snapshot the previous content before replacing it (keep the 20 latest versions).
+                let _ = conn.execute(
+                    "INSERT INTO space_versions(space_id,title,description,icon,html,state,author,created_at)
+                     SELECT id,title,description,icon,html,state,'user',?2 FROM spaces WHERE id=?1",
+                    params![existing, now],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM space_versions WHERE space_id=?1 AND id NOT IN (SELECT id FROM space_versions WHERE space_id=?1 ORDER BY id DESC LIMIT 20)",
+                    params![existing],
+                );
+                let state_json = state.map(|v| s(v.clone())).unwrap_or(current);
                 conn.execute(
                     "UPDATE spaces SET title=?2, description=?3, icon=?4, html=?5, state=?6, updated_at=?7 WHERE id=?1",
                     params![existing, title, description, icon, html, state_json, now],
@@ -1182,6 +1330,143 @@ CREATE TABLE IF NOT EXISTS ideas (
             .execute("DELETE FROM spaces WHERE id=?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn space_share(&self, id: &str) -> Result<String, String> {
+        let conn = self.conn()?;
+        let existing: Option<Option<String>> = conn
+            .query_row(
+                "SELECT share_token FROM spaces WHERE id=?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(current) = existing else {
+            return Err("Espace introuvable.".into());
+        };
+        if let Some(tok) = current.filter(|s| !s.is_empty()) {
+            return Ok(tok);
+        }
+        let token = format!("spc_{}", uuid::Uuid::new_v4().simple());
+        conn.execute(
+            "UPDATE spaces SET share_token=?2 WHERE id=?1",
+            params![id, token],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(token)
+    }
+
+    pub fn space_unshare(&self, id: &str) -> Result<(), String> {
+        self.conn()?
+            .execute(
+                "UPDATE spaces SET share_token=NULL WHERE id=?1",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn space_by_share_token(&self, token: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM spaces WHERE share_token=?1",
+                params![token],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        self.space_get(&id?)
+    }
+
+    pub fn space_versions(&self, id: &str) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id,title,description,icon,author,created_at,length(html) FROM space_versions WHERE space_id=?1 ORDER BY id DESC LIMIT 40",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt
+            .query_map(params![id], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?,
+                    "description": r.get::<_, String>(2)?, "icon": r.get::<_, String>(3)?,
+                    "author": r.get::<_, String>(4)?, "createdAt": r.get::<_, i64>(5)?,
+                    "bytes": r.get::<_, i64>(6)?
+                }))
+            })
+            .ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn space_restore_version(&self, id: &str, version_id: i64) -> Result<Value, String> {
+        let conn = self.conn()?;
+        let row: Option<(String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT title,description,icon,html,state FROM space_versions WHERE id=?1 AND space_id=?2",
+                params![version_id, id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((title, description, icon, html, state_s)) = row else {
+            return Err("Version introuvable.".into());
+        };
+        let now = now_ms();
+        let _ = conn.execute(
+            "INSERT INTO space_versions(space_id,title,description,icon,html,state,author,created_at)
+             SELECT id,title,description,icon,html,state,'restore-before',?2 FROM spaces WHERE id=?1",
+            params![id, now],
+        );
+        conn.execute(
+            "UPDATE spaces SET title=?2, description=?3, icon=?4, html=?5, state=?6, updated_at=?7 WHERE id=?1",
+            params![id, title, description, icon, html, state_s, now],
+        )
+        .map_err(|e| e.to_string())?;
+        self.space_get(id)
+            .ok_or_else(|| "Espace introuvable.".into())
+    }
+
+    pub fn space_set_refresh(&self, id: &str, minutes: i64) -> Result<(), String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE spaces SET refresh_minutes=?2 WHERE id=?1",
+                params![id, minutes.clamp(0, 10_080)],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("Espace introuvable.".into());
+        }
+        Ok(())
+    }
+
+    pub fn spaces_due_for_refresh(&self, now: i64) -> Vec<Value> {
+        self.spaces_list()
+            .into_iter()
+            .filter(|s| {
+                let mins = s["refreshMinutes"].as_i64().unwrap_or(0);
+                if mins <= 0 {
+                    return false;
+                }
+                let last = s["lastRefreshAt"].as_i64().unwrap_or(0);
+                last == 0 || now - last >= mins * 60_000
+            })
+            .collect()
+    }
+
+    pub fn space_mark_refreshed(&self, id: &str) {
+        if let Ok(conn) = self.conn() {
+            let _ = conn.execute(
+                "UPDATE spaces SET last_refresh_at=?2 WHERE id=?1",
+                params![id, now_ms()],
+            );
+        }
     }
 
     // ------------------------------------------------------------ ideas
@@ -1511,6 +1796,75 @@ mod tests {
         store.kv_set("maxSteps", "12").unwrap();
         store.init().unwrap();
         assert_eq!(store.kv_get("maxSteps").as_deref(), Some("12"));
+        let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
+    }
+    #[test]
+    fn session_rename_and_fork_copy_messages() {
+        let store = temp_store("session-fork");
+        store.init().unwrap();
+        let sid = store.session_create("Principale", None).unwrap();
+        store
+            .message_add(&sid, None, "user", "Question 1", None, None, None)
+            .unwrap();
+        store
+            .message_add(&sid, None, "assistant", "Réponse 1", None, None, None)
+            .unwrap();
+        store.session_rename(&sid, "Projet X").unwrap();
+        assert_eq!(store.session_get(&sid).unwrap()["title"], "Projet X");
+        let side = store.session_fork(&sid, None, "side", None).unwrap();
+        let s = store.session_get(&side).unwrap();
+        assert_eq!(s["kind"], "side");
+        assert_eq!(s["parentId"], sid);
+        assert_eq!(store.messages_list(&side, None).unwrap().len(), 2);
+        let branch = store
+            .session_fork(&sid, Some(0), "fork", Some("Branche vide"))
+            .unwrap();
+        assert_eq!(store.session_get(&branch).unwrap()["title"], "Branche vide");
+        assert_eq!(store.messages_list(&branch, None).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
+    }
+    #[test]
+    fn space_share_versions_refresh_and_restore() {
+        let store = temp_store("space-share");
+        store.init().unwrap();
+        let s = store
+            .space_save(
+                None,
+                "Tracker",
+                "v1",
+                "📊",
+                "<h1>v1</h1>",
+                Some(&json!({"n": 1})),
+            )
+            .unwrap();
+        let id = s["id"].as_str().unwrap();
+        assert!(s["shareToken"].is_null());
+        let token = store.space_share(id).unwrap();
+        assert!(token.starts_with("spc_"));
+        assert_eq!(
+            store.space_by_share_token(&token).unwrap()["title"],
+            "Tracker"
+        );
+        let s2 = store
+            .space_save(Some(id), "Tracker v2", "v2", "📊", "<h1>v2</h1>", None)
+            .unwrap();
+        assert_eq!(s2["html"], "<h1>v2</h1>");
+        let versions = store.space_versions(id);
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0]["title"], "Tracker");
+        let restored = store
+            .space_restore_version(id, versions[0]["id"].as_i64().unwrap())
+            .unwrap();
+        assert_eq!(restored["title"], "Tracker");
+        assert_eq!(restored["html"], "<h1>v1</h1>");
+        assert_eq!(restored["state"]["n"], 1);
+        store.space_set_refresh(id, 15).unwrap();
+        let due = store.spaces_due_for_refresh(now_ms());
+        assert_eq!(due.len(), 1);
+        store.space_mark_refreshed(id);
+        assert!(store.spaces_due_for_refresh(now_ms()).is_empty());
+        store.space_unshare(id).unwrap();
+        assert!(store.space_by_share_token(&token).is_none());
         let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
     }
 }

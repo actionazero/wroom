@@ -334,11 +334,8 @@ async fn run(
         "computer.resolveApproval" => {
             let id = get_s(input, "id");
             let allow = get_b(input, "allow");
-            let tx = state.approvals.lock().await.remove(&id);
-            let resolved = match tx {
-                Some(tx) => tx.send(allow).is_ok(),
-                None => false,
-            };
+            let resolved =
+                crate::agent::resolve_approval_with_info(&app, &state.approvals, &id, allow).await;
             Ok(json!({ "resolved": resolved }))
         }
         "settings.set" => {
