@@ -3787,8 +3787,9 @@ pub async fn handle_command(
         })())),
         "space.share" => Some(ok((|| {
             let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let token = store.space_share(id)?;
-            Ok(json!({"token": token, "path": format!("/v1/spaces/share/{token}")}))
+            let editable = input.get("editable").and_then(|v| v.as_bool()).unwrap_or(false);
+            let (token, edit_token) = store.space_share(id, editable)?;
+            Ok(json!({"token": token, "editToken": edit_token, "path": format!("/v1/spaces/share/{token}")}))
         })())),
         "space.unshare" => Some(ok((|| {
             let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");

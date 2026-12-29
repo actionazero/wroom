@@ -217,14 +217,14 @@ export function Spaces({ initialId }: { initialId?: string }) {
     setDialog({ id: detail.id, title: detail.title, description: detail.description, icon: detail.icon, html: detail.html });
   };
 
-  const share = async () => {
+  const share = async (editable = false) => {
     if (!detail) return;
-    setBusyAction("share");
+    setBusyAction(editable ? "share-edit" : "share");
     try {
-      const r = await call<{ token: string; path: string }>("space.share", { id: detail.id });
+      const r = await call<{ token: string; editToken?: string | null; path: string }>("space.share", { id: detail.id, editable });
       const port = api?.port ?? 47821;
       const host = api?.access === "lan" ? location.hostname : "127.0.0.1";
-      const url = `http://${host}:${port}${r.path}`;
+      const url = `http://${host}:${port}${r.path}${editable && r.editToken ? `?edit=${encodeURIComponent(r.editToken)}` : ""}`;
       try {
         await navigator.clipboard.writeText(url);
         pushToast({ tone: "ok", title: t("Lien de partage copié"), body: url }, 5000);
@@ -390,13 +390,14 @@ export function Spaces({ initialId }: { initialId?: string }) {
                           <option value={1440}>{t("24 heures")}</option>
                         </select>
                       </label>
-                      {detail.shareToken && <Pill tone="ok">{t("Partagé (lecture seule)")}</Pill>}
+                      {detail.shareToken && <Pill tone={detail.editToken ? "attention" : "ok"}>{detail.editToken ? t("Partagé (édition)") : t("Partagé (lecture seule)")}</Pill>}
                       {detail.lastRefreshAt ? <span>{t("Dernière mise à jour par l'agent :")} {new Date(detail.lastRefreshAt).toLocaleString()}</span> : null}
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                     <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} loading={busyAction === "refresh"} onClick={() => void refreshNow()} title={t("Demander à l'agent de mettre à jour cet espace avec les données fraîches.")}>{t("Mettre à jour")}</Button>
-                    <Button size="sm" variant="secondary" icon={<Share2 className="size-3.5" />} loading={busyAction === "share"} onClick={() => void share()}>{detail.shareToken ? t("Copier le lien") : t("Partager")}</Button>
+                    <Button size="sm" variant="secondary" icon={<Share2 className="size-3.5" />} loading={busyAction === "share"} onClick={() => void share(false)}>{detail.shareToken ? t("Copier le lien") : t("Partager")}</Button>
+                    <Button size="sm" variant="ghost" loading={busyAction === "share-edit"} onClick={() => void share(true)} title={t("Copier un lien permettant à un tiers de modifier l'état de cet espace (édition collaborative).")}>{t("Partager en édition")}</Button>
                     {detail.shareToken && (
                       <Button size="sm" variant="ghost" loading={busyAction === "unshare"} onClick={() => void unshare()}>{t("Révoquer")}</Button>
                     )}

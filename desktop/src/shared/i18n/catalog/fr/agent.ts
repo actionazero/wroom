@@ -524,4 +524,7 @@ export default {
   "Importer OpenAPI": "Importer OpenAPI",
   "Auto-test": "Auto-test",
   "Auto-test : {passed}/{total} contrôles OK": "Auto-test : {passed}/{total} contrôles OK",
+  "Copier un lien permettant à un tiers de modifier l'état de cet espace (édition collaborative).": "Copier un lien permettant à un tiers de modifier l'état de cet espace (édition collaborative).",
+  "Partager en édition": "Partager en édition",
+  "Partagé (édition)": "Partagé (édition)",
 } satisfies Catalog;

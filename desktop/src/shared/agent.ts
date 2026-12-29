@@ -239,6 +239,7 @@ export interface SpaceSummary {
   updatedAt?: number;
   createdAt?: number;
   shareToken?: string | null;
+  editToken?: string | null;
   refreshMinutes?: number;
   lastRefreshAt?: number | null;
 }

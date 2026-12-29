@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE TABLE IF NOT EXISTS spaces (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
   icon TEXT NOT NULL DEFAULT '📊', html TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '{}',
-  share_token TEXT, refresh_minutes INTEGER NOT NULL DEFAULT 0, last_refresh_at INTEGER,
+  share_token TEXT, edit_token TEXT, refresh_minutes INTEGER NOT NULL DEFAULT 0, last_refresh_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS space_versions (
@@ -262,6 +262,20 @@ CREATE TABLE IF NOT EXISTS ideas (
                 let _ = conn.execute("ALTER TABLE spaces ADD COLUMN last_refresh_at INTEGER", []);
             }
             let _ = conn.execute_batch("PRAGMA user_version = 6;");
+        }
+        if version < 7 {
+            let has_edit = conn
+                .prepare("PRAGMA table_info(spaces)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).any(|c| c == "edit_token"))
+                })
+                .unwrap_or(false);
+            if !has_edit {
+                let _ = conn.execute("ALTER TABLE spaces ADD COLUMN edit_token TEXT", []);
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 7;");
         }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
@@ -1214,7 +1228,7 @@ CREATE TABLE IF NOT EXISTS ideas (
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
-            "SELECT id,title,description,icon,state,created_at,updated_at,share_token,refresh_minutes,last_refresh_at FROM spaces ORDER BY updated_at DESC",
+            "SELECT id,title,description,icon,state,created_at,updated_at,share_token,refresh_minutes,last_refresh_at,edit_token FROM spaces ORDER BY updated_at DESC",
         ) else {
             return Vec::new();
         };
@@ -1226,7 +1240,7 @@ CREATE TABLE IF NOT EXISTS ideas (
                     "description": r.get::<_, String>(2)?, "icon": r.get::<_, String>(3)?,
                     "state": parse(state), "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?,
                     "shareToken": r.get::<_, Option<String>>(7)?, "refreshMinutes": r.get::<_, i64>(8)?,
-                    "lastRefreshAt": r.get::<_, Option<i64>>(9)?
+                    "lastRefreshAt": r.get::<_, Option<i64>>(9)?, "editToken": r.get::<_, Option<String>>(10)?
                 }))
             })
             .ok();
@@ -1237,7 +1251,7 @@ CREATE TABLE IF NOT EXISTS ideas (
     pub fn space_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
         conn.query_row(
-            "SELECT id,title,description,icon,html,state,created_at,updated_at,share_token,refresh_minutes,last_refresh_at FROM spaces WHERE id=?1",
+            "SELECT id,title,description,icon,html,state,created_at,updated_at,share_token,refresh_minutes,last_refresh_at,edit_token FROM spaces WHERE id=?1",
             params![id],
             |r| {
                 let state: String = r.get(5)?;
@@ -1247,7 +1261,7 @@ CREATE TABLE IF NOT EXISTS ideas (
                     "html": r.get::<_, String>(4)?, "state": parse(state),
                     "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?,
                     "shareToken": r.get::<_, Option<String>>(8)?, "refreshMinutes": r.get::<_, i64>(9)?,
-                    "lastRefreshAt": r.get::<_, Option<i64>>(10)?
+                    "lastRefreshAt": r.get::<_, Option<i64>>(10)?, "editToken": r.get::<_, Option<String>>(11)?
                 }))
             },
         )
@@ -1332,35 +1346,49 @@ CREATE TABLE IF NOT EXISTS ideas (
         Ok(())
     }
 
-    pub fn space_share(&self, id: &str) -> Result<String, String> {
+    pub fn space_share(
+        &self,
+        id: &str,
+        editable: bool,
+    ) -> Result<(String, Option<String>), String> {
         let conn = self.conn()?;
-        let existing: Option<Option<String>> = conn
+        let existing: Option<(Option<String>, Option<String>)> = conn
             .query_row(
-                "SELECT share_token FROM spaces WHERE id=?1",
+                "SELECT share_token, edit_token FROM spaces WHERE id=?1",
                 params![id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some(current) = existing else {
+        let Some((mut token, mut edit)) = existing else {
             return Err("Espace introuvable.".into());
         };
-        if let Some(tok) = current.filter(|s| !s.is_empty()) {
-            return Ok(tok);
+        if token.as_deref().map(|s| s.is_empty()).unwrap_or(true) {
+            token = Some(format!("spc_{}", uuid::Uuid::new_v4().simple()));
+            conn.execute(
+                "UPDATE spaces SET share_token=?2 WHERE id=?1",
+                params![id, token],
+            )
+            .map_err(|e| e.to_string())?;
         }
-        let token = format!("spc_{}", uuid::Uuid::new_v4().simple());
-        conn.execute(
-            "UPDATE spaces SET share_token=?2 WHERE id=?1",
-            params![id, token],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(token)
+        if editable && edit.as_deref().map(|s| s.is_empty()).unwrap_or(true) {
+            edit = Some(format!("spce_{}", uuid::Uuid::new_v4().simple()));
+            conn.execute(
+                "UPDATE spaces SET edit_token=?2 WHERE id=?1",
+                params![id, edit],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok((
+            token.unwrap_or_default(),
+            if editable { edit } else { None },
+        ))
     }
 
     pub fn space_unshare(&self, id: &str) -> Result<(), String> {
         self.conn()?
             .execute(
-                "UPDATE spaces SET share_token=NULL WHERE id=?1",
+                "UPDATE spaces SET share_token=NULL, edit_token=NULL WHERE id=?1",
                 params![id],
             )
             .map_err(|e| e.to_string())?;
@@ -1839,7 +1867,8 @@ mod tests {
             .unwrap();
         let id = s["id"].as_str().unwrap();
         assert!(s["shareToken"].is_null());
-        let token = store.space_share(id).unwrap();
+        let (token, edit) = store.space_share(id, false).unwrap();
+        assert!(edit.is_none());
         assert!(token.starts_with("spc_"));
         assert_eq!(
             store.space_by_share_token(&token).unwrap()["title"],
