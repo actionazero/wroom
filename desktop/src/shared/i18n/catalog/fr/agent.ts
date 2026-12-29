@@ -442,4 +442,8 @@ export default {
   "Rechercher un modèle…": "Rechercher un modèle…",
   "Tapez pour filtrer par fournisseur ou modèle": "Tapez pour filtrer par fournisseur ou modèle",
   "Élevé": "Élevé",
+  "Activer la dictée": "Activer la dictée",
+  "Dictée activée — parlez, puis cliquez sur « Désactiver la dictée ».": "Dictée activée — parlez, puis cliquez sur « Désactiver la dictée ».",
+  "Désactiver la dictée": "Désactiver la dictée",
+  "Transcription…": "Transcription…",
 } satisfies Catalog;

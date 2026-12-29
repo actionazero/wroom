@@ -117,6 +117,8 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   const [employeeId, setEmployeeId] = useState("");
   const [sending, setSending] = useState(false);
   const [dictating, setDictating] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const dictatingRef = useRef(false);
   const [voiceMode, setVoiceMode] = useState(false);
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -138,6 +140,10 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     () => () => {
       voiceModeRef.current = false;
       void call("voice.stopSpeak", {}, { quiet: true }).catch(() => undefined);
+      if (dictatingRef.current) {
+        dictatingRef.current = false;
+        void call("voice.recordCancel", {}, { quiet: true }).catch(() => undefined);
+      }
     },
     [],
   );
@@ -325,25 +331,38 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     pushToast({ tone: "info", title: t("Arrêt demandé") }, 2500);
   };
 
-  const dictate = async () => {
-    if (dictating) return;
-    setDictating(true);
-    pushToast({ tone: "info", title: t("Enregistrement 5 s…") }, 2500);
+  const toggleDictate = async () => {
+    if (voiceMode || transcribing) return;
+    if (!dictating) {
+      try {
+        await call("voice.recordStart", {});
+        dictatingRef.current = true;
+        setDictating(true);
+        pushToast({ tone: "info", title: t("Dictée activée — parlez, puis cliquez sur « Désactiver la dictée ».") }, 3500);
+      } catch (e) {
+        pushToast({ tone: "danger", title: (e as Error).message }, 6000);
+      }
+      return;
+    }
+    dictatingRef.current = false;
+    setDictating(false);
+    setTranscribing(true);
     try {
-      const r = await call<{ text: string }>("voice.listen", { seconds: 5 }, { quiet: true });
-      if (r.text) {
+      const r = await call<{ text: string }>("voice.recordStop", {}, { quiet: true });
+      const text = (r.text || "").trim();
+      if (text) {
         if (embedded) {
           const cur = getDraft().prompt;
-          setDraft({ prompt: cur ? `${cur} ${r.text}` : r.text });
+          setDraft({ prompt: cur ? `${cur} ${text}` : text });
           focusComposer();
         } else {
-          setPrompt((p) => (p ? `${p} ${r.text}` : r.text));
+          setPrompt((p) => (p ? `${p} ${text}` : text));
         }
       }
     } catch (e) {
       pushToast({ tone: "danger", title: (e as Error).message }, 6000);
     } finally {
-      setDictating(false);
+      setTranscribing(false);
     }
   };
 
@@ -383,9 +402,18 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                   <Volume2 className="size-3.5" aria-hidden />
                   {voiceMode ? (speaking ? t("Lecture… (cliquer pour couper)") : listening ? t("Écoute…") : t("Mode vocal actif")) : t("Mode vocal")}
                 </button>
-                <button type="button" onClick={() => void dictate()} disabled={dictating || voiceMode} className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2.5 py-1 text-ink-2 hover:text-ink disabled:opacity-50">
-                  <Mic className="size-3.5" aria-hidden />
-                  {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
+                <button
+                  type="button"
+                  onClick={() => void toggleDictate()}
+                  disabled={voiceMode || transcribing}
+                  aria-pressed={dictating}
+                  className={cx(
+                    "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 disabled:opacity-50",
+                    dictating ? "bg-danger-soft font-medium text-danger-ink" : "bg-ink/5 text-ink-2 hover:text-ink",
+                  )}
+                >
+                  <Mic className={cx("size-3.5", dictating && "animate-pulse")} aria-hidden />
+                  {transcribing ? t("Transcription…") : dictating ? t("Désactiver la dictée") : t("Activer la dictée")}
                 </button>
                 {modelGroups.length > 0 && (
                   <div className="inline-flex min-w-0 items-center gap-1.5">

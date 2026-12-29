@@ -4,10 +4,136 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::process::Command;
 
 static SPEAK_PID: AtomicI32 = AtomicI32::new(0);
+
+struct ActiveRecording {
+    child: tokio::process::Child,
+    wav: PathBuf,
+    data_dir: PathBuf,
+    model: Option<String>,
+}
+
+fn active_recording() -> &'static tokio::sync::Mutex<Option<ActiveRecording>> {
+    static REC: OnceLock<tokio::sync::Mutex<Option<ActiveRecording>>> = OnceLock::new();
+    REC.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+async fn stop_recorder(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        unsafe {
+            libc::kill(pid as i32, libc::SIGINT);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.start_kill();
+    }
+    let stopped = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    if stopped.is_err() {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    }
+}
+
+async fn spawn_recorder(data_dir: &Path) -> Result<(tokio::process::Child, PathBuf), String> {
+    let recorder = recorder_binary().ok_or_else(|| {
+        "Aucun enregistreur audio (pw-record, parecord ou arecord) trouvé.".to_string()
+    })?;
+    std::fs::create_dir_all(data_dir.join("voice")).map_err(|e| e.to_string())?;
+    let wav = data_dir
+        .join("voice")
+        .join(format!("rec-{}.wav", uuid::Uuid::new_v4().simple()));
+    let mut cmd = Command::new(recorder);
+    match recorder {
+        "pw-record" => {
+            cmd.args(["--format", "s16", "--rate", "16000", "--channels", "1"])
+                .arg(&wav);
+        }
+        "parecord" => {
+            cmd.args(["--format=s16le", "--rate=16000", "--channels=1"])
+                .arg(&wav);
+        }
+        _ => {
+            cmd.args(["-f", "S16_LE", "-r", "16000", "-c", "1"])
+                .arg(&wav);
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Démarrage de l'enregistrement impossible : {e}"))?;
+    Ok((child, wav))
+}
+
+/// Starts a manual dictation recording that runs until `record_stop` or `record_cancel`.
+pub async fn record_start(data_dir: &Path, model: Option<&str>) -> Result<Value, String> {
+    let mut guard = active_recording().lock().await;
+    if guard.is_some() {
+        return Err("Un enregistrement est déjà en cours.".into());
+    }
+    let (child, wav) = spawn_recorder(data_dir).await?;
+    *guard = Some(ActiveRecording {
+        child,
+        wav,
+        data_dir: data_dir.to_path_buf(),
+        model: model.map(|s| s.to_string()),
+    });
+    Ok(json!({"recording": true}))
+}
+
+/// Stops the manual dictation and transcribes the recorded audio.
+pub async fn record_stop() -> Result<String, String> {
+    let active = active_recording().lock().await.take();
+    let Some(mut rec) = active else {
+        return Err("Aucun enregistrement en cours.".into());
+    };
+    stop_recorder(&mut rec.child).await;
+    if !rec.wav.exists()
+        || std::fs::metadata(&rec.wav)
+            .map(|m| m.len() < 200)
+            .unwrap_or(true)
+    {
+        let _ = std::fs::remove_file(&rec.wav);
+        return Err("Enregistrement vide ou impossible (vérifiez le micro et PipeWire).".into());
+    }
+    let res = transcribe_file(&rec.wav, &rec.data_dir, rec.model.as_deref()).await;
+    let _ = std::fs::remove_file(&rec.wav);
+    res
+}
+
+/// Cancels an ongoing dictation without transcribing (component unmounted, app exit…).
+pub async fn record_cancel() -> Result<(), String> {
+    let active = active_recording().lock().await.take();
+    if let Some(mut rec) = active {
+        stop_recorder(&mut rec.child).await;
+        let _ = std::fs::remove_file(&rec.wav);
+    }
+    Ok(())
+}
+
+/// Synchronous cleanup called on application exit.
+pub fn stop_now() {
+    if let Ok(mut guard) = active_recording().try_lock() {
+        if let Some(mut rec) = guard.take() {
+            #[cfg(unix)]
+            if let Some(pid) = rec.child.id() {
+                unsafe {
+                    libc::kill(pid as i32, libc::SIGTERM);
+                }
+            }
+            let _ = rec.child.start_kill();
+            let _ = std::fs::remove_file(&rec.wav);
+        }
+    }
+}
 
 /// Stops the current TTS playback immediately (barge-in / interrupt).
 pub fn stop_speaking() {

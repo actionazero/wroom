@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
 import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
@@ -420,6 +420,8 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [ttsText, setTtsText] = useState("Bonjour, je suis Wroom.");
   const [listenText, setListenText] = useState("");
   const [busyVoice, setBusyVoice] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const recordingRef = useRef(false);
   const [draft, setDraft] = useState<AgentSettings | null>(settings);
   const [saving, setSaving] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -531,6 +533,16 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
     call<{ running: boolean; url?: string; kind?: string; note?: string; hasCloudflared?: boolean; hasTailscale?: boolean }>("tunnel.status", {}, { quiet: true }).then(setTunnel, () => undefined);
   }, [refresh]);
 
+  useEffect(
+    () => () => {
+      if (recordingRef.current) {
+        recordingRef.current = false;
+        void call("voice.recordCancel", {}, { quiet: true }).catch(() => undefined);
+      }
+    },
+    [],
+  );
+
   const startTunnel = async () => {
     setBusyTunnel(true);
     try {
@@ -599,12 +611,25 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       setBusyVoice(null);
     }
   };
-  const listen = async () => {
+  const toggleListen = async () => {
+    if (busyVoice === "listen") return;
+    if (!recording) {
+      try {
+        await call("voice.recordStart", {});
+        recordingRef.current = true;
+        setRecording(true);
+        setListenText("");
+        pushToast({ tone: "info", title: t("Dictée activée — parlez, puis cliquez sur « Désactiver la dictée ».") }, 3500);
+      } catch (e) {
+        pushToast({ tone: "danger", title: (e as Error).message }, 6000);
+      }
+      return;
+    }
+    recordingRef.current = false;
+    setRecording(false);
     setBusyVoice("listen");
-    setListenText("");
-    pushToast({ tone: "info", title: t("Enregistrement 5 s…") }, 2500);
     try {
-      const r = await call<{ text: string }>("voice.listen", { seconds: 5 }, { quiet: true });
+      const r = await call<{ text: string }>("voice.recordStop", {}, { quiet: true });
       setListenText(r.text);
     } catch (e) {
       pushToast({ tone: "danger", title: (e as Error).message }, 6000);
@@ -688,7 +713,16 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <TextInput value={ttsText} onChange={(e) => setTtsText(e.target.value)} className="h-9 min-w-[220px] flex-1" placeholder={t("Texte à lire à voix haute")} />
           <Button size="sm" icon={<Volume2 className="size-3.5" />} loading={busyVoice === "speak"} onClick={() => void speak()}>{t("Lire")}</Button>
-          <Button size="sm" variant="secondary" icon={<Mic className="size-3.5" />} loading={busyVoice === "listen"} onClick={() => void listen()}>{t("Dicter 5 s")}</Button>
+          <Button
+            size="sm"
+            variant={recording ? "danger" : "secondary"}
+            icon={<Mic className="size-3.5" />}
+            loading={busyVoice === "listen"}
+            disabled={busyVoice === "listen"}
+            onClick={() => void toggleListen()}
+          >
+            {busyVoice === "listen" ? t("Transcription…") : recording ? t("Désactiver la dictée") : t("Activer la dictée")}
+          </Button>
         </div>
         {!voice?.canSpeakPiper && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-3">

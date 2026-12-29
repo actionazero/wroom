@@ -126,6 +126,7 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 - `voice.listen` accepte `vad: true` : détection de silence ~1 s après la parole (ou libération du micro après ~7 s sans parole) pour un tour de parole plus rapide en mode mains libres.
 - `voice.stopSpeak` coupe immédiatement la lecture Piper/espeak (barge-in depuis l'écran Agent en cliquant sur le bouton vocal).
 - Enregistrement : arrêt propre par SIGINT (finalise le header WAV et vide les tampons de `pw-record`/`parecord`/`arecord`) puis transcription `whisper-cli -np` ; en cas d'échec, le message affiche la fin du journal (cause réelle) plutôt que le début des logs verbeux.
+- **Dictée manuelle** : `voice.recordStart` démarre un enregistrement sans limite de durée, `voice.recordStop` l'arrête proprement et renvoie la transcription, `voice.recordCancel` l'annule (changement d'écran, fermeture de l'application). L'interface utilise un bouton bascule « Activer la dictée » / « Désactiver la dictée » dans le mode Agent et dans Connecteurs › Voix.
 
 ## Audit
 Chaque exécution, appel d'outil et décision (politique, approbation, refus, timeout,

@@ -39,6 +39,24 @@ describe("Agent screen", () => {
   });
 });
 
+describe("Agent dictation toggle", () => {
+  it("starts recording, stops it and appends the transcribed text", async () => {
+    const invoke = setInvoke(async (command) => {
+      if (command === "agent.sessions") return { ok: true, data: { items: [] } };
+      if (command === "agent.settings") return { ok: true, data: { reasoningEffort: "auto" } };
+      if (command === "voice.recordStart") return { ok: true, data: { recording: true } };
+      if (command === "voice.recordStop") return { ok: true, data: { text: "bonjour tout le monde" } };
+      return { ok: true, data: {} };
+    });
+    render(<Agent />);
+    fireEvent.click(await screen.findByRole("button", { name: "Activer la dictée" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("voice.recordStart", {}));
+    fireEvent.click(await screen.findByRole("button", { name: "Désactiver la dictée" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("voice.recordStop", {}));
+    await waitFor(() => expect(screen.getByPlaceholderText(/Décrivez votre objectif/)).toHaveValue("bonjour tout le monde"));
+  });
+});
+
 describe("Agent model picker", () => {
   it("lists every detected model of enabled providers and sends the chosen one", async () => {
     const invoke = setInvoke(async (command) => {

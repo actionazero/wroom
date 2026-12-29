@@ -3388,6 +3388,18 @@ pub async fn handle_command(
             .await;
             Some(ok(res))
         }
+        "voice.recordStart" => {
+            let model = store.kv_get("voiceModelPath");
+            Some(ok(
+                crate::voice::record_start(&data_dir, model.as_deref()).await
+            ))
+        }
+        "voice.recordStop" => Some(ok(crate::voice::record_stop()
+            .await
+            .map(|text| json!({"text": text})))),
+        "voice.recordCancel" => Some(ok(crate::voice::record_cancel()
+            .await
+            .map(|_| json!({"cancelled": true})))),
         "voice.listen" => {
             let seconds = input
                 .get("seconds")

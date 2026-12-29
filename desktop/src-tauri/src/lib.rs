@@ -392,6 +392,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 browser::stop_now();
                 tunnel::stop_now();
+                voice::stop_now();
             }
         });
 }
