@@ -174,12 +174,14 @@ export interface AgentSettings {
   browserPort: number;
   allowUnsandboxed: boolean;
   allowPrivateNetwork: boolean;
+  retentionDays: number;
   inboundWebhookSecret: string;
 }
 
 export interface BrowserStatus {
   running: boolean;
   port: number;
+  visible?: boolean;
   browser?: string | null;
   profileDir: string;
   binary?: string | null;

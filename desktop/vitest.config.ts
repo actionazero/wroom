@@ -13,5 +13,12 @@ export default defineConfig({
     globals: true,
     include: ["test/**/*.test.{ts,tsx}"],
     setupFiles: ["test/setup.ts"],
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "lcov"],
+      reportsDirectory: "coverage",
+      include: ["src/shared/**/*.ts", "src/renderer/**/*.{ts,tsx}"],
+      exclude: ["src/renderer/env.d.ts"],
+    },
   },
 });

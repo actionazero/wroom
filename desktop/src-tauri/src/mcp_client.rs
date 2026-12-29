@@ -1,7 +1,9 @@
 //! Minimal MCP client (HTTP JSON-RPC and stdio) used by the agent to plug external tool servers.
 use crate::agent_db::AgentStore;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -15,7 +17,17 @@ pub fn env_secret_id(id: &str) -> String {
 
 fn is_sensitive_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
-    ["token", "key", "secret", "password", "passwd", "auth", "credential"].iter().any(|p| k.contains(p))
+    [
+        "token",
+        "key",
+        "secret",
+        "password",
+        "passwd",
+        "auth",
+        "credential",
+    ]
+    .iter()
+    .any(|p| k.contains(p))
 }
 
 /// Splits env vars into non-sensitive (safe for SQLite) and sensitive (stored in the OS keyring).
@@ -35,7 +47,11 @@ pub fn split_env(env: &Value) -> (Value, Value) {
 }
 
 pub fn hydrate_env(server: &Value) -> Value {
-    let mut merged = server.get("env").and_then(|e| e.as_object()).cloned().unwrap_or_default();
+    let mut merged = server
+        .get("env")
+        .and_then(|e| e.as_object())
+        .cloned()
+        .unwrap_or_default();
     let id = server.get("id").and_then(|v| v.as_str()).unwrap_or("");
     if let Some(raw) = crate::secrets::get_secret(&env_secret_id(id)) {
         if let Ok(Value::Object(secret)) = serde_json::from_str::<Value>(&raw) {
@@ -53,7 +69,10 @@ pub fn save_env(id: &str, env: &Value, existing: Option<&Value>) -> Result<Value
         return Ok(existing.cloned().unwrap_or_else(|| json!({})));
     }
     let (normal, secret) = split_env(env);
-    let mut merged_secret = crate::secrets::get_secret(&env_secret_id(id)).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let mut merged_secret = crate::secrets::get_secret(&env_secret_id(id))
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
     if let Some(map) = secret.as_object() {
         for (k, v) in map {
             merged_secret.insert(k.clone(), v.clone());
@@ -62,7 +81,10 @@ pub fn save_env(id: &str, env: &Value, existing: Option<&Value>) -> Result<Value
     if merged_secret.is_empty() {
         crate::secrets::delete_secret(&env_secret_id(id));
     } else {
-        crate::secrets::set_secret(&env_secret_id(id), &Value::Object(merged_secret).to_string())?;
+        crate::secrets::set_secret(
+            &env_secret_id(id),
+            &Value::Object(merged_secret).to_string(),
+        )?;
     }
     Ok(normal)
 }
@@ -73,26 +95,55 @@ fn parse_headers(raw: Option<String>) -> serde_json::Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn client_with_headers(timeout_s: u64, headers: &serde_json::Map<String, Value>) -> reqwest::Client {
+fn client_with_headers(
+    timeout_s: u64,
+    headers: &serde_json::Map<String, Value>,
+) -> reqwest::Client {
     let mut map = reqwest::header::HeaderMap::new();
     for (k, v) in headers {
         if let Some(s) = v.as_str() {
-            if let (Ok(name), Ok(val)) = (reqwest::header::HeaderName::from_bytes(k.as_bytes()), reqwest::header::HeaderValue::from_str(s)) {
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(s),
+            ) {
                 map.insert(name, val);
             }
         }
     }
-    reqwest::Client::builder().timeout(Duration::from_secs(timeout_s)).default_headers(map).build().unwrap_or_else(|_| reqwest::Client::new())
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_s))
+        .default_headers(map)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 async fn parse_rpc_response(resp: reqwest::Response) -> Result<(Value, Option<String>), String> {
-    let session = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
-    let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
+    let session = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if ct.contains("text/event-stream") {
         // Events are separated by blank lines; each event may span several `data:` lines.
-        for block in text.replace("\r\n", "\n").split("\n\n").collect::<Vec<_>>().into_iter().rev() {
-            let data_lines: Vec<&str> = block.lines().filter_map(|l| l.trim().strip_prefix("data:")).map(|s| s.trim()).collect();
+        for block in text
+            .replace("\r\n", "\n")
+            .split("\n\n")
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            let data_lines: Vec<&str> = block
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("data:"))
+                .map(|s| s.trim())
+                .collect();
             if data_lines.is_empty() {
                 continue;
             }
@@ -103,14 +154,30 @@ async fn parse_rpc_response(resp: reqwest::Response) -> Result<(Value, Option<St
                 }
             }
         }
-        return Err(format!("Réponse SSE MCP illisible : {}", crate::sandbox::truncate_chars(&text, 200)));
+        return Err(format!(
+            "Réponse SSE MCP illisible : {}",
+            crate::sandbox::truncate_chars(&text, 200)
+        ));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|_| format!("Réponse MCP invalide : {}", crate::sandbox::truncate_chars(&text, 200)))?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| {
+        format!(
+            "Réponse MCP invalide : {}",
+            crate::sandbox::truncate_chars(&text, 200)
+        )
+    })?;
     Ok((v, session))
 }
 
-async fn http_rpc(client: &reqwest::Client, url: &str, session: &mut Option<String>, body: Value) -> Result<Value, String> {
-    let mut rb = client.post(url).header("Accept", "application/json, text/event-stream").json(&body);
+async fn http_rpc(
+    client: &reqwest::Client,
+    url: &str,
+    session: &mut Option<String>,
+    body: Value,
+) -> Result<Value, String> {
+    let mut rb = client
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&body);
     if let Some(s) = session.as_ref() {
         rb = rb.header("Mcp-Session-Id", s);
     }
@@ -121,10 +188,19 @@ async fn http_rpc(client: &reqwest::Client, url: &str, session: &mut Option<Stri
         *session = Some(s);
     }
     if !status.is_success() {
-        return Err(format!("MCP HTTP {} : {}", status.as_u16(), crate::sandbox::truncate_chars(&v.to_string(), 200)));
+        return Err(format!(
+            "MCP HTTP {} : {}",
+            status.as_u16(),
+            crate::sandbox::truncate_chars(&v.to_string(), 200)
+        ));
     }
     if let Some(err) = v.get("error") {
-        return Err(format!("MCP erreur : {}", err.get("message").and_then(|m| m.as_str()).unwrap_or("inconnue")));
+        return Err(format!(
+            "MCP erreur : {}",
+            err.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("inconnue")
+        ));
     }
     Ok(v.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -135,7 +211,14 @@ fn http_initialize_body() -> Value {
 
 fn parse_content_result(result: &Value) -> Value {
     if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
-        let texts: Vec<String> = content.iter().filter_map(|c| c.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())).collect();
+        let texts: Vec<String> = content
+            .iter()
+            .filter_map(|c| {
+                c.get("text")
+                    .and_then(|t| t.as_str())
+                    .map(|s| s.to_string())
+            })
+            .collect();
         if !texts.is_empty() {
             return json!({"text": texts.join("\n"), "isError": result.get("isError").and_then(|b| b.as_bool()).unwrap_or(false)});
         }
@@ -143,69 +226,172 @@ fn parse_content_result(result: &Value) -> Value {
     result.clone()
 }
 
-pub async fn http_list_tools(url: &str, headers: &serde_json::Map<String, Value>) -> Result<Vec<(String, String, Value)>, String> {
-    let client = client_with_headers(20, headers);
-    let mut session = None;
-    let _ = http_rpc(&client, url, &mut session, http_initialize_body()).await?;
-    let _ = http_rpc(&client, url, &mut session, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.ok();
-    let res = http_rpc(&client, url, &mut session, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})).await?;
-    let tools = res.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
-    Ok(tools
-        .iter()
-        .filter_map(|t| {
-            let name = t.get("name").and_then(|n| n.as_str())?.to_string();
-            let desc = t.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string();
-            let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-            Some((name, desc, schema))
-        })
-        .collect())
+#[derive(Clone, Default)]
+struct HttpSession {
+    session: Option<String>,
+    initialized: bool,
 }
 
-pub async fn http_call_tool(url: &str, headers: &serde_json::Map<String, Value>, tool: &str, arguments: &Value) -> Result<Value, String> {
-    let client = client_with_headers(60, headers);
-    let mut session = None;
-    let _ = http_rpc(&client, url, &mut session, http_initialize_body()).await?;
-    let _ = http_rpc(&client, url, &mut session, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.ok();
-    let res = http_rpc(&client, url, &mut session, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})).await?;
-    Ok(parse_content_result(&res))
+fn http_sessions() -> &'static tokio::sync::Mutex<HashMap<String, HttpSession>> {
+    static MAP: OnceLock<tokio::sync::Mutex<HashMap<String, HttpSession>>> = OnceLock::new();
+    MAP.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
 }
 
-async fn stdio_session(server: &Value, requests: Vec<Value>) -> Result<Vec<Value>, String> {
-    let command = server.get("command").and_then(|c| c.as_str()).unwrap_or("");
-    if command.trim().is_empty() {
-        return Err("Commande MCP stdio manquante.".into());
+pub async fn clear_http_session(id: &str) {
+    http_sessions().lock().await.remove(id);
+}
+
+async fn http_rpc_with_session(
+    client: &reqwest::Client,
+    url: &str,
+    server_id: &str,
+    body: Value,
+) -> Result<Value, String> {
+    let mut session = {
+        let map = http_sessions().lock().await;
+        map.get(server_id).cloned().unwrap_or_default()
+    };
+    if !session.initialized {
+        let mut s = session.session.clone();
+        let _ = http_rpc(client, url, &mut s, http_initialize_body()).await?;
+        let _ = http_rpc(
+            client,
+            url,
+            &mut s,
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )
+        .await
+        .ok();
+        session = HttpSession {
+            session: s,
+            initialized: true,
+        };
+        http_sessions()
+            .lock()
+            .await
+            .insert(server_id.to_string(), session.clone());
     }
-    let args: Vec<String> = server.get("args").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-    let mut cmd = tokio::process::Command::new(command);
-    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    if let Some(env) = hydrate_env(server).as_object().cloned() {
-        for (k, v) in &env {
-            if let Some(s) = v.as_str() {
-                cmd.env(k, s);
+    let mut s = session.session.clone();
+    let res = http_rpc(client, url, &mut s, body).await;
+    if let Some(entry) = http_sessions().lock().await.get_mut(server_id) {
+        entry.session = s;
+    }
+    res
+}
+
+pub async fn http_list_tools(
+    server_id: &str,
+    url: &str,
+    headers: &serde_json::Map<String, Value>,
+) -> Result<Vec<(String, String, Value)>, String> {
+    let client = client_with_headers(20, headers);
+    let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}});
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        match http_rpc_with_session(&client, url, server_id, body.clone()).await {
+            Ok(res) => {
+                let tools = res
+                    .get("tools")
+                    .and_then(|t| t.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                return Ok(tools
+                    .iter()
+                    .filter_map(|t| {
+                        let name = t.get("name").and_then(|n| n.as_str())?.to_string();
+                        let desc = t
+                            .get("description")
+                            .and_then(|d| d.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let schema = t
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+                        Some((name, desc, schema))
+                    })
+                    .collect());
+            }
+            Err(e) => {
+                last_err = e;
+                clear_http_session(server_id).await;
+                if attempt == 1 {
+                    break;
+                }
             }
         }
     }
-    let mut child = cmd.spawn().map_err(|e| format!("Lancement MCP stdio impossible : {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("stdin MCP indisponible")?;
-    let stdout = child.stdout.take().ok_or("stdout MCP indisponible")?;
-    let mut reader = BufReader::new(stdout).lines();
-    let mut responses = Vec::new();
-    for req in requests {
-        let needs_response = req.get("id").is_some();
-        let line = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-        stdin.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
-        stdin.write_all(b"\n").await.map_err(|e| e.to_string())?;
-        let _ = stdin.flush().await;
-        if !needs_response {
-            continue;
+    Err(last_err)
+}
+
+pub async fn http_call_tool(
+    server_id: &str,
+    url: &str,
+    headers: &serde_json::Map<String, Value>,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let client = client_with_headers(60, headers);
+    let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        match http_rpc_with_session(&client, url, server_id, body.clone()).await {
+            Ok(res) => return Ok(parse_content_result(&res)),
+            Err(e) => {
+                last_err = e;
+                clear_http_session(server_id).await;
+                if attempt == 1 {
+                    break;
+                }
+            }
         }
-        let wanted_id = req.get("id").cloned().unwrap_or(Value::Null);
+    }
+    Err(last_err)
+}
+
+struct StdioClient {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    reader: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    next_id: u64,
+}
+
+impl StdioClient {
+    async fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        notify: bool,
+    ) -> Result<Value, String> {
+        let id = if notify {
+            Value::Null
+        } else {
+            self.next_id += 1;
+            json!(self.next_id)
+        };
+        let mut msg = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        if !notify {
+            msg["id"] = id.clone();
+        }
+        let line = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| format!("Écriture MCP stdio : {e}"))?;
+        self.stdin
+            .write_all(b"\n")
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = self.stdin.flush().await;
+        if notify {
+            return Ok(Value::Null);
+        }
         let read = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                match reader.next_line().await {
+                match self.reader.next_line().await {
                     Ok(Some(l)) => {
                         if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                            if v.get("id") == Some(&wanted_id) {
+                            if v.get("id") == Some(&id) {
                                 return Ok(v);
                             }
                         }
@@ -219,26 +405,163 @@ async fn stdio_session(server: &Value, requests: Vec<Value>) -> Result<Vec<Value
         .await
         .map_err(|_| "MCP stdio : délai dépassé.".to_string())??;
         if let Some(err) = read.get("error") {
-            let _ = child.start_kill();
-            return Err(format!("MCP erreur : {}", err.get("message").and_then(|m| m.as_str()).unwrap_or("inconnue")));
+            return Err(format!(
+                "MCP erreur : {}",
+                err.get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("inconnue")
+            ));
         }
-        responses.push(read);
+        Ok(read.get("result").cloned().unwrap_or(Value::Null))
     }
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    Ok(responses)
+}
+
+type StdioMap = HashMap<String, std::sync::Arc<tokio::sync::Mutex<StdioClient>>>;
+
+fn stdio_map() -> &'static tokio::sync::Mutex<StdioMap> {
+    static MAP: OnceLock<tokio::sync::Mutex<StdioMap>> = OnceLock::new();
+    MAP.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+async fn spawn_stdio(server: &Value) -> Result<StdioClient, String> {
+    let command = server.get("command").and_then(|c| c.as_str()).unwrap_or("");
+    if command.trim().is_empty() {
+        return Err("Commande MCP stdio manquante.".into());
+    }
+    let args: Vec<String> = server
+        .get("args")
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut cmd = tokio::process::Command::new(command);
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if let Some(env) = hydrate_env(server).as_object().cloned() {
+        for (k, v) in &env {
+            if let Some(s) = v.as_str() {
+                cmd.env(k, s);
+            }
+        }
+    }
+    #[cfg(unix)]
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Lancement MCP stdio impossible : {e}"))?;
+    let stdin = child.stdin.take().ok_or("stdin MCP indisponible")?;
+    let stdout = child.stdout.take().ok_or("stdout MCP indisponible")?;
+    let mut client = StdioClient {
+        child,
+        stdin,
+        reader: BufReader::new(stdout).lines(),
+        next_id: 1,
+    };
+    let init_params = json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "wroom", "version": env!("CARGO_PKG_VERSION")}});
+    client.request("initialize", init_params, false).await?;
+    let _ = client
+        .request("notifications/initialized", json!({}), true)
+        .await;
+    Ok(client)
+}
+
+async fn stdio_client(
+    server: &Value,
+) -> Result<std::sync::Arc<tokio::sync::Mutex<StdioClient>>, String> {
+    let id = server
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default")
+        .to_string();
+    {
+        let map = stdio_map().lock().await;
+        if let Some(existing) = map.get(&id) {
+            let mut guard = existing.lock().await;
+            if guard.child.try_wait().ok().flatten().is_none() {
+                drop(guard);
+                return Ok(existing.clone());
+            }
+        }
+    }
+    let client = spawn_stdio(server).await?;
+    let arc = std::sync::Arc::new(tokio::sync::Mutex::new(client));
+    stdio_map().lock().await.insert(id, arc.clone());
+    Ok(arc)
+}
+
+pub async fn stop_stdio(id: &str) {
+    let removed = stdio_map().lock().await.remove(id);
+    if let Some(arc) = removed {
+        let mut client = arc.lock().await;
+        let _ = client.child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), client.child.wait()).await;
+    }
+}
+
+#[allow(dead_code)]
+pub async fn stop_all_stdio() {
+    let ids: Vec<String> = stdio_map().lock().await.keys().cloned().collect();
+    for id in ids {
+        stop_stdio(&id).await;
+    }
+}
+
+async fn stdio_rpc(server: &Value, method: &str, params: Value) -> Result<Value, String> {
+    let id = server
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("default")
+        .to_string();
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        let arc = match stdio_client(server).await {
+            Ok(a) => a,
+            Err(e) => {
+                last_err = e;
+                stop_stdio(&id).await;
+                if attempt == 1 {
+                    break;
+                }
+                continue;
+            }
+        };
+        let res = {
+            let mut client = arc.lock().await;
+            client.request(method, params.clone(), false).await
+        };
+        match res {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                last_err = e;
+                stop_stdio(&id).await;
+                if attempt == 1 {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 pub async fn list_tools(server: &Value) -> Result<Vec<(String, String, Value)>, String> {
-    match server.get("transport").and_then(|t| t.as_str()).unwrap_or("http") {
+    match server
+        .get("transport")
+        .and_then(|t| t.as_str())
+        .unwrap_or("http")
+    {
         "stdio" => {
-            let reqs = vec![
-                http_initialize_body(),
-                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-            ];
-            let responses = stdio_session(server, reqs).await?;
-            let res = responses.last().and_then(|r| r.get("result")).cloned().unwrap_or(Value::Null);
+            let res = stdio_rpc(server, "tools/list", json!({})).await?;
             Ok(extract_tool_list(&res))
         }
         _ => {
@@ -248,7 +571,7 @@ pub async fn list_tools(server: &Value) -> Result<Vec<(String, String, Value)>, 
                 return Err("URL MCP manquante.".into());
             }
             let headers = parse_headers(crate::secrets::get_secret(&headers_secret_id(id)));
-            http_list_tools(url, &headers).await
+            http_list_tools(id, url, &headers).await
         }
     }
 }
@@ -261,36 +584,48 @@ fn extract_tool_list(res: &Value) -> Vec<(String, String, Value)> {
         .iter()
         .filter_map(|t| {
             let name = t.get("name").and_then(|n| n.as_str())?.to_string();
-            let desc = t.get("description").and_then(|d| d.as_str()).unwrap_or("").to_string();
-            let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+            let desc = t
+                .get("description")
+                .and_then(|d| d.as_str())
+                .unwrap_or("")
+                .to_string();
+            let schema = t
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
             Some((name, desc, schema))
         })
         .collect()
 }
 
 pub async fn call_tool(server: &Value, tool: &str, arguments: &Value) -> Result<Value, String> {
-    match server.get("transport").and_then(|t| t.as_str()).unwrap_or("http") {
+    match server
+        .get("transport")
+        .and_then(|t| t.as_str())
+        .unwrap_or("http")
+    {
         "stdio" => {
-            let reqs = vec![
-                http_initialize_body(),
-                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}),
-            ];
-            let responses = stdio_session(server, reqs).await?;
-            let res = responses.last().cloned().unwrap_or(Value::Null);
-            Ok(parse_content_result(&res.get("result").cloned().unwrap_or(Value::Null)))
+            let res = stdio_rpc(
+                server,
+                "tools/call",
+                json!({"name": tool, "arguments": arguments}),
+            )
+            .await?;
+            Ok(parse_content_result(&res))
         }
         _ => {
             let id = server.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let url = server.get("url").and_then(|v| v.as_str()).unwrap_or("");
             let headers = parse_headers(crate::secrets::get_secret(&headers_secret_id(id)));
-            http_call_tool(url, &headers, tool, arguments).await
+            http_call_tool(id, url, &headers, tool, arguments).await
         }
     }
 }
 
 pub async fn refresh(store: &AgentStore, id: &str) -> Result<Vec<Value>, String> {
-    let Some(server) = store.mcp_get(id) else { return Err("Serveur MCP introuvable".into()) };
+    let Some(server) = store.mcp_get(id) else {
+        return Err("Serveur MCP introuvable".into());
+    };
     match list_tools(&server).await {
         Ok(tools) => {
             store.mcp_tools_replace(id, &tools)?;
@@ -322,7 +657,10 @@ pub fn split_namespaced(name: &str) -> Option<(String, String)> {
 pub fn save_headers(id: &str, headers: Option<&Value>) -> Result<bool, String> {
     match headers {
         Some(Value::Object(map)) if !map.is_empty() => {
-            crate::secrets::set_secret(&headers_secret_id(id), &Value::Object(map.clone()).to_string())?;
+            crate::secrets::set_secret(
+                &headers_secret_id(id),
+                &Value::Object(map.clone()).to_string(),
+            )?;
             Ok(true)
         }
         Some(Value::Object(_)) | Some(Value::Null) => {
@@ -341,8 +679,14 @@ mod tests {
     fn namespacing_roundtrips() {
         let n = namespaced_name("mcp_abc", "search_web");
         assert_eq!(n, "mcp__mcp_abc__search_web");
-        assert_eq!(split_namespaced(&n), Some(("mcp_abc".into(), "search_web".into())));
-        assert_eq!(split_namespaced("mcp__sid__a__b"), Some(("sid".into(), "a__b".into())));
+        assert_eq!(
+            split_namespaced(&n),
+            Some(("mcp_abc".into(), "search_web".into()))
+        );
+        assert_eq!(
+            split_namespaced("mcp__sid__a__b"),
+            Some(("sid".into(), "a__b".into()))
+        );
         assert!(split_namespaced("read_file").is_none());
     }
 
@@ -370,13 +714,23 @@ for line in sys.stdin:
         let tools = list_tools(&server).await.unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].0, "echo");
-        let res = call_tool(&server, "echo", &json!({"text": "bonjour"})).await.unwrap();
+        let res = call_tool(&server, "echo", &json!({"text": "bonjour"}))
+            .await
+            .unwrap();
         assert_eq!(res["text"], "echo:bonjour");
+        // Second call reuses the persistent stdio process.
+        let res2 = call_tool(&server, "echo", &json!({"text": "encore"}))
+            .await
+            .unwrap();
+        assert_eq!(res2["text"], "echo:encore");
+        stop_stdio("mcp_test").await;
     }
 
     #[test]
     fn splits_sensitive_env_vars() {
-        let (normal, secret) = split_env(&json!({"NODE_ENV": "production", "API_TOKEN": "abc", "db_password": "x", "PATH": "/usr/bin"}));
+        let (normal, secret) = split_env(
+            &json!({"NODE_ENV": "production", "API_TOKEN": "abc", "db_password": "x", "PATH": "/usr/bin"}),
+        );
         assert!(normal.get("NODE_ENV").is_some());
         assert!(normal.get("PATH").is_some());
         assert!(normal.get("API_TOKEN").is_none());
@@ -390,7 +744,9 @@ for line in sys.stdin:
         let tools = extract_tool_list(&res);
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].0, "t1");
-        let content = parse_content_result(&json!({"content": [{"type": "text", "text": "bonjour"}], "isError": false}));
+        let content = parse_content_result(
+            &json!({"content": [{"type": "text", "text": "bonjour"}], "isError": false}),
+        );
         assert_eq!(content["text"], "bonjour");
     }
 }

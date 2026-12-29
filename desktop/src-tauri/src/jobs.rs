@@ -6,10 +6,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn get_s(input: &Value, key: &str) -> String {
-    input.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    input
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 pub fn get_opt_s(input: &Value, key: &str) -> Option<String> {
-    input.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+    input
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
 }
 pub fn get_b(input: &Value, key: &str) -> bool {
     input.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
@@ -18,7 +26,15 @@ pub fn get_i(input: &Value, key: &str) -> i64 {
     input.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
 }
 pub fn get_strs(input: &Value, key: &str) -> Vec<String> {
-    input.get(key).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default()
+    input
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn new_id(prefix: &str, len: usize) -> String {
@@ -28,14 +44,31 @@ pub fn new_id(prefix: &str, len: usize) -> String {
 
 pub fn emit(db: &mut Db, events: &mut Vec<EventItem>, kind: &str, payload: Value) {
     let rev = db.bump();
-    events.push(EventItem { kind: kind.to_string(), payload, rev });
+    events.push(EventItem {
+        kind: kind.to_string(),
+        payload,
+        rev,
+    });
 }
 
 fn emit_counts(db: &mut Db, events: &mut Vec<EventItem>) {
-    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count() as i64;
+    let unfinished = db
+        .jobs
+        .iter()
+        .filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review")
+        .count() as i64;
     let review = db.jobs.iter().filter(|j| j.state == "needs_review").count() as i64;
-    let failed_unseen = db.jobs.iter().filter(|j| j.state == "failed" && !j.seen).count() as i64;
-    emit(db, events, "counts", json!({"unfinished": unfinished, "review": review, "failedUnseen": failed_unseen}));
+    let failed_unseen = db
+        .jobs
+        .iter()
+        .filter(|j| j.state == "failed" && !j.seen)
+        .count() as i64;
+    emit(
+        db,
+        events,
+        "counts",
+        json!({"unfinished": unfinished, "review": review, "failedUnseen": failed_unseen}),
+    );
 }
 
 fn job_event(db: &mut Db, events: &mut Vec<EventItem>, j: &Job) {
@@ -48,7 +81,11 @@ fn job_event(db: &mut Db, events: &mut Vec<EventItem>, j: &Job) {
 
 // ---------------------------------------------------------------- jobs
 
-pub fn cmd_job_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_job_create(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let kind = get_s(input, "kind");
     let mode = get_s(input, "mode");
     let prompt = get_s(input, "prompt");
@@ -65,7 +102,21 @@ pub fn cmd_job_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -
     let mut ids = Vec::new();
     for _ in 0..repeat {
         db.next_job_seq += 1;
-        let mut j = Job::new(db.next_job_seq, &kind, &mode, &prompt, &account_pref, reference_ids.clone(), if client_request_id.is_empty() { None } else { Some(client_request_id.clone()) }, None, None);
+        let mut j = Job::new(
+            db.next_job_seq,
+            &kind,
+            &mode,
+            &prompt,
+            &account_pref,
+            reference_ids.clone(),
+            if client_request_id.is_empty() {
+                None
+            } else {
+                Some(client_request_id.clone())
+            },
+            None,
+            None,
+        );
         if kind == "video" {
             j.video_duration_s = input.get("durationS").and_then(|v| v.as_i64());
             j.video_resolution = get_opt_s(input, "resolution");
@@ -82,10 +133,17 @@ pub fn cmd_job_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -
 }
 
 fn find_job_mut<'a>(db: &'a mut Db, id: &str) -> Result<&'a mut Job, CmdError> {
-    db.jobs.iter_mut().find(|j| j.id == id).ok_or_else(|| CmdError::not_found("Không còn lượt này"))
+    db.jobs
+        .iter_mut()
+        .find(|j| j.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn lượt này"))
 }
 
-pub fn cmd_job_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_job_cancel(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "jobId");
     let now = now_ms();
     {
@@ -125,14 +183,26 @@ fn retry_job(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<
     Ok(json!(j))
 }
 
-pub fn cmd_job_retry(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_job_retry(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     retry_job(db, events, input)
 }
-pub fn cmd_job_retry_now(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_job_retry_now(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     retry_job(db, events, input)
 }
 
-pub fn cmd_job_prioritize(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_job_prioritize(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "jobId");
     {
         let j = find_job_mut(db, &id)?;
@@ -144,7 +214,11 @@ pub fn cmd_job_prioritize(db: &mut Db, events: &mut Vec<EventItem>, input: &Valu
     Ok(json!(j))
 }
 
-pub fn cmd_job_change_account(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_job_change_account(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "jobId");
     let pref = get_s(input, "accountPref");
     {
@@ -160,7 +234,11 @@ pub fn cmd_job_change_account(db: &mut Db, events: &mut Vec<EventItem>, input: &
     Ok(json!(j))
 }
 
-pub fn cmd_job_resolve_review(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_job_resolve_review(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "jobId");
     let resolution = get_s(input, "resolution");
     let now = now_ms();
@@ -189,8 +267,17 @@ pub fn cmd_job_resolve_review(db: &mut Db, events: &mut Vec<EventItem>, input: &
 }
 
 pub fn job_detail(db: &Db, id: &str) -> Result<Value, CmdError> {
-    let j = db.jobs.iter().find(|j| j.id == id).ok_or_else(|| CmdError::not_found("Không còn lượt này"))?;
-    let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+    let j = db
+        .jobs
+        .iter()
+        .find(|j| j.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn lượt này"))?;
+    let assets: Vec<Value> = db
+        .assets
+        .iter()
+        .filter(|a| a.job_id == j.id)
+        .map(|a| serde_json::to_value(a).unwrap_or(json!({})))
+        .collect();
     Ok(json!({
         "job": serde_json::to_value(j).unwrap_or(json!({})),
         "attempts": [],
@@ -205,14 +292,19 @@ pub fn cmd_job_get(db: &Db, input: &Value) -> Result<Value, CmdError> {
 pub fn cmd_job_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let states: Vec<String> = get_strs(input, "states");
     let chain_id = get_opt_s(input, "chainId");
-    let batch_id_present = input.get("batchId").map(|v| !v.is_null()).unwrap_or(false) || input.get("batchId").map(|v| v.is_null()).unwrap_or(false);
+    let batch_id_present = input.get("batchId").map(|v| !v.is_null()).unwrap_or(false)
+        || input.get("batchId").map(|v| v.is_null()).unwrap_or(false);
     let batch_id = get_opt_s(input, "batchId");
     let account_id = get_opt_s(input, "accountId");
     let kind = get_opt_s(input, "kind");
     let search = get_opt_s(input, "search").map(|s| s.to_lowercase());
     let standalone_only = get_b(input, "standaloneOnly");
     let cursor = input.get("cursor").and_then(|v| v.as_i64());
-    let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 500) as usize;
+    let limit = input
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(20)
+        .clamp(1, 500) as usize;
     let order = get_opt_s(input, "order").unwrap_or_else(|| "desc".into());
 
     let mut jobs: Vec<&Job> = db
@@ -253,10 +345,19 @@ pub fn cmd_job_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
             true
         })
         .collect();
-    jobs.sort_by(|a, b| if order == "asc" { a.seq.cmp(&b.seq) } else { b.seq.cmp(&a.seq) });
+    jobs.sort_by(|a, b| {
+        if order == "asc" {
+            a.seq.cmp(&b.seq)
+        } else {
+            b.seq.cmp(&a.seq)
+        }
+    });
     let total = jobs.len();
     let filtered: Vec<&Job> = match cursor {
-        Some(c) => jobs.into_iter().filter(|j| if order == "asc" { j.seq > c } else { j.seq < c }).collect(),
+        Some(c) => jobs
+            .into_iter()
+            .filter(|j| if order == "asc" { j.seq > c } else { j.seq < c })
+            .collect(),
         None => jobs,
     };
     let has_more = filtered.len() > limit;
@@ -266,13 +367,24 @@ pub fn cmd_job_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
         .map(|j| {
             let mut v = job_public(j);
             if let Some(o) = v.as_object_mut() {
-                let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id && a.trashed_at.is_none()).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+                let assets: Vec<Value> = db
+                    .assets
+                    .iter()
+                    .filter(|a| a.job_id == j.id && a.trashed_at.is_none())
+                    .map(|a| serde_json::to_value(a).unwrap_or(json!({})))
+                    .collect();
                 o.insert("assets".into(), Value::Array(assets));
             }
             v
         })
         .collect();
-    let next_cursor = if has_more { page.last().and_then(|v| v.get("seq")).and_then(|v| v.as_i64()) } else { None };
+    let next_cursor = if has_more {
+        page.last()
+            .and_then(|v| v.get("seq"))
+            .and_then(|v| v.as_i64())
+    } else {
+        None
+    };
     Ok(json!({ "items": page, "nextCursor": next_cursor, "total": total }))
 }
 
@@ -299,7 +411,10 @@ pub fn cmd_job_state_counts(db: &Db, input: &Value) -> Result<Value, CmdError> {
     Ok(Value::Object(map))
 }
 
-pub fn cmd_job_mark_failed_seen(db: &mut Db, events: &mut Vec<EventItem>) -> Result<Value, CmdError> {
+pub fn cmd_job_mark_failed_seen(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+) -> Result<Value, CmdError> {
     for j in db.jobs.iter_mut().filter(|j| j.state == "failed") {
         j.seen = true;
     }
@@ -349,7 +464,9 @@ fn parse_csv(text: &str) -> Vec<Vec<String>> {
         row.push(cell);
         rows.push(row);
     }
-    rows.into_iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect()
+    rows.into_iter()
+        .filter(|r| r.iter().any(|c| !c.trim().is_empty()))
+        .collect()
 }
 
 fn looks_like_csv(text: &str, file_name: Option<&str>) -> bool {
@@ -358,16 +475,35 @@ fn looks_like_csv(text: &str, file_name: Option<&str>) -> bool {
             return true;
         }
     }
-    let first = text.trim_start_matches('\u{feff}').lines().next().unwrap_or("").to_lowercase();
+    let first = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
     let first = first.trim_start_matches('"');
-    first.starts_with("prompt") && (first.len() == 6 || first.as_bytes().get(6).map(|b| *b == b'"' || *b == b',').unwrap_or(false))
+    first.starts_with("prompt")
+        && (first.len() == 6
+            || first
+                .as_bytes()
+                .get(6)
+                .map(|b| *b == b'"' || *b == b',')
+                .unwrap_or(false))
 }
 
 fn summarize_rows(rows: Vec<BatchRow>) -> Value {
     let valid: i64 = rows.iter().filter(|r| r.error.is_none()).count() as i64;
-    let total_jobs: i64 = rows.iter().filter(|r| r.error.is_none()).map(|r| r.repeat).sum();
+    let total_jobs: i64 = rows
+        .iter()
+        .filter(|r| r.error.is_none())
+        .map(|r| r.repeat)
+        .sum();
     let errors = rows.len() as i64 - valid;
-    let batch_error = if total_jobs > 1000 { Some(format!("Tối đa 1.000 lượt/lô (đang là {})", total_jobs)) } else { None };
+    let batch_error = if total_jobs > 1000 {
+        Some(format!("Tối đa 1.000 lượt/lô (đang là {})", total_jobs))
+    } else {
+        None
+    };
     json!({ "rows": rows, "validCount": valid, "errorCount": errors, "totalJobs": total_jobs, "batchError": batch_error })
 }
 
@@ -378,7 +514,11 @@ pub fn cmd_batch_parse(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let defaults = input.get("defaults").cloned().unwrap_or(json!({}));
     let def_kind = get_opt_s(&defaults, "kind").unwrap_or_else(|| "image".into());
     let def_mode = get_opt_s(&defaults, "mode").unwrap_or_else(|| "text".into());
-    let def_repeat = input.get("defaults").and_then(|d| d.get("repeat")).and_then(|v| v.as_i64()).unwrap_or(1);
+    let def_repeat = input
+        .get("defaults")
+        .and_then(|d| d.get("repeat"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1);
     let resolve = |p: &str| -> String {
         if let Some(base) = &base_dir {
             let pb = Path::new(p);
@@ -393,21 +533,59 @@ pub fn cmd_batch_parse(db: &Db, input: &Value) -> Result<Value, CmdError> {
     if looks_like_csv(&text, file_name.as_deref()) {
         let table = parse_csv(&text);
         let mut iter = table.into_iter();
-        let header: Vec<String> = iter.next().unwrap_or_default().into_iter().map(|h| h.trim().to_lowercase()).collect();
+        let header: Vec<String> = iter
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| h.trim().to_lowercase())
+            .collect();
         let idx = |n: &str| header.iter().position(|h| h == n);
         if idx("prompt").is_none() {
-            return Ok(json!({"rows": [], "validCount": 0, "errorCount": 0, "totalJobs": 0, "batchError": "Tệp CSV cần cột “prompt” ở dòng tiêu đề"}));
+            return Ok(
+                json!({"rows": [], "validCount": 0, "errorCount": 0, "totalJobs": 0, "batchError": "Tệp CSV cần cột “prompt” ở dòng tiêu đề"}),
+            );
         }
         for (i, cells) in iter.enumerate() {
-            let get = |n: &str| idx(n).and_then(|k| cells.get(k)).map(|s| s.trim().to_string()).unwrap_or_default();
+            let get = |n: &str| {
+                idx(n)
+                    .and_then(|k| cells.get(k))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
+            };
             let kind_raw = get("kind").to_lowercase();
             let mode_raw = get("mode").to_lowercase();
             let repeat_raw = get("repeat");
-            let kind = if kind_raw == "video" { "video".to_string() } else if kind_raw == "image" || kind_raw.is_empty() { if kind_raw.is_empty() { def_kind.clone() } else { "image".into() } } else { def_kind.clone() };
+            let kind = if kind_raw == "video" {
+                "video".to_string()
+            } else if kind_raw == "image" || kind_raw.is_empty() {
+                if kind_raw.is_empty() {
+                    def_kind.clone()
+                } else {
+                    "image".into()
+                }
+            } else {
+                def_kind.clone()
+            };
             let refp = get("reference");
-            let reference = if refp.is_empty() { None } else { Some(resolve(&refp)) };
-            let mode = if mode_raw == "reference" { "reference".to_string() } else if mode_raw == "text" { "text".to_string() } else if reference.is_some() { "reference".to_string() } else { def_mode.clone() };
-            let repeat = if repeat_raw.is_empty() { def_repeat } else { repeat_raw.parse::<i64>().unwrap_or(def_repeat) };
+            let reference = if refp.is_empty() {
+                None
+            } else {
+                Some(resolve(&refp))
+            };
+            let mode = if mode_raw == "reference" {
+                "reference".to_string()
+            } else if mode_raw == "text" {
+                "text".to_string()
+            } else if reference.is_some() {
+                "reference".to_string()
+            } else {
+                def_mode.clone()
+            };
+            let repeat = if repeat_raw.is_empty() {
+                def_repeat
+            } else {
+                repeat_raw.parse::<i64>().unwrap_or(def_repeat)
+            };
             let prompt = get("prompt");
             let mut error: Option<String> = None;
             if prompt.trim().is_empty() {
@@ -429,7 +607,15 @@ pub fn cmd_batch_parse(db: &Db, input: &Value) -> Result<Value, CmdError> {
             if !mode_raw.is_empty() && mode_raw != "text" && mode_raw != "reference" {
                 error = Some("Cột mode chỉ nhận text hoặc reference".into());
             }
-            rows.push(BatchRow { line: i as i64 + 2, prompt: prompt.trim().to_string(), kind, mode, reference, repeat, error });
+            rows.push(BatchRow {
+                line: i as i64 + 2,
+                prompt: prompt.trim().to_string(),
+                kind,
+                mode,
+                reference,
+                repeat,
+                error,
+            });
         }
     } else {
         for (i, raw) in text.trim_start_matches('\u{feff}').split('\n').enumerate() {
@@ -438,8 +624,22 @@ pub fn cmd_batch_parse(db: &Db, input: &Value) -> Result<Value, CmdError> {
                 continue;
             }
             let prompt = line.to_string();
-            let error = if prompt.chars().count() > 4000 { Some("Prompt dài quá 4.000 ký tự".to_string()) } else if !(1..=4).contains(&def_repeat) { Some("Số lần lặp phải từ 1 đến 4".into()) } else { None };
-            rows.push(BatchRow { line: i as i64 + 1, prompt, kind: def_kind.clone(), mode: def_mode.clone(), reference: None, repeat: def_repeat, error });
+            let error = if prompt.chars().count() > 4000 {
+                Some("Prompt dài quá 4.000 ký tự".to_string())
+            } else if !(1..=4).contains(&def_repeat) {
+                Some("Số lần lặp phải từ 1 đến 4".into())
+            } else {
+                None
+            };
+            rows.push(BatchRow {
+                line: i as i64 + 1,
+                prompt,
+                kind: def_kind.clone(),
+                mode: def_mode.clone(),
+                reference: None,
+                repeat: def_repeat,
+                error,
+            });
         }
     }
     let _ = db;
@@ -448,8 +648,12 @@ pub fn cmd_batch_parse(db: &Db, input: &Value) -> Result<Value, CmdError> {
 
 pub fn cmd_batch_pick_file(input: &Value) -> Result<Value, CmdError> {
     let _ = input;
-    let file = rfd::FileDialog::new().add_filter("Batch", &["txt", "csv"]).pick_file();
-    let Some(file) = file else { return Ok(Value::Null) };
+    let file = rfd::FileDialog::new()
+        .add_filter("Batch", &["txt", "csv"])
+        .pick_file();
+    let Some(file) = file else {
+        return Ok(Value::Null);
+    };
     let meta = fs::metadata(&file).map_err(|e| CmdError::internal(e.to_string()))?;
     if meta.len() > 5 * 1024 * 1024 {
         return Err(CmdError::validation("Tệp lớn hơn 5 MB"));
@@ -462,19 +666,35 @@ pub fn cmd_batch_pick_file(input: &Value) -> Result<Value, CmdError> {
     }))
 }
 
-pub fn cmd_batch_save_draft(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_save_draft(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_opt_s(input, "id");
     let name = get_s(input, "name");
-    let settings: BatchSettings = serde_json::from_value(input.get("settings").cloned().unwrap_or(json!({}))).map_err(|_| CmdError::validation("Dữ liệu gửi lên không hợp lệ"))?;
-    let rows: Vec<BatchRow> = serde_json::from_value(input.get("rows").cloned().unwrap_or(json!([]))).map_err(|_| CmdError::validation("Dữ liệu gửi lên không hợp lệ"))?;
+    let settings: BatchSettings =
+        serde_json::from_value(input.get("settings").cloned().unwrap_or(json!({})))
+            .map_err(|_| CmdError::validation("Dữ liệu gửi lên không hợp lệ"))?;
+    let rows: Vec<BatchRow> =
+        serde_json::from_value(input.get("rows").cloned().unwrap_or(json!([])))
+            .map_err(|_| CmdError::validation("Dữ liệu gửi lên không hợp lệ"))?;
     let now = now_ms();
     if let Some(id) = id {
         {
-            let b = db.batches.iter_mut().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+            let b = db
+                .batches
+                .iter_mut()
+                .find(|b| b.id == id)
+                .ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
             if b.state != "draft" {
                 return Err(CmdError::validation("Lô này đã bắt đầu"));
             }
-            b.name = if name.trim().is_empty() { b.name.clone() } else { name };
+            b.name = if name.trim().is_empty() {
+                b.name.clone()
+            } else {
+                name
+            };
             b.settings = settings;
             b.rows = rows;
             let rev = db.rev + 1;
@@ -488,7 +708,11 @@ pub fn cmd_batch_save_draft(db: &mut Db, events: &mut Vec<EventItem>, input: &Va
         let rev = db.rev + 1;
         let b = Batch {
             id: new_id("bat_", 12),
-            name: if name.trim().is_empty() { format!("Lô {}", db.batches.len() + 1) } else { name },
+            name: if name.trim().is_empty() {
+                format!("Lô {}", db.batches.len() + 1)
+            } else {
+                name
+            },
             created_at: now,
             state: "draft".into(),
             settings,
@@ -502,9 +726,19 @@ pub fn cmd_batch_save_draft(db: &mut Db, events: &mut Vec<EventItem>, input: &Va
     }
 }
 
-pub fn cmd_batch_start(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_start(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
-    let batch = db.batches.iter().find(|b| b.id == id).cloned().ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+    let batch = db
+        .batches
+        .iter()
+        .find(|b| b.id == id)
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
     if batch.state != "draft" && batch.state != "paused" {
         return Err(CmdError::validation("Lô này không ở trạng thái nháp"));
     }
@@ -526,7 +760,17 @@ pub fn cmd_batch_start(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPath
         }
         for _ in 0..row.repeat.clamp(1, 4) {
             db.next_job_seq += 1;
-            let mut j = Job::new(db.next_job_seq, &row.kind, &row.mode, &row.prompt, &batch.settings.account_pref, ref_ids.clone(), None, Some(batch.id.clone()), None);
+            let mut j = Job::new(
+                db.next_job_seq,
+                &row.kind,
+                &row.mode,
+                &row.prompt,
+                &batch.settings.account_pref,
+                ref_ids.clone(),
+                None,
+                Some(batch.id.clone()),
+                None,
+            );
             let rev = db.bump();
             j.rev = rev;
             db.jobs.push(j.clone());
@@ -548,9 +792,18 @@ pub fn cmd_batch_start(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPath
     Ok(batch_view(db, &b))
 }
 
-fn set_batch_state(db: &mut Db, events: &mut Vec<EventItem>, id: &str, state: &str) -> Result<Value, CmdError> {
+fn set_batch_state(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    id: &str,
+    state: &str,
+) -> Result<Value, CmdError> {
     {
-        let b = db.batches.iter_mut().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+        let b = db
+            .batches
+            .iter_mut()
+            .find(|b| b.id == id)
+            .ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
         b.state = state.to_string();
         let rev = db.rev + 1;
         b.rev = rev;
@@ -561,17 +814,38 @@ fn set_batch_state(db: &mut Db, events: &mut Vec<EventItem>, id: &str, state: &s
     Ok(bv)
 }
 
-pub fn cmd_batch_pause(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_pause(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     set_batch_state(db, events, &get_s(input, "id"), "paused")
 }
-pub fn cmd_batch_resume(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_resume(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     set_batch_state(db, events, &get_s(input, "id"), "running")
 }
 
-pub fn cmd_batch_cancel_remaining(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_cancel_remaining(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let now = now_ms();
-    let positions: Vec<usize> = db.jobs.iter().enumerate().filter(|(_, j)| j.batch_id.as_deref() == Some(id.as_str()) && matches!(j.state.as_str(), "queued" | "held")).map(|(i, _)| i).collect();
+    let positions: Vec<usize> = db
+        .jobs
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| {
+            j.batch_id.as_deref() == Some(id.as_str())
+                && matches!(j.state.as_str(), "queued" | "held")
+        })
+        .map(|(i, _)| i)
+        .collect();
     for i in positions {
         db.jobs[i].state = "cancelled".into();
         db.jobs[i].completed_at = Some(now);
@@ -582,10 +856,20 @@ pub fn cmd_batch_cancel_remaining(db: &mut Db, events: &mut Vec<EventItem>, inpu
     set_batch_state(db, events, &id, "cancelled")
 }
 
-pub fn cmd_batch_retry_failed(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_retry_failed(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let now = now_ms();
-    let positions: Vec<usize> = db.jobs.iter().enumerate().filter(|(_, j)| j.batch_id.as_deref() == Some(id.as_str()) && j.state == "failed").map(|(i, _)| i).collect();
+    let positions: Vec<usize> = db
+        .jobs
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.batch_id.as_deref() == Some(id.as_str()) && j.state == "failed")
+        .map(|(i, _)| i)
+        .collect();
     for i in positions {
         db.jobs[i].state = "queued".into();
         db.jobs[i].error_class = None;
@@ -599,9 +883,15 @@ pub fn cmd_batch_retry_failed(db: &mut Db, events: &mut Vec<EventItem>, input: &
     set_batch_state(db, events, &id, "running")
 }
 
-pub fn cmd_batch_delete(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_delete(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
-    let Some(pos) = db.batches.iter().position(|b| b.id == id) else { return Ok(Value::Null) };
+    let Some(pos) = db.batches.iter().position(|b| b.id == id) else {
+        return Ok(Value::Null);
+    };
     if db.batches[pos].state != "draft" {
         return Err(CmdError::validation("Chỉ xoá được lô nháp"));
     }
@@ -612,40 +902,80 @@ pub fn cmd_batch_delete(db: &mut Db, events: &mut Vec<EventItem>, input: &Value)
 
 pub fn cmd_batch_export_csv(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
-    let b = db.batches.iter().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+    let b = db
+        .batches
+        .iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
     let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
     let mut csv = String::from("line,prompt,kind,mode,state,error\n");
     for row in &b.rows {
-        let jobs: Vec<&Job> = db.jobs.iter().filter(|j| j.batch_id.as_deref() == Some(id.as_str()) && j.prompt == row.prompt).collect();
-        let state = jobs.first().map(|j| j.state.clone()).unwrap_or_else(|| "queued".into());
-        csv.push_str(&format!("{},{},{},{},{},{}\n", row.line, esc(&row.prompt), row.kind, row.mode, state, esc(row.error.as_deref().unwrap_or(""))));
+        let jobs: Vec<&Job> = db
+            .jobs
+            .iter()
+            .filter(|j| j.batch_id.as_deref() == Some(id.as_str()) && j.prompt == row.prompt)
+            .collect();
+        let state = jobs
+            .first()
+            .map(|j| j.state.clone())
+            .unwrap_or_else(|| "queued".into());
+        csv.push_str(&format!(
+            "{},{},{},{},{},{}\n",
+            row.line,
+            esc(&row.prompt),
+            row.kind,
+            row.mode,
+            state,
+            esc(row.error.as_deref().unwrap_or(""))
+        ));
     }
     let name = format!("{}.csv", b.name.replace(['/', '\\'], "_"));
-    let Some(file) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return Ok(Value::Null) };
+    let Some(file) = rfd::FileDialog::new()
+        .set_file_name(&name)
+        .add_filter("CSV", &["csv"])
+        .save_file()
+    else {
+        return Ok(Value::Null);
+    };
     fs::write(&file, csv).map_err(|e| CmdError::internal(format!("Không ghi được tệp: {e}")))?;
     Ok(json!({"path": file.to_string_lossy()}))
 }
 
 pub fn cmd_batch_open_folder(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
-    let _ = db.batches.iter().find(|b| b.id == id).ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
+    let _ = db
+        .batches
+        .iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn lô này"))?;
     let _ = open::that(db.settings.library_dir.clone());
     Ok(Value::Null)
 }
 
-pub fn cmd_batch_from_assets(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_batch_from_assets(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let ids = get_strs(input, "assetIds");
     let mut rows = Vec::new();
     let mut line = 1;
     for id in ids {
-        let Some(a) = db.assets.iter().find(|a| a.id == id) else { continue };
+        let Some(a) = db.assets.iter().find(|a| a.id == id) else {
+            continue;
+        };
         let kind = if a.kind == "video" { "video" } else { "image" };
         for _ in 0..1 {
             rows.push(BatchRow {
                 line,
                 prompt: a.prompt.clone(),
                 kind: kind.into(),
-                mode: if a.kind == "video" { "reference" } else { "text" }.into(),
+                mode: if a.kind == "video" {
+                    "reference"
+                } else {
+                    "text"
+                }
+                .into(),
                 reference: Some(a.path.clone()),
                 repeat: 1,
                 error: None,
@@ -660,7 +990,12 @@ pub fn cmd_batch_from_assets(db: &mut Db, events: &mut Vec<EventItem>, input: &V
         name: "Từ thư viện".into(),
         created_at: now,
         state: "draft".into(),
-        settings: BatchSettings { kind: "image".into(), mode: "text".into(), account_pref: "auto".into(), repeat: 1 },
+        settings: BatchSettings {
+            kind: "image".into(),
+            mode: "text".into(),
+            account_pref: "auto".into(),
+            repeat: 1,
+        },
         rows,
         rev,
     };
@@ -674,7 +1009,11 @@ pub fn cmd_batch_from_assets(db: &mut Db, events: &mut Vec<EventItem>, input: &V
 
 pub fn detect_media(bytes: &[u8], name: &str) -> (String, String, i64, i64) {
     // returns (kind, mime, width, height)
-    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
         let (w, h) = image_dimensions(bytes);
         return ("image".into(), "image/png".into(), w, h);
@@ -713,25 +1052,59 @@ fn image_dimensions(bytes: &[u8]) -> (i64, i64) {
     }
 }
 
-pub fn add_reference_bytes(db: &mut Db, paths: &AppPaths, bytes: &[u8], name: &str, allow_docs: bool) -> Result<Value, CmdError> {
+pub fn add_reference_bytes(
+    db: &mut Db,
+    paths: &AppPaths,
+    bytes: &[u8],
+    name: &str,
+    allow_docs: bool,
+) -> Result<Value, CmdError> {
     if bytes.len() > 20 * 1024 * 1024 {
-        return Err(CmdError::new("Tệp tham chiếu lớn hơn 20 MB", "attachment_limit"));
+        return Err(CmdError::new(
+            "Tệp tham chiếu lớn hơn 20 MB",
+            "attachment_limit",
+        ));
     }
     let (kind, mime, w, h) = detect_media(bytes, name);
     if kind == "file" && !allow_docs {
         return Err(CmdError::validation("Đây không phải tệp media"));
     }
-    if kind == "file" && !matches!(mime.as_str(), "text/csv" | "text/plain" | "text/markdown" | "application/json" | "application/pdf") {
-        return Err(CmdError::new("Tệp này không đính kèm được", "unsupported_file"));
+    if kind == "file"
+        && !matches!(
+            mime.as_str(),
+            "text/csv" | "text/plain" | "text/markdown" | "application/json" | "application/pdf"
+        )
+    {
+        return Err(CmdError::new(
+            "Tệp này không đính kèm được",
+            "unsupported_file",
+        ));
     }
     let sha = sha256_hex(bytes);
     if let Some(existing) = db.refs.iter().find(|r| r.sha256 == sha) {
         return Ok(ref_view(existing, Some(name.to_string()), None));
     }
-    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("bin").to_lowercase();
-    let safe_ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
-    let file_path = paths.refs_dir.join(format!("{}.{}", sha, if safe_ext.is_empty() { "bin".into() } else { safe_ext }));
-    fs::write(&file_path, bytes).map_err(|e| CmdError::internal(format!("Không lưu được tệp: {e}")))?;
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("bin")
+        .to_lowercase();
+    let safe_ext: String = ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let file_path = paths.refs_dir.join(format!(
+        "{}.{}",
+        sha,
+        if safe_ext.is_empty() {
+            "bin".into()
+        } else {
+            safe_ext
+        }
+    ));
+    fs::write(&file_path, bytes)
+        .map_err(|e| CmdError::internal(format!("Không lưu được tệp: {e}")))?;
     let rec = ReferenceRec {
         id: new_id("ref_", 12),
         sha256: sha,
@@ -740,7 +1113,11 @@ pub fn add_reference_bytes(db: &mut Db, paths: &AppPaths, bytes: &[u8], name: &s
         width: w,
         height: h,
         bytes: bytes.len() as i64,
-        kind: if kind == "file" { Some("document".into()) } else { Some(kind) },
+        kind: if kind == "file" {
+            Some("document".into())
+        } else {
+            Some(kind)
+        },
         filename: Some(name.to_string()),
         created_at: now_ms(),
     };
@@ -748,9 +1125,14 @@ pub fn add_reference_bytes(db: &mut Db, paths: &AppPaths, bytes: &[u8], name: &s
     Ok(ref_view(&rec, Some(name.to_string()), None))
 }
 
-pub fn add_reference_path(db: &mut Db, paths: &AppPaths, file_path: &str) -> Result<Value, CmdError> {
+pub fn add_reference_path(
+    db: &mut Db,
+    paths: &AppPaths,
+    file_path: &str,
+) -> Result<Value, CmdError> {
     let p = Path::new(file_path);
-    let meta = fs::metadata(p).map_err(|_| CmdError::validation("Không tìm thấy tệp tham chiếu"))?;
+    let meta =
+        fs::metadata(p).map_err(|_| CmdError::validation("Không tìm thấy tệp tham chiếu"))?;
     if !meta.is_file() {
         return Err(CmdError::validation("Đây không phải tệp media"));
     }
@@ -758,21 +1140,38 @@ pub fn add_reference_path(db: &mut Db, paths: &AppPaths, file_path: &str) -> Res
         return Err(CmdError::validation("Tệp tham chiếu lớn hơn 20 MB"));
     }
     let bytes = fs::read(p).map_err(|_| CmdError::validation("Không đọc được tệp"))?;
-    let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "tệp".into());
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "tệp".into());
     add_reference_bytes(db, paths, &bytes, &name, false)
 }
 
-pub fn add_chat_attachment_bytes(db: &mut Db, paths: &AppPaths, bytes: &[u8], name: &str) -> Result<Value, CmdError> {
+pub fn add_chat_attachment_bytes(
+    db: &mut Db,
+    paths: &AppPaths,
+    bytes: &[u8],
+    name: &str,
+) -> Result<Value, CmdError> {
     add_reference_bytes(db, paths, bytes, name, true)
 }
 
 pub fn cmd_reference_pick(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
     let _ = input;
-    let Some(file) = rfd::FileDialog::new().add_filter("Media", &["png", "jpg", "jpeg", "webp", "mp4"]).pick_file() else { return Ok(Value::Null) };
+    let Some(file) = rfd::FileDialog::new()
+        .add_filter("Media", &["png", "jpg", "jpeg", "webp", "mp4"])
+        .pick_file()
+    else {
+        return Ok(Value::Null);
+    };
     add_reference_path(db, paths, &file.to_string_lossy())
 }
 
-pub fn cmd_reference_add_path(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_reference_add_path(
+    db: &mut Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     add_reference_path(db, paths, &get_s(input, "filePath"))
 }
 
@@ -781,53 +1180,112 @@ pub fn decode_data_url(data: &str) -> Vec<u8> {
         Some(i) => &data[i + 7..],
         None => data,
     };
-    base64::engine::general_purpose::STANDARD.decode(b64.trim()).unwrap_or_default()
+    base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .unwrap_or_default()
 }
 
-pub fn cmd_reference_add_bytes(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_reference_add_bytes(
+    db: &mut Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let bytes = decode_data_url(&get_s(input, "data"));
     let name = get_opt_s(input, "name").unwrap_or_else(|| "Ảnh dán".into());
     add_reference_bytes(db, paths, &bytes, &name, false)
 }
 
-pub fn cmd_reference_from_asset(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_reference_from_asset(
+    db: &mut Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "assetId");
-    let path = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?.path.clone();
+    let path = db
+        .assets
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn tệp này"))?
+        .path
+        .clone();
     add_reference_path(db, paths, &path)
 }
 
-pub fn cmd_chat_pick_attachment(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_chat_pick_attachment(
+    db: &mut Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let _ = input;
-    let Some(file) = rfd::FileDialog::new().add_filter("Tệp", &["png", "jpg", "jpeg", "webp", "mp4", "csv", "txt", "md", "json", "pdf"]).pick_file() else { return Ok(Value::Null) };
+    let Some(file) = rfd::FileDialog::new()
+        .add_filter(
+            "Tệp",
+            &[
+                "png", "jpg", "jpeg", "webp", "mp4", "csv", "txt", "md", "json", "pdf",
+            ],
+        )
+        .pick_file()
+    else {
+        return Ok(Value::Null);
+    };
     let _p = file.to_string_lossy().to_string();
     let meta = fs::metadata(&file).map_err(|_| CmdError::validation("Không tìm thấy tệp"))?;
     if meta.len() > 20 * 1024 * 1024 {
-        return Err(CmdError::new("Tệp đính kèm lớn hơn 20 MB", "attachment_limit"));
+        return Err(CmdError::new(
+            "Tệp đính kèm lớn hơn 20 MB",
+            "attachment_limit",
+        ));
     }
     let bytes = fs::read(&file).map_err(|_| CmdError::validation("Không đọc được tệp"))?;
-    let name = file.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "tệp".into());
+    let name = file
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "tệp".into());
     add_chat_attachment_bytes(db, paths, &bytes, &name)
 }
 
-pub fn cmd_chat_attach_path(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_chat_attach_path(
+    db: &mut Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let p = get_s(input, "filePath");
     let pb = Path::new(&p);
     let meta = fs::metadata(pb).map_err(|_| CmdError::validation("Không tìm thấy tệp"))?;
     if meta.len() > 20 * 1024 * 1024 {
-        return Err(CmdError::new("Tệp đính kèm lớn hơn 20 MB", "attachment_limit"));
+        return Err(CmdError::new(
+            "Tệp đính kèm lớn hơn 20 MB",
+            "attachment_limit",
+        ));
     }
     let bytes = fs::read(pb).map_err(|_| CmdError::validation("Không đọc được tệp"))?;
-    let name = pb.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "tệp".into());
+    let name = pb
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "tệp".into());
     add_chat_attachment_bytes(db, paths, &bytes, &name)
 }
 
-pub fn cmd_chat_attach_bytes(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_chat_attach_bytes(
+    db: &mut Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let bytes = decode_data_url(&get_s(input, "data"));
     let name = get_s(input, "name");
-    add_chat_attachment_bytes(db, paths, &bytes, if name.is_empty() { "Tệp dán" } else { &name })
+    add_chat_attachment_bytes(
+        db,
+        paths,
+        &bytes,
+        if name.is_empty() { "Tệp dán" } else { &name },
+    )
 }
 
-pub fn cmd_chat_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_chat_create(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let prompt = get_s(input, "prompt");
     if prompt.trim().is_empty() {
         return Err(CmdError::validation("Thiếu câu hỏi"));
@@ -840,11 +1298,19 @@ pub fn cmd_chat_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
     let mut j = Job::new(
         db.next_job_seq,
         "chat",
-        if reference_ids.is_empty() { "text" } else { "reference" },
+        if reference_ids.is_empty() {
+            "text"
+        } else {
+            "reference"
+        },
         &prompt,
         &account_pref,
         reference_ids,
-        if client_request_id.is_empty() { None } else { Some(client_request_id) },
+        if client_request_id.is_empty() {
+            None
+        } else {
+            Some(client_request_id)
+        },
         None,
         None,
     );
@@ -861,18 +1327,37 @@ pub fn cmd_chat_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
 
 pub fn cmd_chat_conversation(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let cid = get_s(input, "conversationId");
-    let jobs: Vec<Value> = db.jobs.iter().filter(|j| j.conversation_id.as_deref() == Some(cid.as_str())).map(job_public).collect();
+    let jobs: Vec<Value> = db
+        .jobs
+        .iter()
+        .filter(|j| j.conversation_id.as_deref() == Some(cid.as_str()))
+        .map(job_public)
+        .collect();
     Ok(json!({"conversationId": cid, "jobs": jobs}))
 }
 
 pub fn cmd_chat_read_text(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "assetId");
-    let a = db.assets.iter().find(|a| a.id == id && a.trashed_at.is_none()).ok_or_else(|| CmdError::new("Không còn tệp này", "not_found"))?;
+    let a = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.trashed_at.is_none())
+        .ok_or_else(|| CmdError::new("Không còn tệp này", "not_found"))?;
     if a.bytes > 2 * 1024 * 1024 {
-        return Err(CmdError::new("Tệp này xem trước được — mở bằng ứng dụng khác", "unsupported_file"));
+        return Err(CmdError::new(
+            "Tệp này xem trước được — mở bằng ứng dụng khác",
+            "unsupported_file",
+        ));
     }
-    let text = fs::read_to_string(&a.path).map_err(|_| CmdError::new("Tệp này không xem trước được — mở bằng ứng dụng khác", "unsupported_file"))?;
-    Ok(json!({"text": text, "filename": a.filename.clone().unwrap_or_else(|| Path::new(&a.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())}))
+    let text = fs::read_to_string(&a.path).map_err(|_| {
+        CmdError::new(
+            "Tệp này không xem trước được — mở bằng ứng dụng khác",
+            "unsupported_file",
+        )
+    })?;
+    Ok(
+        json!({"text": text, "filename": a.filename.clone().unwrap_or_else(|| Path::new(&a.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())}),
+    )
 }
 
 // ---------------------------------------------------------------- extend chains
@@ -888,17 +1373,38 @@ fn extend_prompt(mode: &str, directive: &Option<String>) -> String {
     "Continue naturellement la vidéo : même style, même sujet, mouvement fluide.".to_string()
 }
 
-pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_extend_start(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let asset_id = get_s(input, "assetId");
-    let asset = db.assets.iter().find(|a| a.id == asset_id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?.clone();
+    let asset = db
+        .assets
+        .iter()
+        .find(|a| a.id == asset_id)
+        .ok_or_else(|| CmdError::not_found("Không còn tệp này"))?
+        .clone();
     if asset.kind != "video" {
         return Err(CmdError::validation("Chỉ kéo dài được video"));
     }
     let mode = get_opt_s(input, "mode").unwrap_or_else(|| "auto".into());
     let directive = get_opt_s(input, "directive");
-    let plan: ChainPlan = serde_json::from_value(input.get("plan").cloned().unwrap_or(json!({"type":"steps","value":1}))).unwrap_or(ChainPlan { kind: "steps".into(), value: 1 });
+    let plan: ChainPlan = serde_json::from_value(
+        input
+            .get("plan")
+            .cloned()
+            .unwrap_or(json!({"type":"steps","value":1})),
+    )
+    .unwrap_or(ChainPlan {
+        kind: "steps".into(),
+        value: 1,
+    });
     let client_request_id = get_s(input, "clientRequestId");
-    if let Some(existing) = db.jobs.iter().find(|j| j.client_request_id.as_deref() == Some(client_request_id.as_str()) && j.operation == "extend") {
+    if let Some(existing) = db.jobs.iter().find(|j| {
+        j.client_request_id.as_deref() == Some(client_request_id.as_str())
+            && j.operation == "extend"
+    }) {
         if let Some(cid) = &existing.chain_id {
             if let Some(ch) = db.chains.iter().find(|c| &c.id == cid) {
                 return Ok(json!({"chain": ch, "replayed": true}));
@@ -906,11 +1412,19 @@ pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value)
         }
     }
     if !db.providers.iter().any(provider_can_video) {
-        return Err(CmdError::validation("Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs."));
+        return Err(CmdError::validation(
+            "Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs.",
+        ));
     }
     let src_job = db.jobs.iter().find(|j| j.id == asset.job_id).cloned();
-    if src_job.as_ref().and_then(|j| j.remote_ref.as_ref()).is_none() {
-        return Err(CmdError::validation("Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter."));
+    if src_job
+        .as_ref()
+        .and_then(|j| j.remote_ref.as_ref())
+        .is_none()
+    {
+        return Err(CmdError::validation(
+            "Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter.",
+        ));
     }
     let now = now_ms();
     let chain_id = new_id("chn_", 12);
@@ -941,7 +1455,17 @@ pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value)
     db.chains.push(chain.clone());
     db.next_job_seq += 1;
     let prompt = extend_prompt(&mode, &directive);
-    let mut j = Job::new(db.next_job_seq, "video", "reference", &prompt, "auto", vec![], Some(client_request_id), None, None);
+    let mut j = Job::new(
+        db.next_job_seq,
+        "video",
+        "reference",
+        &prompt,
+        "auto",
+        vec![],
+        Some(client_request_id),
+        None,
+        None,
+    );
     j.operation = "extend".into();
     j.chain_id = Some(chain_id.clone());
     j.step_index = Some(1);
@@ -960,15 +1484,28 @@ pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value)
     }
     job_event(db, events, &j);
     let c = db.chains.iter().find(|c| c.id == chain_id).unwrap().clone();
-    emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "chain",
+        serde_json::to_value(&c).unwrap_or(json!({})),
+    );
     emit_counts(db, events);
     Ok(json!({"chain": c, "replayed": false}))
 }
 
 pub fn cmd_chain_get(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
-    let c = db.chains.iter().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
-    let jobs: Vec<&Job> = db.jobs.iter().filter(|j| j.chain_id.as_deref() == Some(id.as_str())).collect();
+    let c = db
+        .chains
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+    let jobs: Vec<&Job> = db
+        .jobs
+        .iter()
+        .filter(|j| j.chain_id.as_deref() == Some(id.as_str()))
+        .collect();
     let steps: Vec<Value> = jobs
         .iter()
         .map(|j| {
@@ -986,12 +1523,20 @@ pub fn cmd_chain_list(db: &Db) -> Result<Value, CmdError> {
     Ok(json!(chains))
 }
 
-pub fn cmd_chain_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_chain_cancel(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let now = now_ms();
     let current_job: Option<String>;
     let c = {
-        let c = db.chains.iter_mut().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+        let c = db
+            .chains
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
         current_job = c.current_job_id.clone();
         c.status = "cancelled".into();
         c.reason = None;
@@ -1013,31 +1558,73 @@ pub fn cmd_chain_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value)
             }
         }
     }
-    emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "chain",
+        serde_json::to_value(&c).unwrap_or(json!({})),
+    );
     Ok(serde_json::to_value(&c).unwrap_or(json!({})))
 }
 
-pub fn cmd_chain_continue(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_chain_continue(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     if !db.providers.iter().any(provider_can_video) {
-        return Err(CmdError::validation("Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs."));
+        return Err(CmdError::validation(
+            "Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs.",
+        ));
     }
-    let chain = db.chains.iter().find(|c| c.id == id).cloned().ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
-    if chain.steps_done >= chain.max_steps || (chain.plan.kind == "steps" && chain.steps_done >= chain.plan.value) {
+    let chain = db
+        .chains
+        .iter()
+        .find(|c| c.id == id)
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+    if chain.steps_done >= chain.max_steps
+        || (chain.plan.kind == "steps" && chain.steps_done >= chain.plan.value)
+    {
         return Err(CmdError::validation("Cette chaîne est déjà terminée"));
     }
-    let src_asset_id = chain.last_asset_id.clone().unwrap_or_else(|| chain.root_asset_id.clone());
-    let asset = db.assets.iter().find(|a| a.id == src_asset_id).ok_or_else(|| CmdError::not_found("Vidéo source introuvable."))?.clone();
+    let src_asset_id = chain
+        .last_asset_id
+        .clone()
+        .unwrap_or_else(|| chain.root_asset_id.clone());
+    let asset = db
+        .assets
+        .iter()
+        .find(|a| a.id == src_asset_id)
+        .ok_or_else(|| CmdError::not_found("Vidéo source introuvable."))?
+        .clone();
     let src_job = db.jobs.iter().find(|j| j.id == asset.job_id).cloned();
-    if src_job.as_ref().and_then(|j| j.remote_ref.as_ref()).is_none() {
-        return Err(CmdError::validation("Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter."));
+    if src_job
+        .as_ref()
+        .and_then(|j| j.remote_ref.as_ref())
+        .is_none()
+    {
+        return Err(CmdError::validation(
+            "Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter.",
+        ));
     }
     let now = now_ms();
     let next_step = chain.steps_done + 1;
     let seg_s = crate::engine::chain_segment_seconds(&chain.plan, asset.duration_ms);
     let prompt = extend_prompt(&chain.mode, &chain.directive);
     db.next_job_seq += 1;
-    let mut j = Job::new(db.next_job_seq, "video", "reference", &prompt, "auto", vec![], Some(format!("chain:{}:{}:{}", chain.id, next_step, now)), None, None);
+    let mut j = Job::new(
+        db.next_job_seq,
+        "video",
+        "reference",
+        &prompt,
+        "auto",
+        vec![],
+        Some(format!("chain:{}:{}:{}", chain.id, next_step, now)),
+        None,
+        None,
+    );
     j.operation = "extend".into();
     j.chain_id = Some(chain.id.clone());
     j.step_index = Some(next_step);
@@ -1059,7 +1646,12 @@ pub fn cmd_chain_continue(db: &mut Db, events: &mut Vec<EventItem>, input: &Valu
         c.clone()
     };
     job_event(db, events, &j);
-    emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "chain",
+        serde_json::to_value(&c).unwrap_or(json!({})),
+    );
     emit_counts(db, events);
     Ok(serde_json::to_value(&c).unwrap_or(json!({})))
 }
@@ -1070,7 +1662,11 @@ pub fn asset_view(db: &Db, a: &Asset) -> Value {
     let mut v = serde_json::to_value(a).unwrap_or(json!({}));
     if let Some(o) = v.as_object_mut() {
         if let Some(cid) = &a.chain_id {
-            let count = db.assets.iter().filter(|x| x.chain_id.as_ref() == Some(cid) && x.trashed_at.is_none()).count();
+            let count = db
+                .assets
+                .iter()
+                .filter(|x| x.chain_id.as_ref() == Some(cid) && x.trashed_at.is_none())
+                .count();
             if count > 0 {
                 o.insert("chainCount".into(), json!(count));
             }
@@ -1089,7 +1685,11 @@ pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let from_date = input.get("fromDate").and_then(|v| v.as_i64());
     let to_date = input.get("toDate").and_then(|v| v.as_i64());
     let cursor = input.get("cursor").and_then(|v| v.as_i64());
-    let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(60).clamp(1, 500) as usize;
+    let limit = input
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(60)
+        .clamp(1, 500) as usize;
 
     let mut items: Vec<&Asset> = db
         .assets
@@ -1154,8 +1754,18 @@ pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
         None => items,
     };
     let has_more = filtered.len() > limit;
-    let page: Vec<Value> = filtered.into_iter().take(limit).map(|a| asset_view(db, a)).collect();
-    let next_cursor = if has_more { page.last().and_then(|v| v.get("createdAt")).and_then(|v| v.as_i64()) } else { None };
+    let page: Vec<Value> = filtered
+        .into_iter()
+        .take(limit)
+        .map(|a| asset_view(db, a))
+        .collect();
+    let next_cursor = if has_more {
+        page.last()
+            .and_then(|v| v.get("createdAt"))
+            .and_then(|v| v.as_i64())
+    } else {
+        None
+    };
     Ok(json!({"items": page, "nextCursor": next_cursor, "total": total}))
 }
 
@@ -1177,7 +1787,12 @@ pub fn cmd_library_facets(db: &Db) -> Result<Value, CmdError> {
     let batches: Vec<Value> = batch_ids
         .iter()
         .map(|id| {
-            let name = db.batches.iter().find(|b| &b.id == id).map(|b| b.name.clone()).unwrap_or_else(|| "Lô".into());
+            let name = db
+                .batches
+                .iter()
+                .find(|b| &b.id == id)
+                .map(|b| b.name.clone())
+                .unwrap_or_else(|| "Lô".into());
             json!({"id": id, "name": name})
         })
         .collect();
@@ -1186,7 +1801,11 @@ pub fn cmd_library_facets(db: &Db) -> Result<Value, CmdError> {
 
 pub fn cmd_library_reveal(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "assetId");
-    let a = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+    let a = db
+        .assets
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
     if let Some(parent) = Path::new(&a.path).parent() {
         let _ = open::that(parent);
     }
@@ -1195,12 +1814,21 @@ pub fn cmd_library_reveal(db: &Db, input: &Value) -> Result<Value, CmdError> {
 
 pub fn cmd_library_open(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "assetId");
-    let a = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+    let a = db
+        .assets
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
     if a.kind == "file" {
         let name = a.filename.clone().unwrap_or_default().to_lowercase();
-        let dangerous = [".exe", ".bat", ".cmd", ".ps1", ".sh", ".msi", ".vbs", ".js", ".scr", ".com", ".lnk"];
+        let dangerous = [
+            ".exe", ".bat", ".cmd", ".ps1", ".sh", ".msi", ".vbs", ".js", ".scr", ".com", ".lnk",
+        ];
         if dangerous.iter().any(|e| name.ends_with(e)) {
-            return Err(CmdError::new("Loại tệp này có thể chạy chương trình nên app không mở — bấm “Mở thư mục” để xem", "unsupported_file"));
+            return Err(CmdError::new(
+                "Loại tệp này có thể chạy chương trình nên app không mở — bấm “Mở thư mục” để xem",
+                "unsupported_file",
+            ));
         }
     }
     let _ = open::that(&a.path);
@@ -1209,7 +1837,11 @@ pub fn cmd_library_open(db: &Db, input: &Value) -> Result<Value, CmdError> {
 
 pub fn cmd_library_copy_file(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "assetId");
-    let a = db.assets.iter().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+    let a = db
+        .assets
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
     // Best effort: try wl-copy then xclip on Linux.
     let bytes = fs::read(&a.path).map_err(|_| CmdError::not_found("Không còn tệp này"))?;
     use std::io::Write;
@@ -1236,11 +1868,21 @@ pub fn cmd_library_copy_file(db: &Db, input: &Value) -> Result<Value, CmdError> 
     Ok(Value::Null)
 }
 
-pub fn cmd_library_trash(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_library_trash(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let ids = get_strs(input, "assetIds");
     let now = now_ms();
     let mut n = 0;
-    let positions: Vec<usize> = db.assets.iter().enumerate().filter(|(_, a)| ids.contains(&a.id) && a.trashed_at.is_none()).map(|(i, _)| i).collect();
+    let positions: Vec<usize> = db
+        .assets
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| ids.contains(&a.id) && a.trashed_at.is_none())
+        .map(|(i, _)| i)
+        .collect();
     for i in positions {
         db.assets[i].trashed_at = Some(now);
         let rev = db.rev + 1;
@@ -1252,11 +1894,19 @@ pub fn cmd_library_trash(db: &mut Db, events: &mut Vec<EventItem>, input: &Value
     Ok(json!({"trashed": n}))
 }
 
-pub fn cmd_library_favorite(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_library_favorite(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "assetId");
     let value = get_b(input, "value");
     let av = {
-        let a = db.assets.iter_mut().find(|a| a.id == id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
+        let a = db
+            .assets
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| CmdError::not_found("Không còn tệp này"))?;
         a.favorite = value;
         let rev = db.rev + 1;
         a.rev = rev;
@@ -1309,7 +1959,11 @@ mod tests {
         assert_eq!(out["errorCount"], 1);
         assert_eq!(out["totalJobs"], 3);
         let txt = "Premier prompt\n# commentaire\n\nDeuxieme prompt";
-        let out2 = cmd_batch_parse(&db, &json!({"text": txt, "defaults": {"kind": "image", "mode": "text", "repeat": 2}})).unwrap();
+        let out2 = cmd_batch_parse(
+            &db,
+            &json!({"text": txt, "defaults": {"kind": "image", "mode": "text", "repeat": 2}}),
+        )
+        .unwrap();
         assert_eq!(out2["validCount"], 2);
         assert_eq!(out2["totalJobs"], 4);
     }

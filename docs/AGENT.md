@@ -21,9 +21,17 @@ dans un audit local. Les données de l'agent vivent dans
    dans l'écran Agent (par défaut : Ollama local prioritaire).
 5. Le résultat est notifié (notification système) et, pour Telegram, renvoyé dans le chat.
 
+### Employés IA et boucle agent
+Les tâches confiées aux employés (`task.assign`) utilisent désormais la même boucle
+d'outils que l'Agent : le prompt système de l'employé (IDENTITY/MEMORY/…) est enrichi
+des consignes d'outils, chaque appel passe par les politiques d'approbation et le
+journal d'audit (`task:<job_id>`), et le résultat final est renvoyé dans la tâche.
+
 L'écran **Agent** montre les sessions, le plan (cases à cocher), les appels d'outils
-(arguments/résultats, statut OK/Erreur) et les réponses rendues en Markdown, et permet
-de choisir le fournisseur/modèle, d'arrêter une exécution ou de dicter 5 s.
+(arguments/résultats, statut OK/Erreur) et les réponses **streamées en direct** puis
+rendues en Markdown ; il permet de choisir le fournisseur/modèle, d'arrêter une
+exécution, de dicter 5 s ou d'activer le **mode vocal conversationnel mains libres**
+(écoute 5 s → agent → lecture de la réponse → ré-écoute).
 
 ## Outils intégrés
 
@@ -56,7 +64,18 @@ globale (120 s max ; timeout → refus + fermeture automatique de la modale).
 - **Anti-SSRF** : `web_fetch`, le navigateur, les flux RSS/webhooks/calendriers et les redirections refusent par défaut `localhost`, `.local`/`.internal` et les adresses privées/link-local/CGNAT (résolution DNS vérifiée). Option « Autoriser le réseau local / privé » dans Connecteurs › Navigateur, voix & agent pour un service local de confiance.
 - **Webhook entrant** : comparaison du secret en temps constant, en-tête optionnel `X-Wroom-Signature: sha256=<HMAC-SHA256(secret, corps brut)>`, corps limité à 64 Ko, rotation du secret depuis l'UI, URL copiable.
 - **API locale** : rate-limit par clé (240 requêtes/min, token bucket), endpoints `POST /v1/agent/runs/{id}/cancel`, `GET/DELETE /v1/agent/sessions`, `DELETE /v1/goals/{id}`, `DELETE /v1/workflows/{id}`.
-- **Navigateur** : Chromium est lancé avec `PR_SET_PDEATHSIG` (meurt avec Wroom), un fichier marqueur PID/port empêche de s'attacher à un Chromium tiers, et les orphelins d'un crash précédent sont nettoyés au démarrage. Profil isolé, mode headless uniquement (pas de prise en main visible pour l'instant).
+- **Navigateur** : Chromium est lancé avec `PR_SET_PDEATHSIG` (meurt avec Wroom), un fichier marqueur PID/port empêche de s'attacher à un Chromium tiers, et les orphelins d'un crash précédent sont nettoyés au démarrage. Profil isolé ; mode **« Fenêtre visible »** pour une prise en main manuelle pendant que l'agent continue de piloter le même navigateur via CDP.
+
+## Canaux mobiles, Instagram & WhatsApp entrant
+- **PWA mobile** : `GET /app` sert une interface web installable (manifest + service worker + icône Wroom) pour discuter avec l'agent depuis un téléphone sur le même réseau/VPN ; authentification par clé API `staff` stockée localement sur l'appareil.
+- **WhatsApp entrant** : connecteur WhatsApp Business avec `verifyToken` et `appSecret` optionnels ; webhook `GET/POST /v1/connectors/whatsapp/webhook` (vérification Meta, signature `X-Hub-Signature-256`, puis exécution agent et réponse automatique via `whatsapp_send_message`).
+- **Instagram** : connecteur Meta Graph API (`instagram_profile`, `instagram_list_media`, `instagram_publish_image` — publication soumise à approbation, URL d'image publique requise).
+
+## E-mail, MCP persistant, mises à jour et rétention
+- **E-mail** : mode mot de passe ou **OAuth2/XOAUTH2** (client_id, client_secret, refresh_token, endpoint configurable), recherche IMAP (`query`), pièces jointes à l'envoi (fichiers du workspace) et enregistrement des pièces jointes reçues.
+- **MCP** : sessions HTTP persistantes (session id + initialisation mis en cache, nouvelle tentative en cas d'expiration) et processus **stdio persistants** (relancés automatiquement en cas d'arrêt) ; `stop_stdio`/`clear_http_session` au changement de configuration.
+- **Mises à jour** (Réglages › À propos) : URL de manifeste (GitHub Releases API ou JSON générique), jeton GitHub optionnel au trousseau, vérification automatique toutes les 12 h, téléchargement avec vérification SHA-256, installation du paquet Arch `.pkg.tar.zst` via `pkexec pacman -U`.
+- **Rétention** : purge quotidienne automatique des messages/audit/runs de plus de `retentionDays` (90 par défaut, 0 = illimité) + `VACUUM`.
 
 ## Sauvegarde, diagnostics et voix
 - `agent.backup` (bouton « Sauvegarder la base ») crée une copie SQLite cohérente dans `~/.local/share/wroom/backups/`.
@@ -125,6 +144,7 @@ l'application arrêtent Chromium.
   - `GET/POST /v1/goals`, `DELETE /v1/goals/{id}`
   - `GET/POST /v1/workflows`, `DELETE /v1/workflows/{id}`, `POST /v1/workflows/{id}/run`
   - `POST /v1/hooks/{secret}` (sans Bearer, secret dédié, signature HMAC optionnelle)
+  - `GET/POST /v1/connectors/whatsapp/webhook` (webhook Meta), `GET /app` (PWA mobile installable)
 - MCP (`/mcp`) : `wroom_agent_run`, `wroom_agent_status`, `wroom_agent_cancel`, `wroom_audit`,
   `wroom_goal_list`, `wroom_goal_add`, `wroom_workflow_list`, `wroom_workflow_run`
   (plus les outils Wroom existants et Computer Use).

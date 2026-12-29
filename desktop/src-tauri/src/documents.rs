@@ -5,11 +5,17 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 pub fn slugify(title: &str) -> String {
@@ -132,7 +138,8 @@ fn wrap_pdf_lines(text: &str, max_chars: usize) -> Vec<String> {
         }
         let mut current = String::new();
         for word in raw.split_whitespace() {
-            if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > max_chars {
+            if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > max_chars
+            {
                 lines.push(std::mem::take(&mut current));
             }
             if !current.is_empty() {
@@ -155,14 +162,24 @@ pub fn pdf_document(title: &str, content: &str) -> Vec<u8> {
     let lines = wrap_pdf_lines(&full, 88);
     let per_page = 46usize;
     let pages: Vec<Vec<String>> = lines.chunks(per_page).map(|c| c.to_vec()).collect();
-    let pages = if pages.is_empty() { vec![vec![String::new()]] } else { pages };
+    let pages = if pages.is_empty() {
+        vec![vec![String::new()]]
+    } else {
+        pages
+    };
     let n = pages.len();
     let mut objects: Vec<String> = Vec::new();
     // 1 catalog, 2 pages, 3 font
     objects.push("<< /Type /Catalog /Pages 2 0 R >>".into());
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + i)).collect();
-    objects.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), n));
-    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
+    objects.push(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        n
+    ));
+    objects.push(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    );
     let mut contents: Vec<String> = Vec::new();
     for lines in &pages {
         let mut stream = String::from("BT\n/F1 11 Tf\n50 792 Td\n16 TL\n");
@@ -176,7 +193,11 @@ pub fn pdf_document(title: &str, content: &str) -> Vec<u8> {
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 4 + n + i));
     }
     for stream in &contents {
-        objects.push(format!("<< /Length {} >>\nstream\n{}\nendstream", stream.len(), stream));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            stream.len(),
+            stream
+        ));
     }
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
@@ -185,11 +206,20 @@ pub fn pdf_document(title: &str, content: &str) -> Vec<u8> {
         out.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", i + 1, obj).as_bytes());
     }
     let xref_pos = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
     for off in &offsets {
         out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
     }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", objects.len() + 1, xref_pos).as_bytes());
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            objects.len() + 1,
+            xref_pos
+        )
+        .as_bytes(),
+    );
     out
 }
 
@@ -260,8 +290,20 @@ pub fn xlsx_document(content: &str, rows: Option<&Value>) -> Vec<u8> {
     if let Some(Value::Array(arr)) = rows {
         for row in arr {
             match row {
-                Value::Array(cells) => table.push(cells.iter().map(|c| c.as_str().map(|s| s.to_string()).unwrap_or_else(|| c.to_string())).collect()),
-                other => table.push(vec![other.as_str().map(|s| s.to_string()).unwrap_or_else(|| other.to_string())]),
+                Value::Array(cells) => table.push(
+                    cells
+                        .iter()
+                        .map(|c| {
+                            c.as_str()
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| c.to_string())
+                        })
+                        .collect(),
+                ),
+                other => table.push(vec![other
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| other.to_string())]),
             }
         }
     } else {
@@ -272,7 +314,10 @@ pub fn xlsx_document(content: &str, rows: Option<&Value>) -> Vec<u8> {
             let cells: Vec<String> = if line.contains('\t') {
                 line.split('\t').map(|s| s.trim().to_string()).collect()
             } else if line.contains('|') {
-                line.trim_matches('|').split('|').map(|s| s.trim().to_string()).collect()
+                line.trim_matches('|')
+                    .split('|')
+                    .map(|s| s.trim().to_string())
+                    .collect()
             } else if line.contains(';') {
                 line.split(';').map(|s| s.trim().to_string()).collect()
             } else {
@@ -329,7 +374,17 @@ pub fn xlsx_document(content: &str, rows: Option<&Value>) -> Vec<u8> {
 
 const PPT_NS: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
 
-fn ppt_text_shape(id: u32, name: &str, x: i64, y: i64, cx: i64, cy: i64, paragraphs: &[String], size: u32, bold: bool) -> String {
+fn ppt_text_shape(
+    id: u32,
+    name: &str,
+    x: i64,
+    y: i64,
+    cx: i64,
+    cy: i64,
+    paragraphs: &[String],
+    size: u32,
+    bold: bool,
+) -> String {
     let mut ps = String::new();
     for line in paragraphs {
         ps.push_str(&format!(
@@ -356,13 +411,43 @@ fn ppt_slide(shapes: &str) -> String {
 pub fn pptx_document(title: &str, content: &str) -> Vec<u8> {
     // Build slides: title slide + content slides (8 lines each).
     let mut slides: Vec<String> = Vec::new();
-    let title_shape = ppt_text_shape(2, "Title", 457200, 1828800, 8229600, 1371600, &[title.trim().to_string()], 36, true);
-    let sub_shape = ppt_text_shape(3, "Subtitle", 457200, 3200400, 8229600, 685800, &["Généré par Wroom".to_string()], 16, false);
+    let title_shape = ppt_text_shape(
+        2,
+        "Title",
+        457200,
+        1828800,
+        8229600,
+        1371600,
+        &[title.trim().to_string()],
+        36,
+        true,
+    );
+    let sub_shape = ppt_text_shape(
+        3,
+        "Subtitle",
+        457200,
+        3200400,
+        8229600,
+        685800,
+        &["Généré par Wroom".to_string()],
+        16,
+        false,
+    );
     slides.push(ppt_slide(&format!("{title_shape}{sub_shape}")));
-    let lines: Vec<String> = content.lines().map(|l| l.trim_end().trim_start_matches('#').trim().to_string()).filter(|l| !l.is_empty()).collect();
-    let chunks: Vec<Vec<String>> = if lines.is_empty() { vec![vec!["".into()]] } else { lines.chunks(8).map(|c| c.to_vec()).collect() };
+    let lines: Vec<String> = content
+        .lines()
+        .map(|l| l.trim_end().trim_start_matches('#').trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let chunks: Vec<Vec<String>> = if lines.is_empty() {
+        vec![vec!["".into()]]
+    } else {
+        lines.chunks(8).map(|c| c.to_vec()).collect()
+    };
     for chunk in chunks {
-        let body = ppt_text_shape(2, "Body", 457200, 685800, 8229600, 5029200, &chunk, 18, false);
+        let body = ppt_text_shape(
+            2, "Body", 457200, 685800, 8229600, 5029200, &chunk, 18, false,
+        );
         slides.push(ppt_slide(&body));
     }
     let n = slides.len();
@@ -377,7 +462,11 @@ pub fn pptx_document(title: &str, content: &str) -> Vec<u8> {
     let mut sld_ids = String::new();
     for i in 1..=n {
         pres_rels.push_str(&format!("<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide{i}.xml\"/>", i + 1));
-        sld_ids.push_str(&format!("<p:sldId id=\"{}\" r:id=\"rId{}\"/>", 255 + i, i + 1));
+        sld_ids.push_str(&format!(
+            "<p:sldId id=\"{}\" r:id=\"rId{}\"/>",
+            255 + i,
+            i + 1
+        ));
     }
     pres_rels.push_str("</Relationships>");
     let presentation = format!(
@@ -401,21 +490,42 @@ pub fn pptx_document(title: &str, content: &str) -> Vec<u8> {
     zip_file(&mut w, "ppt/presentation.xml", &presentation);
     zip_file(&mut w, "ppt/_rels/presentation.xml.rels", &pres_rels);
     zip_file(&mut w, "ppt/slideMasters/slideMaster1.xml", &master);
-    zip_file(&mut w, "ppt/slideMasters/_rels/slideMaster1.xml.rels", master_rels);
+    zip_file(
+        &mut w,
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        master_rels,
+    );
     zip_file(&mut w, "ppt/slideLayouts/slideLayout1.xml", &layout);
-    zip_file(&mut w, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", layout_rels);
+    zip_file(
+        &mut w,
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        layout_rels,
+    );
     for (i, slide) in slides.iter().enumerate() {
         zip_file(&mut w, &format!("ppt/slides/slide{}.xml", i + 1), slide);
-        zip_file(&mut w, &format!("ppt/slides/_rels/slide{}.xml.rels", i + 1), slide_rels);
+        zip_file(
+            &mut w,
+            &format!("ppt/slides/_rels/slide{}.xml.rels", i + 1),
+            slide_rels,
+        );
     }
     finish_zip(w)
 }
 
 // ---------------------------------------------------------------- entry point
 
-pub fn generate(format: &str, title: &str, content: &str, rows: Option<&Value>) -> Result<(String, Vec<u8>), String> {
+pub fn generate(
+    format: &str,
+    title: &str,
+    content: &str,
+    rows: Option<&Value>,
+) -> Result<(String, Vec<u8>), String> {
     let fmt = format.trim().to_lowercase();
-    let title = if title.trim().is_empty() { "Document" } else { title.trim() };
+    let title = if title.trim().is_empty() {
+        "Document"
+    } else {
+        title.trim()
+    };
     let slug = slugify(title);
     match fmt.as_str() {
         "md" | "markdown" => Ok((format!("{slug}.md"), markdown_document(title, content).into_bytes())),
@@ -429,7 +539,13 @@ pub fn generate(format: &str, title: &str, content: &str, rows: Option<&Value>) 
     }
 }
 
-pub fn save_document(dir: &std::path::Path, format: &str, title: &str, content: &str, rows: Option<&Value>) -> Result<std::path::PathBuf, String> {
+pub fn save_document(
+    dir: &std::path::Path,
+    format: &str,
+    title: &str,
+    content: &str,
+    rows: Option<&Value>,
+) -> Result<std::path::PathBuf, String> {
     let (filename, bytes) = generate(format, title, content, rows)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Dossier documents : {e}"))?;
     let path = dir.join(&filename);
@@ -445,7 +561,13 @@ mod tests {
     fn generates_all_document_formats() {
         let rows = serde_json::json!([["Nom", "Valeur"], ["Alpha", "42"]]);
         for fmt in ["md", "html", "pdf", "docx", "xlsx", "pptx", "txt"] {
-            let (name, bytes) = generate(fmt, "Rapport été 2026", "# Titre\n\n- point un\n- point deux", Some(&rows)).unwrap();
+            let (name, bytes) = generate(
+                fmt,
+                "Rapport été 2026",
+                "# Titre\n\n- point un\n- point deux",
+                Some(&rows),
+            )
+            .unwrap();
             assert!(bytes.len() > 20, "{fmt}");
             assert!(!name.is_empty());
             if fmt == "pdf" {

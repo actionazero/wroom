@@ -13,8 +13,24 @@ use std::path::Path;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-pub async fn dispatch(app: AppHandle, state: &AppState, command: &str, input: Value) -> CommandResult {
-    if command.starts_with("agent.") || command.starts_with("goal.") || command.starts_with("workflow.") || command.starts_with("connector.") || command.starts_with("mcpServer.") || command.starts_with("skill.") || command.starts_with("browser.") || command.starts_with("voice.") {
+pub async fn dispatch(
+    app: AppHandle,
+    state: &AppState,
+    command: &str,
+    input: Value,
+) -> CommandResult {
+    if command.starts_with("update.") {
+        return crate::update::handle_command(app.clone(), state, command, &input).await;
+    }
+    if command.starts_with("agent.")
+        || command.starts_with("goal.")
+        || command.starts_with("workflow.")
+        || command.starts_with("connector.")
+        || command.starts_with("mcpServer.")
+        || command.starts_with("skill.")
+        || command.starts_with("browser.")
+        || command.starts_with("voice.")
+    {
         if let Some(res) = crate::agent::handle_command(app.clone(), state, command, &input).await {
             return res;
         }
@@ -23,7 +39,17 @@ pub async fn dispatch(app: AppHandle, state: &AppState, command: &str, input: Va
         return CommandResult::err("Lệnh không hợp lệ", "unknown_command");
     }
     if command == "computer.testScreenshot" {
-        return match computer::run_tool(&app, &state.db, &state.paths, &state.approvals, "screenshot", &input, true).await {
+        return match computer::run_tool(
+            &app,
+            &state.db,
+            &state.paths,
+            &state.approvals,
+            "screenshot",
+            &input,
+            true,
+        )
+        .await
+        {
             Ok(v) => CommandResult::ok(v),
             Err(e) => CommandResult::err(e, "computer"),
         };
@@ -51,35 +77,156 @@ pub async fn dispatch(app: AppHandle, state: &AppState, command: &str, input: Va
 fn is_known_command(c: &str) -> bool {
     matches!(
         c,
-        "app.snapshot" | "app.ping" | "app.markReady" | "app.setRoute" | "app.dismissRecovered" | "app.quit" | "app.quitInfo" | "app.trayExplained" | "app.openUrl"
-            | "win.minimize" | "win.maximize" | "win.close"
-            | "job.create" | "job.cancel" | "job.retry" | "job.retryNow" | "job.prioritize" | "job.changeAccount" | "job.resolveReview" | "job.get" | "job.query" | "job.stateCounts" | "job.markFailedSeen"
-            | "batch.parse" | "batch.pickFile" | "batch.saveDraft" | "batch.start" | "batch.pause" | "batch.resume" | "batch.cancelRemaining" | "batch.retryFailed" | "batch.delete" | "batch.exportCsv" | "batch.openFolder" | "batch.fromAssets"
-            | "reference.pick" | "reference.addPath" | "reference.addBytes" | "reference.fromAsset"
+        "app.snapshot"
+            | "app.ping"
+            | "app.markReady"
+            | "app.setRoute"
+            | "app.dismissRecovered"
+            | "app.quit"
+            | "app.quitInfo"
+            | "app.trayExplained"
+            | "app.openUrl"
+            | "win.minimize"
+            | "win.maximize"
+            | "win.close"
+            | "job.create"
+            | "job.cancel"
+            | "job.retry"
+            | "job.retryNow"
+            | "job.prioritize"
+            | "job.changeAccount"
+            | "job.resolveReview"
+            | "job.get"
+            | "job.query"
+            | "job.stateCounts"
+            | "job.markFailedSeen"
+            | "batch.parse"
+            | "batch.pickFile"
+            | "batch.saveDraft"
+            | "batch.start"
+            | "batch.pause"
+            | "batch.resume"
+            | "batch.cancelRemaining"
+            | "batch.retryFailed"
+            | "batch.delete"
+            | "batch.exportCsv"
+            | "batch.openFolder"
+            | "batch.fromAssets"
+            | "reference.pick"
+            | "reference.addPath"
+            | "reference.addBytes"
+            | "reference.fromAsset"
             | "bridge.checkNow"
-            | "chat.create" | "chat.pickAttachment" | "chat.attachPath" | "chat.attachBytes" | "chat.conversation" | "chat.readText"
-            | "extend.start" | "chain.get" | "chain.list" | "chain.cancel" | "chain.continue"
-            | "library.query" | "library.facets" | "library.reveal" | "library.open" | "library.copyFile" | "library.trash" | "library.favorite" | "library.rescan" | "library.get"
-            | "settings.set" | "settings.pickLibraryDir" | "settings.openDataDir" | "diagnostics.export" | "engine.clearUiChanged"
-            | "update.status" | "update.check" | "update.download" | "update.cancel" | "update.install" | "update.rollback" | "update.dismissJustUpdated" | "update.openPage"
-            | "provider.list" | "provider.save" | "provider.remove" | "provider.test" | "provider.pullModel"
-            | "api.status" | "api.setEnabled" | "api.setPort" | "api.setAccess" | "api.setNamedTunnel" | "api.clearTunnelToken" | "api.retryTunnel" | "api.setDomain" | "api.domainRetry" | "api.domainCheck" | "api.createKey" | "api.revokeKey" | "api.revokeClient" | "api.dismissConsent" | "api.requestLog" | "api.openDocs"
-            | "skill.info" | "skill.install" | "skill.saveZip"
-            | "employee.detail" | "employee.create" | "employee.importZip" | "employee.update" | "employee.remove" | "employee.detach" | "employee.sync" | "employee.readFile" | "employee.writeFile" | "employee.restore" | "employee.exportZip" | "employee.previewSwap" | "employee.swap" | "employee.retrySwap" | "employee.undoSwap"
-            | "task.list" | "task.detail" | "task.assign" | "task.reply" | "task.rerun" | "task.cancel" | "task.remove"
-            | "computer.status" | "computer.resolveApproval" | "computer.testScreenshot" | "computer.preview"
+            | "chat.create"
+            | "chat.pickAttachment"
+            | "chat.attachPath"
+            | "chat.attachBytes"
+            | "chat.conversation"
+            | "chat.readText"
+            | "extend.start"
+            | "chain.get"
+            | "chain.list"
+            | "chain.cancel"
+            | "chain.continue"
+            | "library.query"
+            | "library.facets"
+            | "library.reveal"
+            | "library.open"
+            | "library.copyFile"
+            | "library.trash"
+            | "library.favorite"
+            | "library.rescan"
+            | "library.get"
+            | "settings.set"
+            | "settings.pickLibraryDir"
+            | "settings.openDataDir"
+            | "diagnostics.export"
+            | "engine.clearUiChanged"
+            | "update.status"
+            | "update.check"
+            | "update.download"
+            | "update.cancel"
+            | "update.install"
+            | "update.rollback"
+            | "update.dismissJustUpdated"
+            | "update.openPage"
+            | "provider.list"
+            | "provider.save"
+            | "provider.remove"
+            | "provider.test"
+            | "provider.pullModel"
+            | "api.status"
+            | "api.setEnabled"
+            | "api.setPort"
+            | "api.setAccess"
+            | "api.setNamedTunnel"
+            | "api.clearTunnelToken"
+            | "api.retryTunnel"
+            | "api.setDomain"
+            | "api.domainRetry"
+            | "api.domainCheck"
+            | "api.createKey"
+            | "api.revokeKey"
+            | "api.revokeClient"
+            | "api.dismissConsent"
+            | "api.requestLog"
+            | "api.openDocs"
+            | "skill.info"
+            | "skill.install"
+            | "skill.saveZip"
+            | "employee.detail"
+            | "employee.create"
+            | "employee.importZip"
+            | "employee.update"
+            | "employee.remove"
+            | "employee.detach"
+            | "employee.sync"
+            | "employee.readFile"
+            | "employee.writeFile"
+            | "employee.restore"
+            | "employee.exportZip"
+            | "employee.previewSwap"
+            | "employee.swap"
+            | "employee.retrySwap"
+            | "employee.undoSwap"
+            | "task.list"
+            | "task.detail"
+            | "task.assign"
+            | "task.reply"
+            | "task.rerun"
+            | "task.cancel"
+            | "task.remove"
+            | "computer.status"
+            | "computer.resolveApproval"
+            | "computer.testScreenshot"
+            | "computer.preview"
     )
 }
 
-pub fn emit_api_event(db: &mut Db, events: &mut Vec<EventItem>, state: &AppState, error: Option<String>) {
-    let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-    let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+pub fn emit_api_event(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    state: &AppState,
+    error: Option<String>,
+) {
+    let listening = state
+        .api_listening
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let port = state
+        .api_port_bound
+        .load(std::sync::atomic::Ordering::Relaxed);
     let status = api_status_value(db, listening, port, error);
     emit(db, events, "api", status);
 }
 
-
-async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<EventItem>, command: &str, input: &Value) -> Result<Value, CmdError> {
+async fn run(
+    app: &AppHandle,
+    state: &AppState,
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    command: &str,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let paths = &state.paths;
     match command {
         // ------------------------------------------------------------ providers
@@ -90,8 +237,12 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
         "provider.pullModel" => cmd_provider_pull_model(app, state, db, input).await,
         // ------------------------------------------------------------ app / window
         "app.snapshot" => {
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             Ok(build_snapshot(db, paths, listening, port, None))
         }
         "app.ping" => Ok(json!({"t": now_ms()})),
@@ -133,7 +284,10 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
         "app.openUrl" => {
             let url = get_s(input, "url");
             if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err(CmdError::new("Chỉ mở được liên kết http hoặc https", "validation"));
+                return Err(CmdError::new(
+                    "Chỉ mở được liên kết http hoặc https",
+                    "validation",
+                ));
             }
             let _ = open::that(url);
             Ok(Value::Null)
@@ -162,7 +316,11 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
         }
 
         // ------------------------------------------------------------ settings
-        "computer.status" => Ok(computer::status_with(db.settings.computer_enabled, db.settings.computer_scope.clone(), paths)),
+        "computer.status" => Ok(computer::status_with(
+            db.settings.computer_enabled,
+            db.settings.computer_scope.clone(),
+            paths,
+        )),
         "computer.resolveApproval" => {
             let id = get_s(input, "id");
             let allow = get_b(input, "allow");
@@ -182,7 +340,9 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                     db.settings.per_account_concurrency = n;
                 }
                 "globalConcurrency" => {
-                    let n = value.as_i64().ok_or_else(|| CmdError::validation("Giá trị cài đặt không hợp lệ"))?;
+                    let n = value
+                        .as_i64()
+                        .ok_or_else(|| CmdError::validation("Giá trị cài đặt không hợp lệ"))?;
                     if !(1..=100).contains(&n) {
                         return Err(CmdError::validation("Giá trị cài đặt không hợp lệ"));
                     }
@@ -197,7 +357,9 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                 }
                 "notifications" => db.settings.notifications = value.as_bool().unwrap_or(true),
                 "launchAtLogin" => {
-                    let on = value.as_bool().ok_or_else(|| CmdError::validation("Giá trị cài đặt không hợp lệ"))?;
+                    let on = value
+                        .as_bool()
+                        .ok_or_else(|| CmdError::validation("Giá trị cài đặt không hợp lệ"))?;
                     db.settings.launch_at_login = on;
                 }
                 "displayMode" => {
@@ -215,8 +377,12 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                     db.settings.onboarding_step = n;
                 }
                 "riskAccepted" => db.settings.risk_accepted = value.as_bool().unwrap_or(false),
-                "lastRoute" => db.settings.last_route = value.as_str().unwrap_or("/studio").to_string(),
-                "closeToTrayExplained" => db.settings.close_to_tray_explained = value.as_bool().unwrap_or(false),
+                "lastRoute" => {
+                    db.settings.last_route = value.as_str().unwrap_or("/studio").to_string()
+                }
+                "closeToTrayExplained" => {
+                    db.settings.close_to_tray_explained = value.as_bool().unwrap_or(false)
+                }
                 "extendMaxSteps" => {
                     let n = value.as_i64().unwrap_or(6);
                     if !(1..=60).contains(&n) {
@@ -224,14 +390,18 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                     }
                     db.settings.extend_max_steps = n;
                 }
-                "bridgeHttpEnabled" => db.settings.bridge_http_enabled = value.as_bool().unwrap_or(true),
+                "bridgeHttpEnabled" => {
+                    db.settings.bridge_http_enabled = value.as_bool().unwrap_or(true)
+                }
                 "concurrencyUiPages" => {
                     let n = value.as_i64().unwrap_or(1);
                     if !(1..=8).contains(&n) {
                         return Err(CmdError::validation("Giá trị cài đặt không hợp lệ"));
                     }
                     if n > db.settings.global_concurrency {
-                        return Err(CmdError::validation("Số trang giao diện không được lớn hơn tổng việc cùng lúc"));
+                        return Err(CmdError::validation(
+                            "Số trang giao diện không được lớn hơn tổng việc cùng lúc",
+                        ));
                     }
                     db.settings.concurrency_ui_pages = n;
                 }
@@ -243,7 +413,9 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                     db.settings.language = v.into();
                 }
                 "updateCheck" => db.settings.update_check = value.as_bool().unwrap_or(true),
-                "computerEnabled" => db.settings.computer_enabled = value.as_bool().unwrap_or(false),
+                "computerEnabled" => {
+                    db.settings.computer_enabled = value.as_bool().unwrap_or(false)
+                }
                 "computerScope" => {
                     let v = value.as_str().unwrap_or("ask");
                     if !matches!(v, "ask" | "always") {
@@ -261,14 +433,21 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
             Ok(s)
         }
         "settings.pickLibraryDir" => {
-            let Some(dir) = rfd::FileDialog::new().pick_folder() else { return Ok(Value::Null) };
+            let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+                return Ok(Value::Null);
+            };
             let dir_s = dir.to_string_lossy().to_string();
             let probe = dir.join(format!(".wroom-write-test-{}", std::process::id()));
             match fs::write(&probe, b"ok") {
                 Ok(_) => {
                     let _ = fs::remove_file(&probe);
                 }
-                Err(_) => return Err(CmdError::new("Không ghi được vào thư mục này — chọn thư mục khác", "not_writable")),
+                Err(_) => {
+                    return Err(CmdError::new(
+                        "Không ghi được vào thư mục này — chọn thư mục khác",
+                        "not_writable",
+                    ))
+                }
             }
             db.settings.library_dir = dir_s;
             let s = serde_json::to_value(&db.settings).unwrap_or(json!({}));
@@ -280,27 +459,45 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
             Ok(Value::Null)
         }
         "diagnostics.export" => {
-            let Some(dest) = rfd::FileDialog::new().set_file_name("Wroom-chan-doan.zip").add_filter("ZIP", &["zip"]).save_file() else { return Ok(Value::Null) };
+            let Some(dest) = rfd::FileDialog::new()
+                .set_file_name("Wroom-chan-doan.zip")
+                .add_filter("ZIP", &["zip"])
+                .save_file()
+            else {
+                return Ok(Value::Null);
+            };
             let file = fs::File::create(&dest).map_err(|e| CmdError::internal(e.to_string()))?;
             let mut zipw = zip::ZipWriter::new(file);
             let opts = zip::write::SimpleFileOptions::default();
-            zipw.start_file("state.json", opts).map_err(|e| CmdError::internal(e.to_string()))?;
-            let _ = zipw.write_all(serde_json::to_string_pretty(db).unwrap_or_default().as_bytes());
+            zipw.start_file("state.json", opts)
+                .map_err(|e| CmdError::internal(e.to_string()))?;
+            let _ = zipw.write_all(
+                serde_json::to_string_pretty(db)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
             if let Ok(bytes) = fs::read(paths.data_dir.join("agent.db")) {
-                zipw.start_file("agent.db", opts).map_err(|e| CmdError::internal(e.to_string()))?;
+                zipw.start_file("agent.db", opts)
+                    .map_err(|e| CmdError::internal(e.to_string()))?;
                 let _ = zipw.write_all(&bytes);
             }
             if let Ok(rd) = fs::read_dir(&paths.logs_dir) {
                 for e in rd.flatten() {
                     if e.path().is_file() {
                         if let Ok(bytes) = fs::read(e.path()) {
-                            zipw.start_file(format!("logs/{}", e.file_name().to_string_lossy()), opts).map_err(|err| CmdError::internal(err.to_string()))?;
+                            zipw.start_file(
+                                format!("logs/{}", e.file_name().to_string_lossy()),
+                                opts,
+                            )
+                            .map_err(|err| CmdError::internal(err.to_string()))?;
                             let _ = zipw.write_all(&bytes);
                         }
                     }
                 }
             }
-            let file = zipw.finish().map_err(|e| CmdError::internal(e.to_string()))?;
+            let file = zipw
+                .finish()
+                .map_err(|e| CmdError::internal(e.to_string()))?;
             let bytes = file.metadata().map(|m| m.len() as i64).unwrap_or(0);
             Ok(json!({"path": dest.to_string_lossy(), "bytes": bytes}))
         }
@@ -369,17 +566,32 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
 
         // ------------------------------------------------------------ api
         "api.status" => {
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             Ok(api_status_value(db, listening, port, None))
         }
         "api.setEnabled" => {
             let enabled = get_b(input, "enabled");
             db.settings.api_enabled = enabled;
-            api_server::sync_api_server(app, state, db.settings.api_enabled, db.settings.api_port, &db.settings.api_access).await;
+            api_server::sync_api_server(
+                app,
+                state,
+                db.settings.api_enabled,
+                db.settings.api_port,
+                &db.settings.api_access,
+            )
+            .await;
             emit_api_event(db, events, state, None);
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             Ok(api_status_value(db, listening, port, None))
         }
         "api.setPort" => {
@@ -388,10 +600,21 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                 return Err(CmdError::validation("Cổng phải từ 1024 đến 65535"));
             }
             db.settings.api_port = port as u16;
-            api_server::sync_api_server(app, state, db.settings.api_enabled, db.settings.api_port, &db.settings.api_access).await;
+            api_server::sync_api_server(
+                app,
+                state,
+                db.settings.api_enabled,
+                db.settings.api_port,
+                &db.settings.api_access,
+            )
+            .await;
             emit_api_event(db, events, state, None);
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let bound = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let bound = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             Ok(api_status_value(db, listening, bound, None))
         }
         "api.setAccess" => {
@@ -399,35 +622,67 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
             match access.as_str() {
                 "local" | "lan" => {
                     db.settings.api_access = access;
-                    api_server::sync_api_server(app, state, db.settings.api_enabled, db.settings.api_port, &db.settings.api_access).await;
+                    api_server::sync_api_server(
+                        app,
+                        state,
+                        db.settings.api_enabled,
+                        db.settings.api_port,
+                        &db.settings.api_access,
+                    )
+                    .await;
                     emit_api_event(db, events, state, None);
-                    let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-                    let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+                    let listening = state
+                        .api_listening
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    let port = state
+                        .api_port_bound
+                        .load(std::sync::atomic::Ordering::Relaxed);
                     Ok(api_status_value(db, listening, port, None))
                 }
-                _ => Err(CmdError::new("Đường hầm Cloudflare chưa được hỗ trợ trong bản Rust này", "unavailable")),
+                _ => Err(CmdError::new(
+                    "Đường hầm Cloudflare chưa được hỗ trợ trong bản Rust này",
+                    "unavailable",
+                )),
             }
         }
-        "api.setNamedTunnel" => Err(CmdError::new("Đường hầm Cloudflare chưa được hỗ trợ trong bản Rust này", "unavailable")),
+        "api.setNamedTunnel" => Err(CmdError::new(
+            "Đường hầm Cloudflare chưa được hỗ trợ trong bản Rust này",
+            "unavailable",
+        )),
         "api.clearTunnelToken" | "api.retryTunnel" => {
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             Ok(api_status_value(db, listening, port, None))
         }
         "api.setDomain" => {
             if get_b(input, "enabled") {
-                return Err(CmdError::new("Tên miền riêng (Caddy) chưa được hỗ trợ trong bản Rust này", "unavailable"));
+                return Err(CmdError::new(
+                    "Tên miền riêng (Caddy) chưa được hỗ trợ trong bản Rust này",
+                    "unavailable",
+                ));
             }
             db.settings.api_domain_enabled = false;
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             let status = api_status_value(db, listening, port, None);
             emit(db, events, "api", status.clone());
             Ok(status)
         }
         "api.domainRetry" | "api.domainCheck" | "api.revokeClient" | "api.dismissConsent" => {
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             Ok(api_status_value(db, listening, port, None))
         }
         "api.createKey" => cmd_api_create_key(db, events, state, input),
@@ -437,30 +692,52 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
                 k.revoked_at = Some(now_ms());
             }
             emit_api_event(db, events, state, None);
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
-            let port = state.api_port_bound.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
             Ok(api_status_value(db, listening, port, None))
         }
         "api.requestLog" => {
-            let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(50).clamp(1, 200) as usize;
+            let limit = input
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(50)
+                .clamp(1, 200) as usize;
             let mut logs: Vec<&ApiRequestRec> = db.api_requests.iter().collect();
             logs.sort_by(|a, b| b.seq.cmp(&a.seq));
-            let items: Vec<Value> = logs.into_iter().take(limit).map(|l| serde_json::to_value(l).unwrap_or(json!({}))).collect();
+            let items: Vec<Value> = logs
+                .into_iter()
+                .take(limit)
+                .map(|l| serde_json::to_value(l).unwrap_or(json!({})))
+                .collect();
             Ok(json!(items))
         }
         "api.openDocs" => {
-            let listening = state.api_listening.load(std::sync::atomic::Ordering::Relaxed);
+            let listening = state
+                .api_listening
+                .load(std::sync::atomic::Ordering::Relaxed);
             if !listening {
                 return Err(CmdError::new("API đang tắt", "unavailable"));
             }
-            let _ = open::that(format!("http://127.0.0.1:{}/v1/openapi.json", db.settings.api_port));
+            let _ = open::that(format!(
+                "http://127.0.0.1:{}/v1/openapi.json",
+                db.settings.api_port
+            ));
             Ok(Value::Null)
         }
 
         // ------------------------------------------------------------ updates (stub)
         "update.status" => Ok(update_status_value(env!("CARGO_PKG_VERSION"))),
         "update.check" => Ok(update_status_value(env!("CARGO_PKG_VERSION"))),
-        "update.download" | "update.cancel" | "update.install" | "update.rollback" | "update.dismissJustUpdated" | "update.openPage" => Ok(update_status_value(env!("CARGO_PKG_VERSION"))),
+        "update.download"
+        | "update.cancel"
+        | "update.install"
+        | "update.rollback"
+        | "update.dismissJustUpdated"
+        | "update.openPage" => Ok(update_status_value(env!("CARGO_PKG_VERSION"))),
 
         // ------------------------------------------------------------ skill
         "skill.info" => {
@@ -499,11 +776,23 @@ async fn run(app: &AppHandle, state: &AppState, db: &mut Db, events: &mut Vec<Ev
     }
 }
 
-async fn cmd_provider_pull_model(app: &AppHandle, state: &AppState, db: &mut Db, input: &Value) -> Result<Value, CmdError> {
+async fn cmd_provider_pull_model(
+    app: &AppHandle,
+    state: &AppState,
+    db: &mut Db,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
-    let p = db.providers.iter().find(|p| p.id == id).cloned().ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+    let p = db
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
     if p.kind != "ollama" {
-        return Err(CmdError::validation("Seul un fournisseur Ollama peut télécharger un modèle"));
+        return Err(CmdError::validation(
+            "Seul un fournisseur Ollama peut télécharger un modèle",
+        ));
     }
     let model = {
         let m = get_s(input, "model").trim().to_string();
@@ -537,7 +826,11 @@ async fn cmd_provider_pull_model(app: &AppHandle, state: &AppState, db: &mut Db,
     let db_arc = state.db.clone();
     tauri::async_runtime::spawn(async move {
         let emit_pull = |app: &AppHandle, value: Value| {
-            let ev = vec![EventItem { kind: "provider.pull".into(), payload: value, rev: 0 }];
+            let ev = vec![EventItem {
+                kind: "provider.pull".into(),
+                payload: value,
+                rev: 0,
+            }];
             let _ = app.emit("muse:events", &ev);
         };
         let result: Result<(), String> = async {
@@ -624,7 +917,11 @@ async fn cmd_provider_pull_model(app: &AppHandle, state: &AppState, db: &mut Db,
             let err_progress = json!({"providerId": id2, "model": model2, "status": "error", "completed": 0, "total": 0, "done": true, "error": e});
             {
                 let state = app2.state::<AppState>();
-                state.pulls.lock().await.insert(id2.clone(), err_progress.clone());
+                state
+                    .pulls
+                    .lock()
+                    .await
+                    .insert(id2.clone(), err_progress.clone());
             }
             emit_pull(&app2, err_progress);
         }
@@ -632,7 +929,11 @@ async fn cmd_provider_pull_model(app: &AppHandle, state: &AppState, db: &mut Db,
     Ok(initial)
 }
 
-fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+fn cmd_provider_save(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let kind = get_s(input, "kind");
     if !matches!(kind.as_str(), "ollama" | "openrouter" | "openai") {
         return Err(CmdError::validation("Type de fournisseur invalide"));
@@ -641,20 +942,49 @@ fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) ->
     if label.is_empty() {
         return Err(CmdError::validation("Nom du fournisseur requis"));
     }
-    let base_url = get_s(input, "baseUrl").trim().trim_end_matches('/').to_string();
+    let base_url = get_s(input, "baseUrl")
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
     if base_url.is_empty() {
         return Err(CmdError::validation("URL de base requise"));
     }
-    let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    let chat_model = input.get("chatModel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let image_model = input.get("imageModel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let video_model = input.get("videoModel").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let new_key = input.get("apiKey").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let enabled = input
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let chat_model = input
+        .get("chatModel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let image_model = input
+        .get("imageModel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let video_model = input
+        .get("videoModel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let new_key = input
+        .get("apiKey")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let clear_key = get_b(input, "clearKey");
     let id_opt = get_opt_s(input, "id");
     let rev = db.rev + 1;
     let provider = if let Some(id) = id_opt {
-        let p = db.providers.iter_mut().find(|p| p.id == id).ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+        let p = db
+            .providers
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
         p.kind = kind;
         p.label = label;
         p.base_url = base_url;
@@ -677,11 +1007,23 @@ fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) ->
         p.rev = rev;
         p.clone()
     } else {
-        let mut id = if kind == "ollama" { "ollama".to_string() } else { new_id("prv_", 10) };
+        let mut id = if kind == "ollama" {
+            "ollama".to_string()
+        } else {
+            new_id("prv_", 10)
+        };
         while db.providers.iter().any(|p| p.id == id) {
             id = new_id("prv_", 10);
         }
-        let mut p = Provider::new(&id, &kind, &label, &base_url, &chat_model, &image_model, &video_model);
+        let mut p = Provider::new(
+            &id,
+            &kind,
+            &label,
+            &base_url,
+            &chat_model,
+            &image_model,
+            &video_model,
+        );
         if let Some(k) = new_key {
             crate::secrets::set_secret(&p.id, &k).map_err(CmdError::internal)?;
             p.api_key = k;
@@ -696,7 +1038,11 @@ fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) ->
     Ok(provider_view(&provider))
 }
 
-fn cmd_provider_remove(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+fn cmd_provider_remove(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     db.providers.retain(|p| p.id != id);
     emit(db, events, "providers", json!(providers_view(db)));
@@ -704,9 +1050,18 @@ fn cmd_provider_remove(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
     Ok(Value::Null)
 }
 
-async fn cmd_provider_test(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+async fn cmd_provider_test(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
-    let p = db.providers.iter().find(|p| p.id == id).cloned().ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
+    let p = db
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Fournisseur introuvable"))?;
     let (ok, latency, err) = crate::engine::test_provider(&p).await;
     let rev = db.rev + 1;
     let view = if let Some(slot) = db.providers.iter_mut().find(|x| x.id == id) {
@@ -739,7 +1094,12 @@ fn b62(len: usize) -> String {
     out
 }
 
-fn cmd_api_create_key(db: &mut Db, events: &mut Vec<EventItem>, state: &AppState, input: &Value) -> Result<Value, CmdError> {
+fn cmd_api_create_key(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    state: &AppState,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let name = get_s(input, "name").trim().to_string();
     if name.is_empty() || name.chars().count() > 40 {
         return Err(CmdError::validation("Tên khoá cần 1–40 ký tự"));
@@ -748,7 +1108,13 @@ fn cmd_api_create_key(db: &mut Db, events: &mut Vec<EventItem>, state: &AppState
     if !matches!(scope.as_str(), "generate" | "read" | "staff") {
         return Err(CmdError::validation("Quyền khoá không hợp lệ"));
     }
-    if db.api_keys.iter().filter(|k| k.revoked_at.is_none()).count() >= 20 {
+    if db
+        .api_keys
+        .iter()
+        .filter(|k| k.revoked_at.is_none())
+        .count()
+        >= 20
+    {
         return Err(CmdError::validation("Tối đa 20 khoá đang hoạt động"));
     }
     let id = b62(8);
@@ -760,19 +1126,45 @@ fn cmd_api_create_key(db: &mut Db, events: &mut Vec<EventItem>, state: &AppState
     let mut h = Sha256::new();
     h.update(token.as_bytes());
     let hash = hex::encode(h.finalize());
-    let rec = ApiKeyRec { id: id.clone(), name, scope, token_sha256: hash, created_at: now_ms(), last_used_at: None, revoked_at: None };
+    let rec = ApiKeyRec {
+        id: id.clone(),
+        name,
+        scope,
+        token_sha256: hash,
+        created_at: now_ms(),
+        last_used_at: None,
+        revoked_at: None,
+    };
     db.api_keys.push(rec.clone());
     emit_api_event(db, events, state, None);
     Ok(json!({"key": api_key_view(&rec), "token": token}))
 }
 
 const SKILL_FILES: [(&str, &str); 6] = [
-    ("wroom/SKILL.md", include_str!("../../../agent-kit/wroom/SKILL.md")),
-    ("wroom/references/setup.md", include_str!("../../../agent-kit/wroom/references/setup.md")),
-    ("wroom/references/tools.md", include_str!("../../../agent-kit/wroom/references/tools.md")),
-    ("wroom/references/employees.md", include_str!("../../../agent-kit/wroom/references/employees.md")),
-    ("wroom/references/workflows.md", include_str!("../../../agent-kit/wroom/references/workflows.md")),
-    ("wroom/references/troubleshooting.md", include_str!("../../../agent-kit/wroom/references/troubleshooting.md")),
+    (
+        "wroom/SKILL.md",
+        include_str!("../../../agent-kit/wroom/SKILL.md"),
+    ),
+    (
+        "wroom/references/setup.md",
+        include_str!("../../../agent-kit/wroom/references/setup.md"),
+    ),
+    (
+        "wroom/references/tools.md",
+        include_str!("../../../agent-kit/wroom/references/tools.md"),
+    ),
+    (
+        "wroom/references/employees.md",
+        include_str!("../../../agent-kit/wroom/references/employees.md"),
+    ),
+    (
+        "wroom/references/workflows.md",
+        include_str!("../../../agent-kit/wroom/references/workflows.md"),
+    ),
+    (
+        "wroom/references/troubleshooting.md",
+        include_str!("../../../agent-kit/wroom/references/troubleshooting.md"),
+    ),
 ];
 
 fn cmd_skill_install(input: &Value) -> Result<Value, CmdError> {
@@ -781,9 +1173,14 @@ fn cmd_skill_install(input: &Value) -> Result<Value, CmdError> {
     let replace = get_b(input, "replace");
     let exists = target.exists();
     if exists && !replace {
-        return Err(CmdError::new("Thư mục skill đã có — chọn Thay thế hoặc Huỷ", "conflict"));
+        return Err(CmdError::new(
+            "Thư mục skill đã có — chọn Thay thế hoặc Huỷ",
+            "conflict",
+        ));
     }
-    let parent = target.parent().ok_or_else(|| CmdError::internal("Đường dẫn không hợp lệ"))?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| CmdError::internal("Đường dẫn không hợp lệ"))?;
     let _ = fs::create_dir_all(parent);
     let tag = format!("{}-{}", std::process::id(), new_id("", 6));
     let temp = parent.join(format!(".wroom-new-{}", tag));
@@ -794,10 +1191,14 @@ fn cmd_skill_install(input: &Value) -> Result<Value, CmdError> {
         let rel = name.strip_prefix("wroom/").unwrap_or(name);
         let dest = temp.join(rel);
         if let Some(p) = dest.parent() {
-            fs::create_dir_all(p).map_err(|e| CmdError::new(format!("Không ghi được tệp: {e}"), "io"))?;
+            fs::create_dir_all(p)
+                .map_err(|e| CmdError::new(format!("Không ghi được tệp: {e}"), "io"))?;
         }
-        fs::write(&dest, text.as_bytes()).map_err(|e| CmdError::new(format!("Không ghi được tệp: {e}"), "io"))?;
-        out_files.push(json!({"path": name, "sha256": sha256_hex(text.as_bytes()), "bytes": text.len()}));
+        fs::write(&dest, text.as_bytes())
+            .map_err(|e| CmdError::new(format!("Không ghi được tệp: {e}"), "io"))?;
+        out_files.push(
+            json!({"path": name, "sha256": sha256_hex(text.as_bytes()), "bytes": text.len()}),
+        );
     }
     if exists {
         if fs::rename(&target, &old).is_err() {
@@ -818,15 +1219,25 @@ fn cmd_skill_install(input: &Value) -> Result<Value, CmdError> {
 
 fn cmd_skill_save_zip() -> Result<Value, CmdError> {
     let name = format!("wroom-skill-{}.zip", env!("CARGO_PKG_VERSION"));
-    let Some(dest) = rfd::FileDialog::new().set_file_name(&name).add_filter("ZIP", &["zip"]).save_file() else { return Ok(Value::Null) };
+    let Some(dest) = rfd::FileDialog::new()
+        .set_file_name(&name)
+        .add_filter("ZIP", &["zip"])
+        .save_file()
+    else {
+        return Ok(Value::Null);
+    };
     let file = fs::File::create(&dest).map_err(|e| CmdError::internal(e.to_string()))?;
     let mut zipw = zip::ZipWriter::new(file);
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for (name, text) in SKILL_FILES {
-        zipw.start_file(name, opts).map_err(|e| CmdError::internal(e.to_string()))?;
+        zipw.start_file(name, opts)
+            .map_err(|e| CmdError::internal(e.to_string()))?;
         let _ = zipw.write_all(text.as_bytes());
     }
-    let file = zipw.finish().map_err(|e| CmdError::internal(e.to_string()))?;
+    let file = zipw
+        .finish()
+        .map_err(|e| CmdError::internal(e.to_string()))?;
     let bytes = file.metadata().map(|m| m.len() as i64).unwrap_or(0);
     Ok(json!({"path": dest.to_string_lossy(), "bytes": bytes}))
 }

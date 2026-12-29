@@ -111,7 +111,7 @@ describe("Automations screen", () => {
   it("shows the empty state and opens the creation dialog", async () => {
     setInvoke(async (command) => {
       if (command === "workflow.list") return { ok: true, data: { items: [] } };
-      if (command === "agent.settings") return { ok: true, data: { maxSteps: 12, heartbeatEnabled: false, heartbeatIntervalMin: 60, heartbeatQuietStart: "22:00", heartbeatQuietEnd: "08:00", searxUrl: "", embeddingModel: "nomic-embed-text", voiceModelPath: "", voicePiperModel: "", voiceLang: "fr", browserPort: 9333, allowUnsandboxed: false, allowPrivateNetwork: false, inboundWebhookSecret: "secret" } };
+      if (command === "agent.settings") return { ok: true, data: { maxSteps: 12, heartbeatEnabled: false, heartbeatIntervalMin: 60, heartbeatQuietStart: "22:00", heartbeatQuietEnd: "08:00", searxUrl: "", embeddingModel: "nomic-embed-text", voiceModelPath: "", voicePiperModel: "", voiceLang: "fr", browserPort: 9333, allowUnsandboxed: false, allowPrivateNetwork: false, retentionDays: 90, inboundWebhookSecret: "secret" } };
       return { ok: true, data: {} };
     });
     render(<Automations />);
@@ -119,5 +119,18 @@ describe("Automations screen", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Nouvelle automatisation" })[0]!);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByLabelText("Prompt exécuté par l'agent")).toBeInTheDocument();
+  });
+});
+
+describe("Streaming state", () => {
+  it("accumulates agent.delta events and clears on assistant message", async () => {
+    const { applyEvents, getState, setState: setStore } = await import("../src/renderer/lib/store");
+    setStore({ streamText: "", streamRunId: null });
+    applyEvents([{ type: "agent.run", payload: { run: { id: "run_s", status: "running" } }, rev: 0 }]);
+    applyEvents([{ type: "agent.delta", payload: { runId: "run_s", delta: "Bon" }, rev: 0 }, { type: "agent.delta", payload: { runId: "run_s", delta: "jour" }, rev: 0 }]);
+    expect(getState().streamText).toBe("Bonjour");
+    expect(getState().streamRunId).toBe("run_s");
+    applyEvents([{ type: "agent.message", payload: { message: { role: "assistant", content: "Bonjour", runId: "run_s" } }, rev: 0 }]);
+    expect(getState().streamText).toBe("");
   });
 });

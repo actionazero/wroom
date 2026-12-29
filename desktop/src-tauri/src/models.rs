@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub const API_DEFAULT_PORT: u16 = 47821;
@@ -124,9 +127,15 @@ pub struct Account {
     pub rev: i64,
 }
 
-fn default_exec_mode() -> String { "auto".into() }
-fn default_max_concurrent() -> i64 { 10 }
-fn default_ui_max_concurrent() -> i64 { 2 }
+fn default_exec_mode() -> String {
+    "auto".into()
+}
+fn default_max_concurrent() -> i64 {
+    10
+}
+fn default_ui_max_concurrent() -> i64 {
+    2
+}
 
 impl Account {
     #[allow(dead_code)]
@@ -290,7 +299,17 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn new(seq: i64, kind: &str, mode: &str, prompt: &str, account_pref: &str, reference_ids: Vec<String>, client_request_id: Option<String>, batch_id: Option<String>, api_key_id: Option<String>) -> Self {
+    pub fn new(
+        seq: i64,
+        kind: &str,
+        mode: &str,
+        prompt: &str,
+        account_pref: &str,
+        reference_ids: Vec<String>,
+        client_request_id: Option<String>,
+        batch_id: Option<String>,
+        api_key_id: Option<String>,
+    ) -> Self {
         let now = now_ms();
         let in_batch = batch_id.is_some();
         Job {
@@ -327,7 +346,14 @@ impl Job {
             result_text: None,
             result_text_truncated: false,
             outputs_truncated: false,
-            conversation_id: if kind == "chat" { Some(format!("mc_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])) } else { None },
+            conversation_id: if kind == "chat" {
+                Some(format!(
+                    "mc_{}",
+                    &uuid::Uuid::new_v4().simple().to_string()[..12]
+                ))
+            } else {
+                None
+            },
             system_prompt: None,
             video_duration_s: None,
             video_resolution: None,
@@ -453,11 +479,23 @@ pub struct Provider {
     pub rev: i64,
 }
 
-fn default_true() -> bool { true }
-fn default_unknown() -> String { "unknown".into() }
+fn default_true() -> bool {
+    true
+}
+fn default_unknown() -> String {
+    "unknown".into()
+}
 
 impl Provider {
-    pub fn new(id: &str, kind: &str, label: &str, base_url: &str, chat_model: &str, image_model: &str, video_model: &str) -> Self {
+    pub fn new(
+        id: &str,
+        kind: &str,
+        label: &str,
+        base_url: &str,
+        chat_model: &str,
+        image_model: &str,
+        video_model: &str,
+    ) -> Self {
         Provider {
             id: id.to_string(),
             kind: kind.to_string(),
@@ -734,10 +772,20 @@ pub struct CommandResult {
 
 impl CommandResult {
     pub fn ok(data: Value) -> Self {
-        CommandResult { ok: true, data: Some(data), error: None, code: None }
+        CommandResult {
+            ok: true,
+            data: Some(data),
+            error: None,
+            code: None,
+        }
     }
     pub fn err(msg: impl Into<String>, code: impl Into<String>) -> Self {
-        CommandResult { ok: false, data: None, error: Some(msg.into()), code: Some(code.into()) }
+        CommandResult {
+            ok: false,
+            data: None,
+            error: Some(msg.into()),
+            code: Some(code.into()),
+        }
     }
 }
 
@@ -749,7 +797,10 @@ pub struct CmdError {
 
 impl CmdError {
     pub fn new(message: impl Into<String>, code: impl Into<String>) -> Self {
-        CmdError { message: message.into(), code: code.into() }
+        CmdError {
+            message: message.into(),
+            code: code.into(),
+        }
     }
     pub fn validation(message: impl Into<String>) -> Self {
         Self::new(message, "validation")

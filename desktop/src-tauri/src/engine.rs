@@ -10,7 +10,6 @@ use std::process::Command;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-
 fn http_timeout(secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -54,42 +53,111 @@ pub async fn test_provider(p: &Provider) -> (bool, Option<i64>, Option<String>) 
         return (false, None, Some("URL de base manquante".into()));
     }
     if p.kind == "ollama" {
-        match http_timeout(8).get(format!("{}/api/tags", base)).send().await {
+        match http_timeout(8)
+            .get(format!("{}/api/tags", base))
+            .send()
+            .await
+        {
             Ok(resp) if resp.status().is_success() => {
                 let v: Value = resp.json().await.unwrap_or(json!({}));
-                let names: Vec<String> = v.get("models").and_then(|m| m.as_array()).map(|a| a.iter().filter_map(|x| x.pointer("/name").and_then(|n| n.as_str()).map(|s| s.to_string())).collect()).unwrap_or_default();
-                let wanted = if p.chat_model.is_empty() { None } else { Some(p.chat_model.as_str()) };
+                let names: Vec<String> = v
+                    .get("models")
+                    .and_then(|m| m.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| {
+                                x.pointer("/name")
+                                    .and_then(|n| n.as_str())
+                                    .map(|s| s.to_string())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let wanted = if p.chat_model.is_empty() {
+                    None
+                } else {
+                    Some(p.chat_model.as_str())
+                };
                 let ok_model = match wanted {
                     None => true,
-                    Some(w) => names.iter().any(|n| n == w || n == &format!("{}:latest", w) || n.split(':').next() == Some(w)),
+                    Some(w) => names.iter().any(|n| {
+                        n == w || n == &format!("{}:latest", w) || n.split(':').next() == Some(w)
+                    }),
                 };
                 let ms = started.elapsed().as_millis() as i64;
                 if !ok_model {
-                    return (false, Some(ms), Some(format!("Modèle « {} » absent d'Ollama (disponibles : {})", p.chat_model, if names.is_empty() { "aucun".into() } else { names.join(", ") })));
+                    return (
+                        false,
+                        Some(ms),
+                        Some(format!(
+                            "Modèle « {} » absent d'Ollama (disponibles : {})",
+                            p.chat_model,
+                            if names.is_empty() {
+                                "aucun".into()
+                            } else {
+                                names.join(", ")
+                            }
+                        )),
+                    );
                 }
                 (true, Some(ms), None)
             }
             Ok(resp) => {
                 let st = resp.status();
                 let t = resp.text().await.unwrap_or_default();
-                (false, Some(started.elapsed().as_millis() as i64), Some(format!("Ollama a répondu {} : {}", st, short(&t, 160))))
+                (
+                    false,
+                    Some(started.elapsed().as_millis() as i64),
+                    Some(format!("Ollama a répondu {} : {}", st, short(&t, 160))),
+                )
             }
-            Err(e) => (false, None, Some(format!("Ollama injoignable ({}) — vérifiez qu'ollama serve tourne.", short(&e.to_string(), 120)))),
+            Err(e) => (
+                false,
+                None,
+                Some(format!(
+                    "Ollama injoignable ({}) — vérifiez qu'ollama serve tourne.",
+                    short(&e.to_string(), 120)
+                )),
+            ),
         }
     } else {
         if p.api_key.trim().is_empty() {
             return (false, None, Some("Clé API manquante".into()));
         }
-        let url = if p.kind == "openrouter" { format!("{}/models", base) } else { format!("{}/models", base) };
-        match http_timeout(12).get(&url).bearer_auth(&p.api_key).send().await {
-            Ok(resp) if resp.status().is_success() => (true, Some(started.elapsed().as_millis() as i64), None),
+        let url = if p.kind == "openrouter" {
+            format!("{}/models", base)
+        } else {
+            format!("{}/models", base)
+        };
+        match http_timeout(12)
+            .get(&url)
+            .bearer_auth(&p.api_key)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                (true, Some(started.elapsed().as_millis() as i64), None)
+            }
             Ok(resp) => {
                 let st = resp.status();
                 let t = resp.text().await.unwrap_or_default();
-                let msg = serde_json::from_str::<Value>(&t).map(|v| err_text(&v)).unwrap_or_else(|_| short(&t, 160));
-                (false, Some(started.elapsed().as_millis() as i64), Some(format!("Erreur {} : {}", st, msg)))
+                let msg = serde_json::from_str::<Value>(&t)
+                    .map(|v| err_text(&v))
+                    .unwrap_or_else(|_| short(&t, 160));
+                (
+                    false,
+                    Some(started.elapsed().as_millis() as i64),
+                    Some(format!("Erreur {} : {}", st, msg)),
+                )
             }
-            Err(e) => (false, None, Some(format!("Connexion impossible : {}", short(&e.to_string(), 160)))),
+            Err(e) => (
+                false,
+                None,
+                Some(format!(
+                    "Connexion impossible : {}",
+                    short(&e.to_string(), 160)
+                )),
+            ),
         }
     }
 }
@@ -108,10 +176,13 @@ async fn chat_ollama(p: &Provider, messages: &[Value]) -> Result<String, String>
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&text).map(|v| err_text(&v)).unwrap_or_else(|_| short(&text, 200));
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 200));
         return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
     v.pointer("/message/content")
         .and_then(|c| c.as_str())
         .map(|s| s.trim().to_string())
@@ -126,19 +197,31 @@ async fn chat_openai(p: &Provider, messages: &[Value]) -> Result<String, String>
     if !p.api_key.is_empty() {
         rb = rb.bearer_auth(&p.api_key);
     }
-    let resp = rb.send().await.map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 140)))?;
+    let resp = rb
+        .send()
+        .await
+        .map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 140)))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&text).map(|v| err_text(&v)).unwrap_or_else(|_| short(&text, 200));
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 200));
         return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
-    let content = v.pointer("/choices/0/message/content").cloned().unwrap_or(Value::Null);
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+    let content = v
+        .pointer("/choices/0/message/content")
+        .cloned()
+        .unwrap_or(Value::Null);
     let out = if let Some(s) = content.as_str() {
         s.trim().to_string()
     } else if let Some(arr) = content.as_array() {
-        arr.iter().filter_map(|x| x.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("\n")
+        arr.iter()
+            .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
         String::new()
     };
@@ -163,17 +246,26 @@ pub fn chat_order(providers: &[Provider]) -> Vec<&Provider> {
 pub async fn chat_completion(providers: &[Provider], messages: &[Value]) -> Result<String, String> {
     let cands = chat_order(providers);
     if cands.is_empty() {
-        return Err("Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into());
+        return Err(
+            "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into(),
+        );
     }
     let mut errors = Vec::new();
     for p in cands {
-        let r = if p.kind == "ollama" { chat_ollama(p, messages).await } else { chat_openai(p, messages).await };
+        let r = if p.kind == "ollama" {
+            chat_ollama(p, messages).await
+        } else {
+            chat_openai(p, messages).await
+        };
         match r {
             Ok(text) => return Ok(text),
             Err(e) => errors.push(e),
         }
     }
-    Err(format!("Aucun fournisseur n'a pu répondre : {}", errors.join(" · ")))
+    Err(format!(
+        "Aucun fournisseur n'a pu répondre : {}",
+        errors.join(" · ")
+    ))
 }
 
 // ---------------------------------------------------------------- image
@@ -183,7 +275,9 @@ fn decode_data_url(url: &str) -> Option<(Vec<u8>, String)> {
         let (meta, data) = rest.split_once(',')?;
         let mime = meta.split(';').next().unwrap_or("image/jpeg").to_string();
         let bytes = if meta.contains(";base64") {
-            base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?
+            base64::engine::general_purpose::STANDARD
+                .decode(data.trim())
+                .ok()?
         } else {
             data.as_bytes().to_vec()
         };
@@ -192,7 +286,11 @@ fn decode_data_url(url: &str) -> Option<(Vec<u8>, String)> {
     None
 }
 
-pub async fn generate_image(p: &Provider, prompt: &str, refs: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+pub async fn generate_image(
+    p: &Provider,
+    prompt: &str,
+    refs: &[(String, Vec<u8>)],
+) -> Result<Vec<u8>, String> {
     let url = format!("{}/chat/completions", norm_base(&p.base_url));
     let content = if refs.is_empty() {
         json!(prompt)
@@ -219,11 +317,17 @@ pub async fn generate_image(p: &Provider, prompt: &str, refs: &[(String, Vec<u8>
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&text).map(|v| err_text(&v)).unwrap_or_else(|_| short(&text, 200));
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 200));
         return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
-    let msg = v.pointer("/choices/0/message").cloned().unwrap_or(Value::Null);
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+    let msg = v
+        .pointer("/choices/0/message")
+        .cloned()
+        .unwrap_or(Value::Null);
     // Images may come as message.images[].image_url.url (OpenRouter) or inline content parts.
     let mut urls: Vec<String> = Vec::new();
     if let Some(arr) = msg.get("images").and_then(|x| x.as_array()) {
@@ -245,17 +349,37 @@ pub async fn generate_image(p: &Provider, prompt: &str, refs: &[(String, Vec<u8>
         }
     }
     let Some(first) = urls.first() else {
-        return Err(format!("{} : aucune image reçue ({}).", p.label, short(&msg.get("content").and_then(|c| c.as_str()).unwrap_or(""), 160)));
+        return Err(format!(
+            "{} : aucune image reçue ({}).",
+            p.label,
+            short(
+                &msg.get("content").and_then(|c| c.as_str()).unwrap_or(""),
+                160
+            )
+        ));
     };
     if let Some((bytes, _mime)) = decode_data_url(first) {
         return Ok(bytes);
     }
     if first.starts_with("http://") || first.starts_with("https://") {
-        let r = http_timeout(120).get(first).send().await.map_err(|e| format!("Téléchargement de l'image impossible : {}", short(&e.to_string(), 140)))?;
+        let r = http_timeout(120).get(first).send().await.map_err(|e| {
+            format!(
+                "Téléchargement de l'image impossible : {}",
+                short(&e.to_string(), 140)
+            )
+        })?;
         if !r.status().is_success() {
-            return Err(format!("Téléchargement de l'image impossible ({})", r.status().as_u16()));
+            return Err(format!(
+                "Téléchargement de l'image impossible ({})",
+                r.status().as_u16()
+            ));
         }
-        let b = r.bytes().await.map_err(|e| format!("Téléchargement de l'image impossible : {}", short(&e.to_string(), 140)))?;
+        let b = r.bytes().await.map_err(|e| {
+            format!(
+                "Téléchargement de l'image impossible : {}",
+                short(&e.to_string(), 140)
+            )
+        })?;
         return Ok(b.to_vec());
     }
     Err("Format d'image inconnu".into())
@@ -275,7 +399,10 @@ pub struct VideoRequest<'a> {
 
 /// Submits a video generation (or extension) job and polls until the MP4 bytes are downloaded.
 /// Returns (video bytes, OpenRouter video job id).
-pub async fn generate_video(p: &Provider, req: &VideoRequest<'_>) -> Result<(Vec<u8>, String), String> {
+pub async fn generate_video(
+    p: &Provider,
+    req: &VideoRequest<'_>,
+) -> Result<(Vec<u8>, String), String> {
     let base = norm_base(&p.base_url);
     let mut body = json!({
         "model": p.video_model,
@@ -318,9 +445,18 @@ pub async fn generate_video(p: &Provider, req: &VideoRequest<'_>) -> Result<(Vec
             let mut body2 = body.clone();
             if let Some(o) = body2.as_object_mut() {
                 o.remove("frame_images");
-                o.insert("input_references".into(), json!([{"type": "image_url", "image_url": {"url": url}}]));
+                o.insert(
+                    "input_references".into(),
+                    json!([{"type": "image_url", "image_url": {"url": url}}]),
+                );
             }
-            if let Ok(r2) = http_timeout(60).post(format!("{}/videos", base)).bearer_auth(&p.api_key).json(&body2).send().await {
+            if let Ok(r2) = http_timeout(60)
+                .post(format!("{}/videos", base))
+                .bearer_auth(&p.api_key)
+                .json(&body2)
+                .send()
+                .await
+            {
                 if r2.status().is_success() {
                     submit = r2;
                     st = submit.status();
@@ -330,15 +466,29 @@ pub async fn generate_video(p: &Provider, req: &VideoRequest<'_>) -> Result<(Vec
         }
     }
     if !(st.is_success()) {
-        let msg = serde_json::from_str::<Value>(&text).map(|v| err_text(&v)).unwrap_or_else(|_| short(&text, 200));
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 200));
         return Err(format!("{} ({}) : {}", p.label, st.as_u16(), msg));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
-    let job_id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+    let job_id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     if job_id.is_empty() {
-        return Err(format!("{} : identifiant de génération vidéo manquant", p.label));
+        return Err(format!(
+            "{} : identifiant de génération vidéo manquant",
+            p.label
+        ));
     }
-    let mut poll_url = v.get("polling_url").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("{}/videos/{}", base, job_id));
+    let mut poll_url = v
+        .get("polling_url")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{}/videos/{}", base, job_id));
     if poll_url.starts_with('/') {
         poll_url = format!("https://openrouter.ai{}", poll_url);
     }
@@ -349,28 +499,74 @@ pub async fn generate_video(p: &Provider, req: &VideoRequest<'_>) -> Result<(Vec
             .bearer_auth(&p.api_key)
             .send()
             .await
-            .map_err(|e| format!("{} : suivi vidéo impossible ({})", p.label, short(&e.to_string(), 120)))?;
+            .map_err(|e| {
+                format!(
+                    "{} : suivi vidéo impossible ({})",
+                    p.label,
+                    short(&e.to_string(), 120)
+                )
+            })?;
         let s: Value = resp.json().await.unwrap_or(json!({}));
         let status = s.get("status").and_then(|x| x.as_str()).unwrap_or("");
         if status == "completed" {
             let content_url = format!("{}/videos/{}/content", base, job_id);
-            let r = http_timeout(180).get(&content_url).bearer_auth(&p.api_key).send().await.map_err(|e| format!("Téléchargement de la vidéo impossible : {}", short(&e.to_string(), 140)))?;
+            let r = http_timeout(180)
+                .get(&content_url)
+                .bearer_auth(&p.api_key)
+                .send()
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Téléchargement de la vidéo impossible : {}",
+                        short(&e.to_string(), 140)
+                    )
+                })?;
             if !r.status().is_success() {
-                if let Some(u) = s.get("unsigned_urls").and_then(|u| u.as_array()).and_then(|a| a.first()).and_then(|x| x.as_str()) {
-                    let r2 = http_timeout(180).get(u).bearer_auth(&p.api_key).send().await.map_err(|e| format!("Téléchargement de la vidéo impossible : {}", short(&e.to_string(), 140)))?;
+                if let Some(u) = s
+                    .get("unsigned_urls")
+                    .and_then(|u| u.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|x| x.as_str())
+                {
+                    let r2 = http_timeout(180)
+                        .get(u)
+                        .bearer_auth(&p.api_key)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            format!(
+                                "Téléchargement de la vidéo impossible : {}",
+                                short(&e.to_string(), 140)
+                            )
+                        })?;
                     if !r2.status().is_success() {
-                        return Err(format!("Téléchargement de la vidéo impossible ({})", r2.status().as_u16()));
+                        return Err(format!(
+                            "Téléchargement de la vidéo impossible ({})",
+                            r2.status().as_u16()
+                        ));
                     }
                     let b = r2.bytes().await.map_err(|e| e.to_string())?;
                     return Ok((b.to_vec(), job_id));
                 }
-                return Err(format!("Téléchargement de la vidéo impossible ({})", r.status().as_u16()));
+                return Err(format!(
+                    "Téléchargement de la vidéo impossible ({})",
+                    r.status().as_u16()
+                ));
             }
-            let b = r.bytes().await.map_err(|e| format!("Téléchargement de la vidéo impossible : {}", short(&e.to_string(), 140)))?;
+            let b = r.bytes().await.map_err(|e| {
+                format!(
+                    "Téléchargement de la vidéo impossible : {}",
+                    short(&e.to_string(), 140)
+                )
+            })?;
             return Ok((b.to_vec(), job_id));
         }
         if status == "failed" || status == "cancelled" || status == "expired" {
-            return Err(format!("{} : génération vidéo échouée — {}", p.label, err_text(&s)));
+            return Err(format!(
+                "{} : génération vidéo échouée — {}",
+                p.label,
+                err_text(&s)
+            ));
         }
     }
     Err(format!("{} : la génération vidéo a expiré", p.label))
@@ -394,12 +590,20 @@ fn task_of_job(db: &mut Db, job_id: &str) -> Option<usize> {
 
 fn add_task_event(db: &mut Db, task_seq: i64, kind: &str, data: Value) {
     db.next_task_event_id += 1;
-    let ev = TaskEventRec { id: db.next_task_event_id, task_seq, at: now_ms(), kind: kind.to_string(), data };
+    let ev = TaskEventRec {
+        id: db.next_task_event_id,
+        task_seq,
+        at: now_ms(),
+        kind: kind.to_string(),
+        data,
+    };
     db.task_events.push(ev);
 }
 
 fn mark_task_started(db: &mut Db, job: &Job, events: &mut Vec<EventItem>) {
-    let Some(idx) = task_of_job(db, &job.id) else { return };
+    let Some(idx) = task_of_job(db, &job.id) else {
+        return;
+    };
     let now = now_ms();
     let code = db.tasks[idx].code.clone();
     let seq = db.tasks[idx].seq;
@@ -423,11 +627,18 @@ fn mark_task_started(db: &mut Db, job: &Job, events: &mut Vec<EventItem>) {
     }
     let task = db.tasks[idx].clone();
     add_task_event(db, seq, "started", json!({}));
-    emit(db, events, "task", serde_json::to_value(&task).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "task",
+        serde_json::to_value(&task).unwrap_or(json!({})),
+    );
 }
 
 fn finish_task(db: &mut Db, job: &Job, ok: bool, error: Option<&str>, events: &mut Vec<EventItem>) {
-    let Some(idx) = task_of_job(db, &job.id) else { return };
+    let Some(idx) = task_of_job(db, &job.id) else {
+        return;
+    };
     let now = now_ms();
     let code = db.tasks[idx].code.clone();
     let seq = db.tasks[idx].seq;
@@ -453,29 +664,64 @@ fn finish_task(db: &mut Db, job: &Job, ok: bool, error: Option<&str>, events: &m
     } else {
         add_task_event(db, seq, "failed", json!({"reason": error.unwrap_or("")}));
     }
-    emit(db, events, "task", serde_json::to_value(&task).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "task",
+        serde_json::to_value(&task).unwrap_or(json!({})),
+    );
 }
-
 
 pub fn desktop_notify(enabled: bool, lang: &str, kind: &str, detail: &str) {
     if !enabled {
         return;
     }
     let (title, body) = if lang == "fr" {
-        (if kind == "error" { "Wroom — échec d'une tâche".to_string() } else { "Wroom — tâche terminée".to_string() }, short(detail, 120))
+        (
+            if kind == "error" {
+                "Wroom — échec d'une tâche".to_string()
+            } else {
+                "Wroom — tâche terminée".to_string()
+            },
+            short(detail, 120),
+        )
     } else {
-        (if kind == "error" { "Wroom — job failed".to_string() } else { "Wroom — job finished".to_string() }, short(detail, 120))
+        (
+            if kind == "error" {
+                "Wroom — job failed".to_string()
+            } else {
+                "Wroom — job finished".to_string()
+            },
+            short(detail, 120),
+        )
     };
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new().summary(&title).body(&body).timeout(notify_rust::Timeout::Milliseconds(6000)).show();
+        let _ = notify_rust::Notification::new()
+            .summary(&title)
+            .body(&body)
+            .timeout(notify_rust::Timeout::Milliseconds(6000))
+            .show();
     });
 }
 
 fn emit_counts(db: &mut Db, events: &mut Vec<EventItem>) {
-    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count() as i64;
+    let unfinished = db
+        .jobs
+        .iter()
+        .filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review")
+        .count() as i64;
     let review = db.jobs.iter().filter(|j| j.state == "needs_review").count() as i64;
-    let failed_unseen = db.jobs.iter().filter(|j| j.state == "failed" && !j.seen).count() as i64;
-    emit(db, events, "counts", json!({"unfinished": unfinished, "review": review, "failedUnseen": failed_unseen}));
+    let failed_unseen = db
+        .jobs
+        .iter()
+        .filter(|j| j.state == "failed" && !j.seen)
+        .count() as i64;
+    emit(
+        db,
+        events,
+        "counts",
+        json!({"unfinished": unfinished, "review": review, "failedUnseen": failed_unseen}),
+    );
 }
 
 // ---------------------------------------------------------------- worker
@@ -495,7 +741,12 @@ pub fn spawn_worker(app: AppHandle) {
                     let mut best: Option<(i64, i64, usize)> = None;
                     for (i, j) in db.jobs.iter().enumerate() {
                         if j.state == "queued" {
-                            if best.map(|(bp, bs, _)| (j.priority > bp) || (j.priority == bp && j.seq < bs)).unwrap_or(true) {
+                            if best
+                                .map(|(bp, bs, _)| {
+                                    (j.priority > bp) || (j.priority == bp && j.seq < bs)
+                                })
+                                .unwrap_or(true)
+                            {
                                 best = Some((j.priority, j.seq, i));
                             }
                         }
@@ -510,7 +761,12 @@ pub fn spawn_worker(app: AppHandle) {
                         db.jobs[i].rev = rev;
                         let job = db.jobs[i].clone();
                         let providers = db.providers.clone();
-                        emit(&mut db, &mut out_events, "job", serde_json::to_value(&job).unwrap_or(json!({})));
+                        emit(
+                            &mut db,
+                            &mut out_events,
+                            "job",
+                            serde_json::to_value(&job).unwrap_or(json!({})),
+                        );
                         mark_task_started(&mut db, &job, &mut out_events);
                         save_db(&state.paths, &db);
                         picked = Some((job, providers));
@@ -540,7 +796,10 @@ async fn gather_refs(app: &AppHandle, job: &Job) -> Vec<(String, Vec<u8>)> {
     for rid in &job.reference_ids {
         let meta = {
             let db = state.db.lock().await;
-            db.refs.iter().find(|r| &r.id == rid).map(|r| (r.path.clone(), r.mime.clone()))
+            db.refs
+                .iter()
+                .find(|r| &r.id == rid)
+                .map(|r| (r.path.clone(), r.mime.clone()))
         };
         if let Some((path, mime)) = meta {
             if let Ok(bytes) = fs::read(&path) {
@@ -565,7 +824,12 @@ async fn build_chat_messages(app: &AppHandle, job: &Job) -> Vec<Value> {
             let db = state.db.lock().await;
             db.jobs
                 .iter()
-                .filter(|j| j.kind == "chat" && j.conversation_id.as_deref() == Some(cid.as_str()) && j.seq < job.seq && j.state == "completed")
+                .filter(|j| {
+                    j.kind == "chat"
+                        && j.conversation_id.as_deref() == Some(cid.as_str())
+                        && j.seq < job.seq
+                        && j.state == "completed"
+                })
                 .map(|j| (j.prompt.clone(), j.result_text.clone()))
                 .collect()
         };
@@ -580,9 +844,17 @@ async fn build_chat_messages(app: &AppHandle, job: &Job) -> Vec<Value> {
     messages
 }
 
-async fn process_video(app: &AppHandle, paths: &AppPaths, job: &Job, providers: &[Provider]) -> Result<ProcessOutcome, String> {
+async fn process_video(
+    app: &AppHandle,
+    paths: &AppPaths,
+    job: &Job,
+    providers: &[Provider],
+) -> Result<ProcessOutcome, String> {
     let Some(p) = providers.iter().find(|p| provider_can_video(p)).cloned() else {
-        return Err("Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs.".into());
+        return Err(
+            "Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs."
+                .into(),
+        );
     };
     if job.operation == "extend" {
         let (source_path, prev_job, prev_model) = {
@@ -600,20 +872,37 @@ async fn process_video(app: &AppHandle, paths: &AppPaths, job: &Job, providers: 
             )
         };
         let Some(prev_id) = prev_job else {
-            return Err("Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter.".into());
+            return Err(
+                "Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter."
+                    .into(),
+            );
         };
         let model = prev_model.unwrap_or_else(|| p.video_model.clone());
         let mut p2 = p.clone();
         p2.video_model = model.clone();
         let duration = job.video_duration_s.unwrap_or(4).clamp(2, 30) as i32;
-        let prompt = if job.directive.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        let prompt = if job
+            .directive
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        {
             job.directive.clone().unwrap_or_default()
         } else {
-            "Continue naturellement la vidéo : même style, même sujet, mouvement fluide.".to_string()
+            "Continue naturellement la vidéo : même style, même sujet, mouvement fluide."
+                .to_string()
         };
         let (seg_bytes, new_job_id) = generate_video(
             &p2,
-            &VideoRequest { prompt: &prompt, duration_s: duration, resolution: "720p", aspect: "16:9", refs: &[], task: Some("extend"), previous_job_id: Some(&prev_id) },
+            &VideoRequest {
+                prompt: &prompt,
+                duration_s: duration,
+                resolution: "720p",
+                aspect: "16:9",
+                refs: &[],
+                task: Some("extend"),
+                previous_job_id: Some(&prev_id),
+            },
         )
         .await?;
         let src_ms = probe_duration_ms(Path::new(&source_path));
@@ -641,26 +930,55 @@ async fn process_video(app: &AppHandle, paths: &AppPaths, job: &Job, providers: 
         };
         let _ = fs::remove_file(&seg_path);
         let _ = fs::remove_file(&out_path);
-        return Ok(ProcessOutcome::Video { bytes: final_bytes, remote_job_id: new_job_id, remote_model: model });
+        return Ok(ProcessOutcome::Video {
+            bytes: final_bytes,
+            remote_job_id: new_job_id,
+            remote_model: model,
+        });
     }
-    let refs = if job.mode == "reference" { gather_refs(app, job).await } else { Vec::new() };
+    let refs = if job.mode == "reference" {
+        gather_refs(app, job).await
+    } else {
+        Vec::new()
+    };
     let duration = job.video_duration_s.unwrap_or(5).clamp(4, 30) as i32;
-    let resolution = job.video_resolution.clone().unwrap_or_else(|| "720p".into());
+    let resolution = job
+        .video_resolution
+        .clone()
+        .unwrap_or_else(|| "720p".into());
     let aspect = job.video_aspect.clone().unwrap_or_else(|| "16:9".into());
     let model = p.video_model.clone();
     let (bytes, job_id) = generate_video(
         &p,
-        &VideoRequest { prompt: &job.prompt, duration_s: duration, resolution: &resolution, aspect: &aspect, refs: &refs, task: None, previous_job_id: None },
+        &VideoRequest {
+            prompt: &job.prompt,
+            duration_s: duration,
+            resolution: &resolution,
+            aspect: &aspect,
+            refs: &refs,
+            task: None,
+            previous_job_id: None,
+        },
     )
     .await?;
-    Ok(ProcessOutcome::Video { bytes, remote_job_id: job_id, remote_model: model })
+    Ok(ProcessOutcome::Video {
+        bytes,
+        remote_job_id: job_id,
+        remote_model: model,
+    })
 }
 
 async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<Provider>) {
     let result: Result<ProcessOutcome, String> = match job.kind.as_str() {
         "chat" => {
             let messages = build_chat_messages(&app, &job).await;
-            match chat_completion(&providers, &messages).await {
+            let result = if job.system_prompt.is_some() {
+                // Employee task: tool-enabled agent loop (tools, approvals, audit).
+                crate::agent::run_employee_loop(&app, &job, &providers, &messages).await
+            } else {
+                chat_completion(&providers, &messages).await
+            };
+            match result {
                 Ok(text) => Ok(ProcessOutcome::Chat(text)),
                 Err(e) => Err(e),
             }
@@ -706,29 +1024,55 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                 let rev = db.rev + 1;
                 db.jobs[idx].rev = rev;
                 let jc = db.jobs[idx].clone();
-                emit(&mut db, &mut events, "job", serde_json::to_value(&jc).unwrap_or(json!({})));
+                emit(
+                    &mut db,
+                    &mut events,
+                    "job",
+                    serde_json::to_value(&jc).unwrap_or(json!({})),
+                );
                 finish_task(&mut db, &jc, true, None, &mut events);
                 emit_counts(&mut db, &mut events);
                 let detail = jc.result_text.clone().unwrap_or_else(|| jc.prompt.clone());
-                desktop_notify(db.settings.notifications, &db.settings.language, "done", &detail);
+                desktop_notify(
+                    db.settings.notifications,
+                    &db.settings.language,
+                    "done",
+                    &detail,
+                );
             }
-            Ok(ProcessOutcome::Image(bytes)) => match save_media(&mut db, &paths, &job, &bytes, "image") {
-                Ok(asset) => {
-                    db.jobs[idx].state = "completed".into();
-                    db.jobs[idx].completed_at = Some(now);
-                    db.jobs[idx].updated_at = now;
-                    let rev = db.rev + 1;
-                    db.jobs[idx].rev = rev;
-                    let jc = db.jobs[idx].clone();
-                    let av = crate::jobs::asset_view(&db, &asset);
-                    emit(&mut db, &mut events, "job", serde_json::to_value(&jc).unwrap_or(json!({})));
-                    emit(&mut db, &mut events, "asset", av);
-                    emit_counts(&mut db, &mut events);
-                    desktop_notify(db.settings.notifications, &db.settings.language, "done", &jc.prompt);
+            Ok(ProcessOutcome::Image(bytes)) => {
+                match save_media(&mut db, &paths, &job, &bytes, "image") {
+                    Ok(asset) => {
+                        db.jobs[idx].state = "completed".into();
+                        db.jobs[idx].completed_at = Some(now);
+                        db.jobs[idx].updated_at = now;
+                        let rev = db.rev + 1;
+                        db.jobs[idx].rev = rev;
+                        let jc = db.jobs[idx].clone();
+                        let av = crate::jobs::asset_view(&db, &asset);
+                        emit(
+                            &mut db,
+                            &mut events,
+                            "job",
+                            serde_json::to_value(&jc).unwrap_or(json!({})),
+                        );
+                        emit(&mut db, &mut events, "asset", av);
+                        emit_counts(&mut db, &mut events);
+                        desktop_notify(
+                            db.settings.notifications,
+                            &db.settings.language,
+                            "done",
+                            &jc.prompt,
+                        );
+                    }
+                    Err(e) => fail_job(&mut db, idx, &e, &mut events),
                 }
-                Err(e) => fail_job(&mut db, idx, &e, &mut events),
-            },
-            Ok(ProcessOutcome::Video { bytes, remote_job_id, remote_model }) => match save_media(&mut db, &paths, &job, &bytes, "video") {
+            }
+            Ok(ProcessOutcome::Video {
+                bytes,
+                remote_job_id,
+                remote_model,
+            }) => match save_media(&mut db, &paths, &job, &bytes, "video") {
                 Ok(asset) => {
                     db.jobs[idx].state = "completed".into();
                     db.jobs[idx].completed_at = Some(now);
@@ -739,13 +1083,23 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                     db.jobs[idx].rev = rev;
                     let jc = db.jobs[idx].clone();
                     let av = crate::jobs::asset_view(&db, &asset);
-                    emit(&mut db, &mut events, "job", serde_json::to_value(&jc).unwrap_or(json!({})));
+                    emit(
+                        &mut db,
+                        &mut events,
+                        "job",
+                        serde_json::to_value(&jc).unwrap_or(json!({})),
+                    );
                     emit(&mut db, &mut events, "asset", av);
                     emit_counts(&mut db, &mut events);
                     if jc.operation == "extend" && jc.chain_id.is_some() {
                         advance_chain(&mut db, &paths, &jc, &asset, &mut events);
                     }
-                    desktop_notify(db.settings.notifications, &db.settings.language, "done", &jc.prompt);
+                    desktop_notify(
+                        db.settings.notifications,
+                        &db.settings.language,
+                        "done",
+                        &jc.prompt,
+                    );
                 }
                 Err(e) => fail_job(&mut db, idx, &e, &mut events),
             },
@@ -761,14 +1115,21 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
 enum ProcessOutcome {
     Chat(String),
     Image(Vec<u8>),
-    Video { bytes: Vec<u8>, remote_job_id: String, remote_model: String },
+    Video {
+        bytes: Vec<u8>,
+        remote_job_id: String,
+        remote_model: String,
+    },
 }
 
 /// Concatenates the source clip and the extension segment with ffmpeg (H.264/AAC 720p).
 fn concat_videos(source: &Path, segment: &Path, out: &Path) -> Result<(), String> {
     let run = |with_audio: bool| -> Result<(), String> {
         let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-y", "-loglevel", "error", "-i"]).arg(source).arg("-i").arg(segment);
+        cmd.args(["-y", "-loglevel", "error", "-i"])
+            .arg(source)
+            .arg("-i")
+            .arg(segment);
         let filter = if with_audio {
             "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24[v0];             [1:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24[v1];             [0:a]aresample=48000[a0];[1:a]aresample=48000[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"
         } else {
@@ -816,9 +1177,17 @@ pub fn chain_segment_seconds(plan: &ChainPlan, current_duration_ms: Option<i64>)
     }
 }
 
-fn advance_chain(db: &mut Db, paths: &AppPaths, job: &Job, asset: &Asset, events: &mut Vec<EventItem>) {
+fn advance_chain(
+    db: &mut Db,
+    paths: &AppPaths,
+    job: &Job,
+    asset: &Asset,
+    events: &mut Vec<EventItem>,
+) {
     let Some(cid) = &job.chain_id else { return };
-    let Some(ci) = db.chains.iter().position(|c| &c.id == cid) else { return };
+    let Some(ci) = db.chains.iter().position(|c| &c.id == cid) else {
+        return;
+    };
     let now = now_ms();
     let mut chain = db.chains[ci].clone();
     let step = job.step_index.unwrap_or(chain.steps_done + 1);
@@ -827,7 +1196,10 @@ fn advance_chain(db: &mut Db, paths: &AppPaths, job: &Job, asset: &Asset, events
     chain.last_duration_ms = asset.duration_ms.or(chain.last_duration_ms);
     chain.updated_at = now;
     let done = match chain.plan.kind.as_str() {
-        "target" => (asset.duration_ms.unwrap_or(0) as f64 / 1000.0) >= chain.plan.value as f64 || chain.steps_done >= chain.max_steps,
+        "target" => {
+            (asset.duration_ms.unwrap_or(0) as f64 / 1000.0) >= chain.plan.value as f64
+                || chain.steps_done >= chain.max_steps
+        }
         _ => chain.steps_done >= chain.plan.value || chain.steps_done >= chain.max_steps,
     };
     if done {
@@ -837,7 +1209,12 @@ fn advance_chain(db: &mut Db, paths: &AppPaths, job: &Job, asset: &Asset, events
         let rev = db.bump();
         chain.rev = rev;
         db.chains[ci] = chain.clone();
-        emit(db, events, "chain", serde_json::to_value(&chain).unwrap_or(json!({})));
+        emit(
+            db,
+            events,
+            "chain",
+            serde_json::to_value(&chain).unwrap_or(json!({})),
+        );
         return;
     }
     let next_step = chain.steps_done + 1;
@@ -845,7 +1222,17 @@ fn advance_chain(db: &mut Db, paths: &AppPaths, job: &Job, asset: &Asset, events
     let prompt = chain_prompt(&chain);
     db.next_job_seq += 1;
     let seq_no = db.next_job_seq;
-    let mut j = Job::new(seq_no, "video", "reference", &prompt, "auto", vec![], Some(format!("chain:{}:{}", chain.id, next_step)), None, None);
+    let mut j = Job::new(
+        seq_no,
+        "video",
+        "reference",
+        &prompt,
+        "auto",
+        vec![],
+        Some(format!("chain:{}:{}", chain.id, next_step)),
+        None,
+        None,
+    );
     j.operation = "extend".into();
     j.chain_id = Some(chain.id.clone());
     j.step_index = Some(next_step);
@@ -863,8 +1250,18 @@ fn advance_chain(db: &mut Db, paths: &AppPaths, job: &Job, asset: &Asset, events
     chain.rev = revc;
     db.jobs.push(j.clone());
     db.chains[ci] = chain.clone();
-    emit(db, events, "job", serde_json::to_value(&j).unwrap_or(json!({})));
-    emit(db, events, "chain", serde_json::to_value(&chain).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "job",
+        serde_json::to_value(&j).unwrap_or(json!({})),
+    );
+    emit(
+        db,
+        events,
+        "chain",
+        serde_json::to_value(&chain).unwrap_or(json!({})),
+    );
     let _ = paths;
 }
 
@@ -878,7 +1275,12 @@ fn fail_job(db: &mut Db, idx: usize, message: &str, events: &mut Vec<EventItem>)
     let rev = db.rev + 1;
     db.jobs[idx].rev = rev;
     let jc = db.jobs[idx].clone();
-    emit(db, events, "job", serde_json::to_value(&jc).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "job",
+        serde_json::to_value(&jc).unwrap_or(json!({})),
+    );
     finish_task(db, &jc, false, Some(message), events);
     if let Some(cid) = &jc.chain_id {
         if let Some(ci) = db.chains.iter().position(|c| &c.id == cid) {
@@ -892,24 +1294,62 @@ fn fail_job(db: &mut Db, idx: usize, message: &str, events: &mut Vec<EventItem>)
         }
     }
     emit_counts(db, events);
-    desktop_notify(db.settings.notifications, &db.settings.language, "error", message);
+    desktop_notify(
+        db.settings.notifications,
+        &db.settings.language,
+        "error",
+        message,
+    );
 }
 
 fn probe_dimensions(path: &Path) -> (i64, i64) {
-    let out = match Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(path).output() {
+    let out = match Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+    {
         Ok(o) => o,
         Err(_) => return (0, 0),
     };
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let mut parts = s.split(|c| c == ',' || c == 'x');
-    let w = parts.next().and_then(|x| x.trim().parse::<i64>().ok()).unwrap_or(0);
-    let h = parts.next().and_then(|x| x.trim().parse::<i64>().ok()).unwrap_or(0);
+    let w = parts
+        .next()
+        .and_then(|x| x.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    let h = parts
+        .next()
+        .and_then(|x| x.trim().parse::<i64>().ok())
+        .unwrap_or(0);
     (w, h)
 }
 
 fn probe_duration_ms(path: &Path) -> Option<i64> {
-    let out = Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(path).output().ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().ok()?;
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()?;
     Some((s * 1000.0) as i64)
 }
 
@@ -932,7 +1372,13 @@ fn make_video_thumb(path: &Path, thumbs_dir: &Path, asset_id: &str) -> Option<St
     None
 }
 
-fn save_media(db: &mut Db, paths: &AppPaths, job: &Job, bytes: &[u8], kind: &str) -> Result<Asset, String> {
+fn save_media(
+    db: &mut Db,
+    paths: &AppPaths,
+    job: &Job,
+    bytes: &[u8],
+    kind: &str,
+) -> Result<Asset, String> {
     if bytes.is_empty() {
         return Err("Fichier généré vide".into());
     }
@@ -940,7 +1386,8 @@ fn save_media(db: &mut Db, paths: &AppPaths, job: &Job, bytes: &[u8], kind: &str
     let now = now_ms();
     let now_dt = chrono::Local::now();
     let dir = Path::new(&lib).join(now_dt.format("%Y/%m").to_string());
-    fs::create_dir_all(&dir).map_err(|e| format!("Impossible de créer le dossier de bibliothèque : {}", e))?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Impossible de créer le dossier de bibliothèque : {}", e))?;
     let (ext, mime) = if kind == "video" {
         ("mp4", "video/mp4")
     } else {
@@ -954,7 +1401,13 @@ fn save_media(db: &mut Db, paths: &AppPaths, job: &Job, bytes: &[u8], kind: &str
         }
     };
     let id = new_id("ast_", 14);
-    let fname = format!("{}-{}-{}.{}", kind, now_dt.format("%Y%m%d-%H%M%S"), &id[4..10], ext);
+    let fname = format!(
+        "{}-{}-{}.{}",
+        kind,
+        now_dt.format("%Y%m%d-%H%M%S"),
+        &id[4..10],
+        ext
+    );
     let path = dir.join(&fname);
     fs::write(&path, bytes).map_err(|e| format!("Impossible d'enregistrer le fichier : {}", e))?;
     let sha = sha256_hex(bytes);
@@ -964,7 +1417,11 @@ fn save_media(db: &mut Db, paths: &AppPaths, job: &Job, bytes: &[u8], kind: &str
         let (w, h) = probe_dimensions(&path);
         (w.max(0) as u32, h.max(0) as u32)
     };
-    let duration_ms = if kind == "video" { probe_duration_ms(&path) } else { None };
+    let duration_ms = if kind == "video" {
+        probe_duration_ms(&path)
+    } else {
+        None
+    };
     if kind == "video" {
         make_video_thumb(&path, &paths.thumbs_dir, &id);
     }
@@ -1007,8 +1464,14 @@ mod tests {
 
     #[test]
     fn norm_base_trims_slashes() {
-        assert_eq!(norm_base(" https://openrouter.ai/api/v1/ "), "https://openrouter.ai/api/v1");
-        assert_eq!(norm_base("http://127.0.0.1:11434"), "http://127.0.0.1:11434");
+        assert_eq!(
+            norm_base(" https://openrouter.ai/api/v1/ "),
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(
+            norm_base("http://127.0.0.1:11434"),
+            "http://127.0.0.1:11434"
+        );
     }
 
     #[test]
@@ -1019,13 +1482,25 @@ mod tests {
 
     #[test]
     fn chain_segment_seconds_rules() {
-        let steps = ChainPlan { kind: "steps".into(), value: 3 };
+        let steps = ChainPlan {
+            kind: "steps".into(),
+            value: 3,
+        };
         assert_eq!(chain_segment_seconds(&steps, Some(5_000)), 4);
-        let target12 = ChainPlan { kind: "target".into(), value: 12 };
+        let target12 = ChainPlan {
+            kind: "target".into(),
+            value: 12,
+        };
         assert_eq!(chain_segment_seconds(&target12, Some(5_000)), 7);
-        let targetSame = ChainPlan { kind: "target".into(), value: 5 };
+        let targetSame = ChainPlan {
+            kind: "target".into(),
+            value: 5,
+        };
         assert_eq!(chain_segment_seconds(&targetSame, Some(5_000)), 4);
-        let targetLong = ChainPlan { kind: "target".into(), value: 60 };
+        let targetLong = ChainPlan {
+            kind: "target".into(),
+            value: 60,
+        };
         assert_eq!(chain_segment_seconds(&targetLong, Some(5_000)), 10);
     }
 

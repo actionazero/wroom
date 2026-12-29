@@ -15,6 +15,7 @@ import { pushToast, useUi } from "../lib/store";
 import { cx } from "../lib/ui";
 import { ApiSettings } from "./SettingsApi";
 import { ComputerSettings } from "./SettingsComputer";
+import { UpdateCard } from "./SettingsUpdate";
 import { LanguageSwitch } from "../components/LanguageSwitch";
 import { MakerCard } from "../components/MakerCredit";
 import { t } from "@shared/i18n";
@@ -315,6 +316,7 @@ function About() {
         <p className="text-sm leading-relaxed text-ink-2">{t("Générez des images et des vidéos, discutez avec vos IA et faites travailler des employés IA — avec vos propres fournisseurs, sans compte externe imposé.")}</p>
       </Card>
       <MakerCard />
+      <UpdateCard />
       <Card title={t("Logiciels libres et crédits")} sub={t("Wroom est construit avec des composants open source.")}>
         <ul className="space-y-1.5 text-sm text-ink-2">
           {[

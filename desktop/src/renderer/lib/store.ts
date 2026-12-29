@@ -45,6 +45,9 @@ export interface UiState {
   pulls: Record<string, PullProgress>;
   /** Pending Computer Use approval request (scope « ask »). */
   approval: AgentApproval | null;
+  /** Live assistant text streamed during the current agent run. */
+  streamText: string;
+  streamRunId: string | null;
   live: string; // polite screen-reader announcement
 }
 
@@ -84,6 +87,8 @@ let state: UiState = {
   logins: {},
   pulls: {},
   approval: null,
+  streamText: "",
+  streamRunId: null,
   live: "",
 };
 
@@ -216,6 +221,28 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
       case "computer.approval":
       case "agent.approval": {
         setState({ approval: p as AgentApproval });
+        break;
+      }
+      case "agent.run": {
+        const run = (p as { run?: { id?: string; status?: string } })?.run;
+        if (run?.status === "running") setState({ streamText: "", streamRunId: run.id ?? null });
+        else if (run?.id && state.streamRunId === run.id) setState({ streamText: "", streamRunId: null });
+        break;
+      }
+      case "agent.delta": {
+        const d = p as { runId?: string; delta?: string };
+        if (d?.runId && d.delta) {
+          setState((s) => ({ streamRunId: d.runId ?? null, streamText: (s.streamRunId === d.runId ? s.streamText : "") + d.delta }));
+        }
+        break;
+      }
+      case "agent.message": {
+        const m = (p as { message?: { role?: string; runId?: string } })?.message;
+        if (m?.role === "assistant" || m?.role === "user") setState({ streamText: "", streamRunId: null });
+        break;
+      }
+      case "agent.tool": {
+        setState({ streamText: "", streamRunId: null });
         break;
       }
       case "approval.resolved": {

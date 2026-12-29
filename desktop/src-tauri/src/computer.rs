@@ -37,7 +37,10 @@ impl InputBackend {
 }
 
 pub fn is_computer_tool(name: &str) -> bool {
-    matches!(name, "screenshot" | "cursor_move" | "click" | "type_text" | "press_key")
+    matches!(
+        name,
+        "screenshot" | "cursor_move" | "click" | "type_text" | "press_key"
+    )
 }
 
 /// Maps MCP/REST tool aliases (`wroom_screenshot`, `screenshot`, ...) to the internal tool name.
@@ -64,9 +67,12 @@ pub fn is_wayland() -> bool {
 
 pub fn is_kde_plasma_from(kde_session: bool, desktop: &str) -> bool {
     kde_session
-        || desktop
-            .split(':')
-            .any(|part| matches!(part.trim().to_ascii_lowercase().as_str(), "kde" | "plasma" | "kde-plasma"))
+        || desktop.split(':').any(|part| {
+            matches!(
+                part.trim().to_ascii_lowercase().as_str(),
+                "kde" | "plasma" | "kde-plasma"
+            )
+        })
 }
 
 pub fn is_kde_plasma() -> bool {
@@ -81,7 +87,9 @@ pub fn desktop_name() -> String {
     if is_kde_plasma() {
         return "KDE Plasma".to_string();
     }
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() || desktop.to_ascii_lowercase().contains("hyprland") {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        || desktop.to_ascii_lowercase().contains("hyprland")
+    {
         return "Hyprland".to_string();
     }
     let trimmed = desktop.trim();
@@ -97,7 +105,13 @@ pub fn screenshot_command_for(kde: bool, output: &str) -> (String, Vec<String>) 
     if kde {
         (
             "spectacle".to_string(),
-            vec!["-b".into(), "-n".into(), "-f".into(), "-o".into(), output.to_string()],
+            vec![
+                "-b".into(),
+                "-n".into(),
+                "-f".into(),
+                "-o".into(),
+                output.to_string(),
+            ],
         )
     } else {
         ("grim".to_string(), vec![output.to_string()])
@@ -109,7 +123,12 @@ pub fn screenshot_command(output: &str) -> (String, Vec<String>) {
 }
 
 /// Pure environment validators (ported from GLM Desktop).
-pub fn screenshot_environment_error(wayland: bool, kde: bool, spectacle: bool, grim: bool) -> Option<String> {
+pub fn screenshot_environment_error(
+    wayland: bool,
+    kde: bool,
+    spectacle: bool,
+    grim: bool,
+) -> Option<String> {
     if !wayland {
         return Some("Computer Use nécessite une session Wayland (X11 non pris en charge).".into());
     }
@@ -127,7 +146,13 @@ pub fn screenshot_environment_error(wayland: bool, kde: bool, spectacle: bool, g
 
 /// Choose the input backend. wlroots uses wtype + wlrctl; KDE uses ydotool; on wlroots,
 /// ydotool is accepted as a fallback when wlrctl is not installed.
-pub fn choose_input_backend(wayland: bool, kde: bool, wtype: bool, wlrctl: bool, ydotool: bool) -> Result<InputBackend, String> {
+pub fn choose_input_backend(
+    wayland: bool,
+    kde: bool,
+    wtype: bool,
+    wlrctl: bool,
+    ydotool: bool,
+) -> Result<InputBackend, String> {
     if !wayland {
         return Err("Computer Use nécessite une session Wayland (X11 non pris en charge).".into());
     }
@@ -146,23 +171,38 @@ pub fn choose_input_backend(wayland: bool, kde: bool, wtype: bool, wlrctl: bool,
         return Ok(InputBackend::Ydotool);
     }
     if !wtype {
-        return Err("wtype introuvable : installez-le (pacman -S wtype), ou installez ydotool.".into());
+        return Err(
+            "wtype introuvable : installez-le (pacman -S wtype), ou installez ydotool.".into(),
+        );
     }
     Err("wlrctl introuvable pour le pointeur : installez-le (pacman -S wlrctl), ou installez ydotool.".into())
 }
 
 pub fn input_backend() -> Result<InputBackend, String> {
-    choose_input_backend(is_wayland(), is_kde_plasma(), has_binary("wtype"), has_binary("wlrctl"), has_binary("ydotool"))
+    choose_input_backend(
+        is_wayland(),
+        is_kde_plasma(),
+        has_binary("wtype"),
+        has_binary("wlrctl"),
+        has_binary("ydotool"),
+    )
 }
 
 fn ydotool_socket_running() -> bool {
-    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", uid_fallback()));
-    std::path::Path::new(&runtime).join(".ydotool_socket").exists() || std::path::Path::new("/tmp/.ydotool_socket").exists()
+    let runtime = std::env::var("XDG_RUNTIME_DIR")
+        .unwrap_or_else(|_| format!("/run/user/{}", uid_fallback()));
+    std::path::Path::new(&runtime)
+        .join(".ydotool_socket")
+        .exists()
+        || std::path::Path::new("/tmp/.ydotool_socket").exists()
 }
 
 fn uid_fallback() -> u32 {
     // /run/user/<uid> detection without extra crates.
-    std::env::var("UID").ok().and_then(|v| v.parse().ok()).unwrap_or(1000)
+    std::env::var("UID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1000)
 }
 
 fn uinput_accessible() -> bool {
@@ -207,7 +247,14 @@ pub fn status_with(enabled: bool, scope: String, paths: &AppPaths) -> Value {
     if let Some(obj) = value.as_object_mut() {
         obj.insert("enabled".into(), json!(enabled));
         obj.insert("scope".into(), json!(scope));
-        obj.insert("screenshotsDir".into(), json!(paths.data_dir.join("screenshots").to_string_lossy().to_string()));
+        obj.insert(
+            "screenshotsDir".into(),
+            json!(paths
+                .data_dir
+                .join("screenshots")
+                .to_string_lossy()
+                .to_string()),
+        );
     }
     value
 }
@@ -232,7 +279,10 @@ fn current_cursor_position() -> Option<(f64, f64)> {
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() || !has_binary("hyprctl") {
         return None;
     }
-    let out = std::process::Command::new("hyprctl").arg("cursorpos").output().ok()?;
+    let out = std::process::Command::new("hyprctl")
+        .arg("cursorpos")
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -248,20 +298,31 @@ fn format_delta(value: f64) -> String {
     }
 }
 
-fn build_wlroots_command(action: &ComputerAction, cursor_pos: Option<(f64, f64)>) -> Result<(String, Vec<String>, Option<String>), String> {
+fn build_wlroots_command(
+    action: &ComputerAction,
+    cursor_pos: Option<(f64, f64)>,
+) -> Result<(String, Vec<String>, Option<String>), String> {
     match action {
         ComputerAction::TypeText { text } => {
             if text.is_empty() {
                 return Err("Texte vide.".into());
             }
-            Ok(("wtype".to_string(), vec!["--".to_string(), text.clone()], None))
+            Ok((
+                "wtype".to_string(),
+                vec!["--".to_string(), text.clone()],
+                None,
+            ))
         }
         ComputerAction::CursorMove { x, y } => {
             // `wlrctl pointer move dx dy` is relative: compute the delta from the current pointer position.
             let (cx, cy) = cursor_pos.ok_or_else(|| "Position actuelle du curseur indisponible pour wlrctl (Hyprland/hyprctl requis).".to_string())?;
             let dx = format_delta(*x as f64 - cx);
             let dy = format_delta(*y as f64 - cy);
-            Ok(("wlrctl".to_string(), vec!["pointer".into(), "move".into(), dx, dy], None))
+            Ok((
+                "wlrctl".to_string(),
+                vec!["pointer".into(), "move".into(), dx, dy],
+                None,
+            ))
         }
         ComputerAction::Click { button } => {
             let button = match button.trim().to_ascii_lowercase().as_str() {
@@ -269,7 +330,11 @@ fn build_wlroots_command(action: &ComputerAction, cursor_pos: Option<(f64, f64)>
                 "middle" => "middle",
                 _ => "left",
             };
-            Ok(("wlrctl".to_string(), vec!["pointer".into(), "click".into(), button.to_string()], None))
+            Ok((
+                "wlrctl".to_string(),
+                vec!["pointer".into(), "click".into(), button.to_string()],
+                None,
+            ))
         }
         ComputerAction::PressKey { keys } => {
             let (modifiers, key) = parse_combo(keys)?;
@@ -289,17 +354,28 @@ fn build_wlroots_command(action: &ComputerAction, cursor_pos: Option<(f64, f64)>
     }
 }
 
-fn build_ydotool_command(action: &ComputerAction) -> Result<(String, Vec<String>, Option<String>), String> {
+fn build_ydotool_command(
+    action: &ComputerAction,
+) -> Result<(String, Vec<String>, Option<String>), String> {
     match action {
         ComputerAction::TypeText { text } => {
             if text.is_empty() {
                 return Err("Texte vide.".into());
             }
-            Ok(("ydotool".to_string(), vec!["type".into(), "-f".into(), "-".into()], Some(text.clone())))
+            Ok((
+                "ydotool".to_string(),
+                vec!["type".into(), "-f".into(), "-".into()],
+                Some(text.clone()),
+            ))
         }
         ComputerAction::CursorMove { x, y } => Ok((
             "ydotool".to_string(),
-            vec!["mousemove".into(), "--absolute".into(), x.to_string(), y.to_string()],
+            vec![
+                "mousemove".into(),
+                "--absolute".into(),
+                x.to_string(),
+                y.to_string(),
+            ],
             None,
         )),
         ComputerAction::Click { button } => {
@@ -308,16 +384,24 @@ fn build_ydotool_command(action: &ComputerAction) -> Result<(String, Vec<String>
                 "middle" => "0xC2",
                 _ => "0xC0",
             };
-            Ok(("ydotool".to_string(), vec!["click".into(), code.to_string()], None))
+            Ok((
+                "ydotool".to_string(),
+                vec!["click".into(), code.to_string()],
+                None,
+            ))
         }
         ComputerAction::PressKey { keys } => {
             let (modifiers, key) = parse_combo(keys)?;
             let mut args = vec!["key".to_string()];
             let mut codes = Vec::new();
             for m in &modifiers {
-                codes.push(ydotool_modifier(m).ok_or_else(|| format!("Modificateur non pris en charge : {m}"))?);
+                codes.push(
+                    ydotool_modifier(m)
+                        .ok_or_else(|| format!("Modificateur non pris en charge : {m}"))?,
+                );
             }
-            let main = ydotool_key(&key).ok_or_else(|| format!("Touche non prise en charge : {key}"))?;
+            let main =
+                ydotool_key(&key).ok_or_else(|| format!("Touche non prise en charge : {key}"))?;
             for code in &codes {
                 args.push(format!("{code}:1"));
             }
@@ -331,19 +415,30 @@ fn build_ydotool_command(action: &ComputerAction) -> Result<(String, Vec<String>
     }
 }
 
-pub fn build_command_for_with_cursor(action: &ComputerAction, backend: InputBackend, cursor_pos: Option<(f64, f64)>) -> Result<(String, Vec<String>, Option<String>), String> {
+pub fn build_command_for_with_cursor(
+    action: &ComputerAction,
+    backend: InputBackend,
+    cursor_pos: Option<(f64, f64)>,
+) -> Result<(String, Vec<String>, Option<String>), String> {
     match backend {
         InputBackend::Wlroots => build_wlroots_command(action, cursor_pos),
         InputBackend::Ydotool => build_ydotool_command(action),
     }
 }
 
-pub fn build_command_for(action: &ComputerAction, backend: InputBackend) -> Result<(String, Vec<String>, Option<String>), String> {
+pub fn build_command_for(
+    action: &ComputerAction,
+    backend: InputBackend,
+) -> Result<(String, Vec<String>, Option<String>), String> {
     build_command_for_with_cursor(action, backend, None)
 }
 
 fn parse_combo(keys: &str) -> Result<(Vec<String>, String), String> {
-    let parts: Vec<String> = keys.split('+').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<String> = keys
+        .split('+')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect();
     if parts.is_empty() {
         return Err("Combinaison de touches vide.".into());
     }
@@ -357,13 +452,19 @@ fn parse_combo(keys: &str) -> Result<(Vec<String>, String), String> {
         }
     }
     if main.len() != 1 {
-        return Err("Combinaison invalide : une seule touche principale est attendue (ex. `ctrl+l`).".into());
+        return Err(
+            "Combinaison invalide : une seule touche principale est attendue (ex. `ctrl+l`)."
+                .into(),
+        );
     }
     Ok((modifiers, main.remove(0)))
 }
 
 fn is_modifier(part: &str) -> bool {
-    matches!(part, "ctrl" | "control" | "shift" | "alt" | "altgr" | "super" | "meta" | "win" | "logo")
+    matches!(
+        part,
+        "ctrl" | "control" | "shift" | "alt" | "altgr" | "super" | "meta" | "win" | "logo"
+    )
 }
 
 fn wlroots_modifier(modifier: &str) -> &'static str {
@@ -526,20 +627,34 @@ pub async fn execute(action: ComputerAction) -> Result<String, String> {
     let mut process = tokio::process::Command::new(&program);
     process
         .args(&args)
-        .stdin(if stdin_text.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .stdin(if stdin_text.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let mut child = process.spawn().map_err(|error| format!("Exécution {program} impossible : {error}"))?;
+    let mut child = process
+        .spawn()
+        .map_err(|error| format!("Exécution {program} impossible : {error}"))?;
     if let Some(text) = stdin_text {
         if let Some(mut stdin) = child.stdin.take() {
             use tokio::io::AsyncWriteExt;
-            stdin.write_all(text.as_bytes()).await.map_err(|error| format!("Écriture stdin {program} : {error}"))?;
+            stdin
+                .write_all(text.as_bytes())
+                .await
+                .map_err(|error| format!("Écriture stdin {program} : {error}"))?;
         }
     }
     let output = tokio::time::timeout(TOOL_TIMEOUT, child.wait_with_output())
         .await
-        .map_err(|_| format!("{program} interrompu après {} s (timeout).", TOOL_TIMEOUT.as_secs()))?
+        .map_err(|_| {
+            format!(
+                "{program} interrompu après {} s (timeout).",
+                TOOL_TIMEOUT.as_secs()
+            )
+        })?
         .map_err(|error| format!("Exécution {program} impossible : {error}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -555,7 +670,9 @@ pub async fn execute(action: ComputerAction) -> Result<String, String> {
         ));
     }
     Ok(match action {
-        ComputerAction::TypeText { text } => format!("Texte saisi ({} caractère(s)).", text.chars().count()),
+        ComputerAction::TypeText { text } => {
+            format!("Texte saisi ({} caractère(s)).", text.chars().count())
+        }
         ComputerAction::CursorMove { x, y } => format!("Curseur déplacé vers ({x}, {y})."),
         ComputerAction::Click { button } => format!("Clic {button} envoyé."),
         ComputerAction::PressKey { keys } => format!("Touches envoyées : {keys}."),
@@ -563,9 +680,13 @@ pub async fn execute(action: ComputerAction) -> Result<String, String> {
 }
 
 /// Resolves the screenshot output file inside the app's screenshots folder (rejects path traversal).
-pub fn resolve_screenshot_path(paths: &AppPaths, requested: Option<&str>) -> Result<std::path::PathBuf, String> {
+pub fn resolve_screenshot_path(
+    paths: &AppPaths,
+    requested: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
     let dir = paths.data_dir.join("screenshots");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Impossible de créer le dossier des captures : {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Impossible de créer le dossier des captures : {e}"))?;
     match requested.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(dir.join(format!("computer-{}.png", now_ms()))),
         Some(raw) => {
@@ -601,13 +722,20 @@ pub async fn screenshot(paths: &AppPaths, requested: Option<&str>) -> Result<Str
     validate_screenshot_environment()?;
     let text = out.to_string_lossy().to_string();
     let (program, args) = screenshot_command(&text);
-    let output = tokio::time::timeout(Duration::from_secs(20), tokio::process::Command::new(&program).args(&args).output())
-        .await
-        .map_err(|_| format!("{program} interrompu après 20 s (timeout)."))?
-        .map_err(|error| format!("{program} introuvable : {error}"))?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::process::Command::new(&program).args(&args).output(),
+    )
+    .await
+    .map_err(|_| format!("{program} interrompu après 20 s (timeout)."))?
+    .map_err(|error| format!("{program} introuvable : {error}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{program} a échoué ({}) : {}", output.status, stderr.chars().take(300).collect::<String>()));
+        return Err(format!(
+            "{program} a échoué ({}) : {}",
+            output.status,
+            stderr.chars().take(300).collect::<String>()
+        ));
     }
     if !out.exists() {
         return Err(format!("{program} n'a produit aucun fichier de capture."));
@@ -620,24 +748,46 @@ pub async fn preview_data_url(paths: &AppPaths) -> Result<String, String> {
     let path = screenshot(paths, Some("approval-preview.png")).await?;
     let bytes = std::fs::read(&path).map_err(|e| format!("Lecture aperçu : {e}"))?;
     use base64::Engine;
-    Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 /// Requests user approval in the Wroom window (scope « ask »). Waits up to 120 s.
-pub async fn request_approval(app: &AppHandle, approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>, tool: &str, arguments: &Value) -> Result<(), String> {
+pub async fn request_approval(
+    app: &AppHandle,
+    approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    tool: &str,
+    arguments: &Value,
+) -> Result<(), String> {
     let id = format!("apr_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().await.insert(id.clone(), tx);
     let payload = json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments});
     crate::agent::alert_approval(app, tool, arguments);
-    let _ = app.emit("muse:events", &vec![EventItem { kind: "computer.approval".into(), payload, rev: 0 }]);
+    let _ = app.emit(
+        "muse:events",
+        &vec![EventItem {
+            kind: "computer.approval".into(),
+            payload,
+            rev: 0,
+        }],
+    );
     match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err("Action Computer Use refusée par l'utilisateur.".into()),
         Ok(Err(_)) => Err("Approbation Computer Use annulée.".into()),
         Err(_) => {
             approvals.lock().await.remove(&id);
-            let _ = app.emit("muse:events", &vec![EventItem { kind: "approval.resolved".into(), payload: json!({"id": id}), rev: 0 }]);
+            let _ = app.emit(
+                "muse:events",
+                &vec![EventItem {
+                    kind: "approval.resolved".into(),
+                    payload: json!({"id": id}),
+                    rev: 0,
+                }],
+            );
             Err("Délai d'approbation Computer Use dépassé (120 s).".into())
         }
     }
@@ -658,7 +808,10 @@ pub async fn run_tool(
     }
     let (enabled, scope) = {
         let db = db.lock().await;
-        (db.settings.computer_enabled, db.settings.computer_scope.clone())
+        (
+            db.settings.computer_enabled,
+            db.settings.computer_scope.clone(),
+        )
     };
     if !enabled {
         return Err("Computer Use est désactivé (Réglages → Computer Use).".into());
@@ -669,19 +822,44 @@ pub async fn run_tool(
         Action(ComputerAction),
     }
     let prepared = match tool {
-        "screenshot" => Prepared::Shot(arguments.get("path").and_then(|v| v.as_str()).map(|s| s.to_string())),
+        "screenshot" => Prepared::Shot(
+            arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        ),
         "cursor_move" => {
-            let x = arguments.get("x").and_then(|v| v.as_i64()).ok_or("x manquant")?;
-            let y = arguments.get("y").and_then(|v| v.as_i64()).ok_or("y manquant")?;
+            let x = arguments
+                .get("x")
+                .and_then(|v| v.as_i64())
+                .ok_or("x manquant")?;
+            let y = arguments
+                .get("y")
+                .and_then(|v| v.as_i64())
+                .ok_or("y manquant")?;
             Prepared::Action(ComputerAction::CursorMove { x, y })
         }
-        "click" => Prepared::Action(ComputerAction::Click { button: arguments.get("button").and_then(|v| v.as_str()).unwrap_or("left").to_string() }),
+        "click" => Prepared::Action(ComputerAction::Click {
+            button: arguments
+                .get("button")
+                .and_then(|v| v.as_str())
+                .unwrap_or("left")
+                .to_string(),
+        }),
         "press_key" => {
-            let keys = arguments.get("key").and_then(|v| v.as_str()).ok_or("key manquant")?.to_string();
+            let keys = arguments
+                .get("key")
+                .and_then(|v| v.as_str())
+                .ok_or("key manquant")?
+                .to_string();
             Prepared::Action(ComputerAction::PressKey { keys })
         }
         _ => {
-            let text = arguments.get("text").and_then(|v| v.as_str()).ok_or("text manquant")?.to_string();
+            let text = arguments
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("text manquant")?
+                .to_string();
             Prepared::Action(ComputerAction::TypeText { text })
         }
     };
@@ -723,78 +901,212 @@ mod tests {
     #[test]
     fn builds_wtype_and_pointer_commands() {
         assert_eq!(
-            build_command_for(&ComputerAction::TypeText { text: "bonjour le monde".into() }, InputBackend::Wlroots).unwrap(),
-            ("wtype".to_string(), vec!["--".to_string(), "bonjour le monde".to_string()], None)
+            build_command_for(
+                &ComputerAction::TypeText {
+                    text: "bonjour le monde".into()
+                },
+                InputBackend::Wlroots
+            )
+            .unwrap(),
+            (
+                "wtype".to_string(),
+                vec!["--".to_string(), "bonjour le monde".to_string()],
+                None
+            )
         );
         assert_eq!(
-            build_command_for(&ComputerAction::TypeText { text: "-option".into() }, InputBackend::Wlroots).unwrap().1,
+            build_command_for(
+                &ComputerAction::TypeText {
+                    text: "-option".into()
+                },
+                InputBackend::Wlroots
+            )
+            .unwrap()
+            .1,
             vec!["--".to_string(), "-option".to_string()]
         );
         assert_eq!(
-            build_command_for_with_cursor(&ComputerAction::CursorMove { x: 120, y: 340 }, InputBackend::Wlroots, Some((20.0, 40.0))).unwrap().1,
+            build_command_for_with_cursor(
+                &ComputerAction::CursorMove { x: 120, y: 340 },
+                InputBackend::Wlroots,
+                Some((20.0, 40.0))
+            )
+            .unwrap()
+            .1,
             vec!["pointer", "move", "100", "300"]
         );
-        let (_, args, _) = build_command_for_with_cursor(&ComputerAction::CursorMove { x: 100, y: 300 }, InputBackend::Wlroots, Some((120.5, 299.75))).unwrap();
+        let (_, args, _) = build_command_for_with_cursor(
+            &ComputerAction::CursorMove { x: 100, y: 300 },
+            InputBackend::Wlroots,
+            Some((120.5, 299.75)),
+        )
+        .unwrap();
         assert_eq!(args, vec!["pointer", "move", "-20.5", "0.25"]);
-        assert!(build_command_for(&ComputerAction::CursorMove { x: 120, y: 340 }, InputBackend::Wlroots).is_err());
+        assert!(build_command_for(
+            &ComputerAction::CursorMove { x: 120, y: 340 },
+            InputBackend::Wlroots
+        )
+        .is_err());
         assert_eq!(
-            build_command_for(&ComputerAction::Click { button: "right".into() }, InputBackend::Wlroots).unwrap().1,
+            build_command_for(
+                &ComputerAction::Click {
+                    button: "right".into()
+                },
+                InputBackend::Wlroots
+            )
+            .unwrap()
+            .1,
             vec!["pointer", "click", "right"]
         );
         assert_eq!(
-            build_command_for(&ComputerAction::Click { button: "inconnu".into() }, InputBackend::Wlroots).unwrap().1,
+            build_command_for(
+                &ComputerAction::Click {
+                    button: "inconnu".into()
+                },
+                InputBackend::Wlroots
+            )
+            .unwrap()
+            .1,
             vec!["pointer", "click", "left"]
         );
-        assert!(build_command_for(&ComputerAction::TypeText { text: String::new() }, InputBackend::Wlroots).is_err());
+        assert!(build_command_for(
+            &ComputerAction::TypeText {
+                text: String::new()
+            },
+            InputBackend::Wlroots
+        )
+        .is_err());
     }
 
     #[test]
     fn builds_ydotool_commands() {
-        let (program, args, stdin) = build_command_for(&ComputerAction::TypeText { text: "bonjour\nmonde".into() }, InputBackend::Ydotool).unwrap();
+        let (program, args, stdin) = build_command_for(
+            &ComputerAction::TypeText {
+                text: "bonjour\nmonde".into(),
+            },
+            InputBackend::Ydotool,
+        )
+        .unwrap();
         assert_eq!(program, "ydotool");
         assert_eq!(args, vec!["type", "-f", "-"]);
         assert_eq!(stdin.as_deref(), Some("bonjour\nmonde"));
-        let (_, args, stdin) = build_command_for(&ComputerAction::CursorMove { x: 120, y: 340 }, InputBackend::Ydotool).unwrap();
+        let (_, args, stdin) = build_command_for(
+            &ComputerAction::CursorMove { x: 120, y: 340 },
+            InputBackend::Ydotool,
+        )
+        .unwrap();
         assert_eq!(args, vec!["mousemove", "--absolute", "120", "340"]);
         assert!(stdin.is_none());
-        let (_, args, _) = build_command_for(&ComputerAction::Click { button: "right".into() }, InputBackend::Ydotool).unwrap();
+        let (_, args, _) = build_command_for(
+            &ComputerAction::Click {
+                button: "right".into(),
+            },
+            InputBackend::Ydotool,
+        )
+        .unwrap();
         assert_eq!(args, vec!["click", "0xC1"]);
-        let (_, args, _) = build_command_for(&ComputerAction::PressKey { keys: "ctrl+shift+t".into() }, InputBackend::Ydotool).unwrap();
-        assert_eq!(args, vec!["key", "29:1", "42:1", "20:1", "20:0", "42:0", "29:0"]);
+        let (_, args, _) = build_command_for(
+            &ComputerAction::PressKey {
+                keys: "ctrl+shift+t".into(),
+            },
+            InputBackend::Ydotool,
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            vec!["key", "29:1", "42:1", "20:1", "20:0", "42:0", "29:0"]
+        );
     }
 
     #[test]
     fn builds_wtype_key_combinations() {
-        let (program, args, stdin) = build_command_for(&ComputerAction::PressKey { keys: "ctrl+l".into() }, InputBackend::Wlroots).unwrap();
+        let (program, args, stdin) = build_command_for(
+            &ComputerAction::PressKey {
+                keys: "ctrl+l".into(),
+            },
+            InputBackend::Wlroots,
+        )
+        .unwrap();
         assert_eq!(program, "wtype");
         assert_eq!(args, vec!["-M", "ctrl", "-k", "l", "-m", "ctrl"]);
         assert!(stdin.is_none());
-        assert!(build_command_for(&ComputerAction::PressKey { keys: "ctrl+shift+a+b".into() }, InputBackend::Wlroots).is_err());
-        assert!(build_command_for(&ComputerAction::PressKey { keys: "f13".into() }, InputBackend::Wlroots).is_err());
-        assert!(build_command_for(&ComputerAction::PressKey { keys: "enter".into() }, InputBackend::Wlroots).is_ok());
+        assert!(build_command_for(
+            &ComputerAction::PressKey {
+                keys: "ctrl+shift+a+b".into()
+            },
+            InputBackend::Wlroots
+        )
+        .is_err());
+        assert!(build_command_for(
+            &ComputerAction::PressKey { keys: "f13".into() },
+            InputBackend::Wlroots
+        )
+        .is_err());
+        assert!(build_command_for(
+            &ComputerAction::PressKey {
+                keys: "enter".into()
+            },
+            InputBackend::Wlroots
+        )
+        .is_ok());
     }
 
     #[test]
     fn reports_x11_and_missing_tools_clearly() {
         assert!(choose_input_backend(true, false, true, true, false).is_ok());
-        assert!(choose_input_backend(false, false, true, true, false).unwrap_err().contains("Wayland"));
-        assert!(choose_input_backend(true, false, false, true, false).unwrap_err().contains("wtype"));
-        assert!(choose_input_backend(true, false, true, false, false).unwrap_err().contains("wlrctl"));
+        assert!(choose_input_backend(false, false, true, true, false)
+            .unwrap_err()
+            .contains("Wayland"));
+        assert!(choose_input_backend(true, false, false, true, false)
+            .unwrap_err()
+            .contains("wtype"));
+        assert!(choose_input_backend(true, false, true, false, false)
+            .unwrap_err()
+            .contains("wlrctl"));
         // Fallback ydotool when wlrctl is missing (Hyprland without wlrctl).
-        assert_eq!(choose_input_backend(true, false, true, false, true).unwrap(), InputBackend::Ydotool);
+        assert_eq!(
+            choose_input_backend(true, false, true, false, true).unwrap(),
+            InputBackend::Ydotool
+        );
         assert!(screenshot_environment_error(true, false, false, true).is_none());
-        assert!(screenshot_environment_error(true, false, false, false).unwrap().contains("grim"));
-        assert!(screenshot_environment_error(false, false, true, true).unwrap().contains("Wayland"));
+        assert!(screenshot_environment_error(true, false, false, false)
+            .unwrap()
+            .contains("grim"));
+        assert!(screenshot_environment_error(false, false, true, true)
+            .unwrap()
+            .contains("Wayland"));
     }
 
     #[test]
     fn adapts_kde_plasma_capture_and_requires_ydotool() {
         assert!(screenshot_environment_error(true, true, true, false).is_none());
-        assert!(screenshot_environment_error(true, true, false, true).unwrap().contains("spectacle"));
-        assert_eq!(choose_input_backend(true, true, false, false, true).unwrap(), InputBackend::Ydotool);
-        assert!(choose_input_backend(true, true, false, false, false).unwrap_err().contains("ydotool"));
-        assert_eq!(screenshot_command_for(true, "/tmp/out.png"), ("spectacle".to_string(), vec!["-b".to_string(), "-n".to_string(), "-f".to_string(), "-o".to_string(), "/tmp/out.png".to_string()]));
-        assert_eq!(screenshot_command_for(false, "/tmp/out.png"), ("grim".to_string(), vec!["/tmp/out.png".to_string()]));
+        assert!(screenshot_environment_error(true, true, false, true)
+            .unwrap()
+            .contains("spectacle"));
+        assert_eq!(
+            choose_input_backend(true, true, false, false, true).unwrap(),
+            InputBackend::Ydotool
+        );
+        assert!(choose_input_backend(true, true, false, false, false)
+            .unwrap_err()
+            .contains("ydotool"));
+        assert_eq!(
+            screenshot_command_for(true, "/tmp/out.png"),
+            (
+                "spectacle".to_string(),
+                vec![
+                    "-b".to_string(),
+                    "-n".to_string(),
+                    "-f".to_string(),
+                    "-o".to_string(),
+                    "/tmp/out.png".to_string()
+                ]
+            )
+        );
+        assert_eq!(
+            screenshot_command_for(false, "/tmp/out.png"),
+            ("grim".to_string(), vec!["/tmp/out.png".to_string()])
+        );
         assert!(is_kde_plasma_from(false, "KDE:Plasma"));
         assert!(is_kde_plasma_from(false, "plasma"));
         assert!(!is_kde_plasma_from(false, "Hyprland"));
@@ -822,21 +1134,33 @@ mod tests {
         assert!(resolve_screenshot_path(&paths, Some("sub/escape.png")).is_err());
         assert!(resolve_screenshot_path(&paths, Some("/etc/passwd")).is_err());
         let absolute_ok = dir.join("ok.png").to_string_lossy().to_string();
-        assert_eq!(resolve_screenshot_path(&paths, Some(&absolute_ok)).unwrap(), dir.join("ok.png"));
+        assert_eq!(
+            resolve_screenshot_path(&paths, Some(&absolute_ok)).unwrap(),
+            dir.join("ok.png")
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn parses_hyprland_cursor_position() {
         assert_eq!(parse_cursor_position("620, 761\n"), Some((620.0, 761.0)));
-        assert_eq!(parse_cursor_position("620.5, 761.25"), Some((620.5, 761.25)));
+        assert_eq!(
+            parse_cursor_position("620.5, 761.25"),
+            Some((620.5, 761.25))
+        );
         assert_eq!(parse_cursor_position("garbage"), None);
         assert_eq!(parse_cursor_position("12"), None);
     }
 
     #[test]
     fn computer_tools_are_recognized() {
-        for tool in ["screenshot", "cursor_move", "click", "type_text", "press_key"] {
+        for tool in [
+            "screenshot",
+            "cursor_move",
+            "click",
+            "type_text",
+            "press_key",
+        ] {
             assert!(is_computer_tool(tool));
         }
         assert!(!is_computer_tool("read_file"));

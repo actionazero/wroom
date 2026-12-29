@@ -1,7 +1,7 @@
 {
   "name": "wroom",
   "productName": "Wroom",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Wroom — passerelle IA pour agents, compatible avec Muse",
   "type": "module",
@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "tauri": "tauri",
     "start": "tauri dev",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@fontsource/be-vietnam-pro": "5.3.1",
@@ -33,6 +34,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "jsdom": "^31.3.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",

@@ -7,7 +7,9 @@ use std::sync::OnceLock;
 const SERVICE: &str = "app.wroom.desktop";
 
 fn fallback_path() -> PathBuf {
-    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("wroom");
+    let base = dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("wroom");
     let _ = fs::create_dir_all(&base);
     base.join("secrets.json")
 }

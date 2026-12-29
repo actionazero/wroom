@@ -1,6 +1,7 @@
 //! Tool-calling chat completions for the agent (Ollama /api/chat and OpenAI-compatible /chat/completions).
 use crate::models::Provider;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -17,7 +18,10 @@ pub struct LlmReply {
 }
 
 fn http(timeout_s: u64) -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(timeout_s)).build().unwrap_or_else(|_| reqwest::Client::new())
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_s))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 fn norm_base(base: &str) -> String {
@@ -33,43 +37,96 @@ fn parse_args(raw: &Value) -> Value {
 }
 
 pub fn parse_openai_reply(v: &Value) -> LlmReply {
-    let msg = v.pointer("/choices/0/message").cloned().unwrap_or(Value::Null);
+    let msg = v
+        .pointer("/choices/0/message")
+        .cloned()
+        .unwrap_or(Value::Null);
     let content = match msg.get("content") {
         Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Array(arr)) => arr.iter().filter_map(|x| x.get("text").and_then(|t| t.as_str())).collect::<Vec<_>>().join("\n"),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => String::new(),
     };
     let mut tool_calls = Vec::new();
     if let Some(arr) = msg.get("tool_calls").and_then(|t| t.as_array()) {
         for (i, tc) in arr.iter().enumerate() {
-            let name = tc.pointer("/function/name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+            let name = tc
+                .pointer("/function/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_string();
             if name.is_empty() {
                 continue;
             }
-            let id = tc.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("call_{}_{}", i, uuid::Uuid::new_v4().simple().to_string().chars().take(6).collect::<String>()));
+            let id = tc
+                .get("id")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    format!(
+                        "call_{}_{}",
+                        i,
+                        uuid::Uuid::new_v4()
+                            .simple()
+                            .to_string()
+                            .chars()
+                            .take(6)
+                            .collect::<String>()
+                    )
+                });
             let arguments = parse_args(tc.pointer("/function/arguments").unwrap_or(&Value::Null));
-            tool_calls.push(ToolCall { id, name, arguments });
+            tool_calls.push(ToolCall {
+                id,
+                name,
+                arguments,
+            });
         }
     }
-    LlmReply { content, tool_calls }
+    LlmReply {
+        content,
+        tool_calls,
+    }
 }
 
 pub fn parse_ollama_reply(v: &Value) -> LlmReply {
     let msg = v.get("message").cloned().unwrap_or(Value::Null);
-    let content = msg.get("content").and_then(|c| c.as_str()).unwrap_or("").trim().to_string();
+    let content = msg
+        .get("content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let mut tool_calls = Vec::new();
     if let Some(arr) = msg.get("tool_calls").and_then(|t| t.as_array()) {
         for (i, tc) in arr.iter().enumerate() {
-            let name = tc.pointer("/function/name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+            let name = tc
+                .pointer("/function/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_string();
             if name.is_empty() {
                 continue;
             }
             let arguments = parse_args(tc.pointer("/function/arguments").unwrap_or(&Value::Null));
-            let id = tc.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("call_ollama_{i}"));
-            tool_calls.push(ToolCall { id, name, arguments });
+            let id = tc
+                .get("id")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("call_ollama_{i}"));
+            tool_calls.push(ToolCall {
+                id,
+                name,
+                arguments,
+            });
         }
     }
-    LlmReply { content, tool_calls }
+    LlmReply {
+        content,
+        tool_calls,
+    }
 }
 
 fn to_openai_messages(messages: &[Value]) -> Vec<Value> {
@@ -149,29 +206,58 @@ fn to_ollama_messages(messages: &[Value]) -> Vec<Value> {
 }
 
 fn error_text(v: &Value) -> String {
-    v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()).or_else(|| v.get("error").and_then(|e| e.as_str())).or_else(|| v.get("message").and_then(|m| m.as_str())).unwrap_or("erreur").to_string()
+    v.get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .or_else(|| v.get("error").and_then(|e| e.as_str()))
+        .or_else(|| v.get("message").and_then(|m| m.as_str()))
+        .unwrap_or("erreur")
+        .to_string()
 }
 
-async fn call_ollama(p: &Provider, model: &str, messages: &[Value], tools: &[Value]) -> Result<LlmReply, String> {
+async fn call_ollama(
+    p: &Provider,
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+) -> Result<LlmReply, String> {
     let url = format!("{}/api/chat", norm_base(&p.base_url));
-    let mut body = json!({"model": model, "messages": to_ollama_messages(messages), "stream": false});
+    let mut body =
+        json!({"model": model, "messages": to_ollama_messages(messages), "stream": false});
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    let resp = http(240).post(&url).json(&body).send().await.map_err(|e| format!("{} : {}", p.label, e))?;
+    let resp = http(240)
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("{} : {}", p.label, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        return Err(format!("{} ({}) : {}", p.label, status.as_u16(), crate::sandbox::truncate_chars(&error_text(&v), 180)));
+        return Err(format!(
+            "{} ({}) : {}",
+            p.label,
+            status.as_u16(),
+            crate::sandbox::truncate_chars(&error_text(&v), 180)
+        ));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
     Ok(parse_ollama_reply(&v))
 }
 
-async fn call_openai(p: &Provider, model: &str, messages: &[Value], tools: &[Value]) -> Result<LlmReply, String> {
+async fn call_openai(
+    p: &Provider,
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+) -> Result<LlmReply, String> {
     let url = format!("{}/chat/completions", norm_base(&p.base_url));
-    let mut body = json!({"model": model, "messages": to_openai_messages(messages), "stream": false});
+    let mut body =
+        json!({"model": model, "messages": to_openai_messages(messages), "stream": false});
     if !tools.is_empty() {
         body["tools"] = json!(tools);
         body["tool_choice"] = json!("auto");
@@ -180,20 +266,35 @@ async fn call_openai(p: &Provider, model: &str, messages: &[Value], tools: &[Val
     if !p.api_key.is_empty() {
         rb = rb.bearer_auth(&p.api_key);
     }
-    let resp = rb.send().await.map_err(|e| format!("{} : {}", p.label, e))?;
+    let resp = rb
+        .send()
+        .await
+        .map_err(|e| format!("{} : {}", p.label, e))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        return Err(format!("{} ({}) : {}", p.label, status.as_u16(), crate::sandbox::truncate_chars(&error_text(&v), 180)));
+        return Err(format!(
+            "{} ({}) : {}",
+            p.label,
+            status.as_u16(),
+            crate::sandbox::truncate_chars(&error_text(&v), 180)
+        ));
     }
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
     Ok(parse_openai_reply(&v))
 }
 
 /// Calls the requested provider/model or falls back through the chat provider order.
 /// Returns the reply plus the provider label and model actually used.
-pub async fn chat_with_tools(providers: &[Provider], provider_id: Option<&str>, model: Option<&str>, messages: &[Value], tools: &[Value]) -> Result<(LlmReply, String, String), String> {
+pub async fn chat_with_tools(
+    providers: &[Provider],
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    messages: &[Value],
+    tools: &[Value],
+) -> Result<(LlmReply, String, String), String> {
     let mut candidates: Vec<&Provider> = Vec::new();
     if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
         if let Some(p) = providers.iter().find(|p| p.id == pid) {
@@ -206,34 +307,398 @@ pub async fn chat_with_tools(providers: &[Provider], provider_id: Option<&str>, 
         }
     }
     if candidates.is_empty() {
-        return Err("Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into());
+        return Err(
+            "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into(),
+        );
     }
     let mut errors = Vec::new();
     for p in candidates {
-        let use_model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| p.chat_model.clone());
+        let use_model = model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| p.chat_model.clone());
         if use_model.trim().is_empty() {
             continue;
         }
-        let r = if p.kind == "ollama" { call_ollama(p, &use_model, messages, tools).await } else { call_openai(p, &use_model, messages, tools).await };
+        let r = if p.kind == "ollama" {
+            call_ollama(p, &use_model, messages, tools).await
+        } else {
+            call_openai(p, &use_model, messages, tools).await
+        };
         match r {
             Ok(reply) => return Ok((reply, p.label.clone(), use_model)),
             Err(e) => errors.push(e),
         }
     }
-    Err(format!("Aucun fournisseur n'a pu répondre : {}", errors.join(" · ")))
+    Err(format!(
+        "Aucun fournisseur n'a pu répondre : {}",
+        errors.join(" · ")
+    ))
 }
 
 /// Local embeddings via Ollama (`/api/embeddings`), best-effort.
 pub async fn embed(providers: &[Provider], model: &str, text: &str) -> Option<Vec<f32>> {
-    let p = providers.iter().find(|p| p.kind == "ollama" && p.enabled && !p.base_url.trim().is_empty())?;
+    let p = providers
+        .iter()
+        .find(|p| p.kind == "ollama" && p.enabled && !p.base_url.trim().is_empty())?;
     let url = format!("{}/api/embeddings", norm_base(&p.base_url));
-    let resp = http(30).post(&url).json(&json!({"model": model, "prompt": text})).send().await.ok()?;
+    let resp = http(30)
+        .post(&url)
+        .json(&json!({"model": model, "prompt": text}))
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
     let v: Value = resp.json().await.ok()?;
     let arr = v.get("embedding")?.as_array()?;
-    Some(arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect())
+    Some(
+        arr.iter()
+            .filter_map(|x| x.as_f64().map(|f| f as f32))
+            .collect(),
+    )
+}
+
+/// Accumulates an OpenAI streaming chunk (`choices[0].delta`) into content and tool-call builders (by index).
+pub fn openai_stream_chunk(
+    v: &Value,
+    content: &mut String,
+    calls: &mut BTreeMap<usize, (String, String, String)>,
+) -> Option<String> {
+    let delta = v.pointer("/choices/0/delta")?;
+    let mut out = String::new();
+    if let Some(c) = delta.get("content") {
+        let piece = match c {
+            Value::String(s) => s.clone(),
+            Value::Array(arr) => arr
+                .iter()
+                .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join(""),
+            _ => String::new(),
+        };
+        if !piece.is_empty() {
+            content.push_str(&piece);
+            out.push_str(&piece);
+        }
+    }
+    if let Some(arr) = delta.get("tool_calls").and_then(|t| t.as_array()) {
+        for (pos, tc) in arr.iter().enumerate() {
+            let idx = tc
+                .get("index")
+                .and_then(|i| i.as_u64())
+                .map(|i| i as usize)
+                .unwrap_or(pos);
+            let entry = calls.entry(idx).or_default();
+            if let Some(id) = tc
+                .get("id")
+                .and_then(|i| i.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                entry.0 = id.to_string();
+            }
+            if let Some(name) = tc
+                .pointer("/function/name")
+                .and_then(|n| n.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                if entry.1.is_empty() {
+                    entry.1 = name.to_string();
+                } else {
+                    entry.1.push_str(name);
+                }
+            }
+            if let Some(args) = tc.pointer("/function/arguments").and_then(|a| a.as_str()) {
+                entry.2.push_str(args);
+            }
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+pub fn openai_stream_reply(
+    content: String,
+    calls: BTreeMap<usize, (String, String, String)>,
+) -> LlmReply {
+    let tool_calls = calls
+        .into_values()
+        .filter(|(_, name, _)| !name.is_empty())
+        .enumerate()
+        .map(|(i, (id, name, args))| ToolCall {
+            id: if id.is_empty() {
+                format!("call_stream_{i}")
+            } else {
+                id
+            },
+            name,
+            arguments: serde_json::from_str::<Value>(&args).unwrap_or_else(|_| json!({})),
+        })
+        .collect();
+    LlmReply {
+        content: content.trim().to_string(),
+        tool_calls,
+    }
+}
+
+/// Accumulates one Ollama NDJSON streaming line into content and tool calls.
+pub fn ollama_stream_line(
+    v: &Value,
+    content: &mut String,
+    calls: &mut Vec<ToolCall>,
+) -> Option<String> {
+    let msg = v.get("message")?;
+    let mut out = String::new();
+    if let Some(c) = msg.get("content").and_then(|c| c.as_str()) {
+        if !c.is_empty() {
+            content.push_str(c);
+            out.push_str(c);
+        }
+    }
+    if let Some(arr) = msg.get("tool_calls").and_then(|t| t.as_array()) {
+        for (i, tc) in arr.iter().enumerate() {
+            let name = tc
+                .pointer("/function/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let arguments = parse_args(tc.pointer("/function/arguments").unwrap_or(&Value::Null));
+            let id = tc
+                .get("id")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("call_ollama_{i}"));
+            calls.push(ToolCall {
+                id,
+                name,
+                arguments,
+            });
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+async fn call_ollama_stream(
+    p: &Provider,
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+) -> Result<LlmReply, String> {
+    use futures_util::StreamExt;
+    let url = format!("{}/api/chat", norm_base(&p.base_url));
+    let mut body =
+        json!({"model": model, "messages": to_ollama_messages(messages), "stream": true});
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
+    let resp = http(240)
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("{} : {}", p.label, e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        return Err(format!(
+            "{} ({}) : {}",
+            p.label,
+            status.as_u16(),
+            crate::sandbox::truncate_chars(&error_text(&v), 180)
+        ));
+    }
+    let mut content = String::new();
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("{} : flux interrompu ({e})", p.label))?;
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find('\n') {
+            let line: String = buf.drain(..=pos).collect();
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                if let Some(err) = v.get("error") {
+                    return Err(format!(
+                        "{} : {}",
+                        p.label,
+                        error_text(&v.get("error").cloned().unwrap_or(Value::Null))
+                    )
+                    .replace("\"", "")
+                    .replace("{}", &err.to_string()));
+                }
+                if let Some(delta) = ollama_stream_line(&v, &mut content, &mut calls) {
+                    on_delta(&delta);
+                }
+            }
+        }
+    }
+    let tail = buf.trim();
+    if !tail.is_empty() {
+        if let Ok(v) = serde_json::from_str::<Value>(tail) {
+            if let Some(delta) = ollama_stream_line(&v, &mut content, &mut calls) {
+                on_delta(&delta);
+            }
+            let reply = LlmReply {
+                content: content.trim().to_string(),
+                tool_calls: calls,
+            };
+            return Ok(reply);
+        }
+    }
+    if content.is_empty() && calls.is_empty() {
+        return Err(format!("{} : réponse vide", p.label));
+    }
+    Ok(LlmReply {
+        content: content.trim().to_string(),
+        tool_calls: calls,
+    })
+}
+
+async fn call_openai_stream(
+    p: &Provider,
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+) -> Result<LlmReply, String> {
+    use futures_util::StreamExt;
+    let url = format!("{}/chat/completions", norm_base(&p.base_url));
+    let mut body =
+        json!({"model": model, "messages": to_openai_messages(messages), "stream": true});
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+        body["tool_choice"] = json!("auto");
+    }
+    let mut rb = http(240).post(&url).json(&body);
+    if !p.api_key.is_empty() {
+        rb = rb.bearer_auth(&p.api_key);
+    }
+    let resp = rb
+        .send()
+        .await
+        .map_err(|e| format!("{} : {}", p.label, e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        return Err(format!(
+            "{} ({}) : {}",
+            p.label,
+            status.as_u16(),
+            crate::sandbox::truncate_chars(&error_text(&v), 180)
+        ));
+    }
+    let mut content = String::new();
+    let mut calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    let mut saw_sse = false;
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("{} : flux interrompu ({e})", p.label))?;
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find('\n') {
+            let line: String = buf.drain(..=pos).collect();
+            let line = line.trim();
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data == "[DONE]" || data.is_empty() {
+                    continue;
+                }
+                saw_sse = true;
+                if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    if let Some(err) = v.get("error") {
+                        return Err(format!(
+                            "{} : {}",
+                            p.label,
+                            err.get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("erreur de flux")
+                        ));
+                    }
+                    if let Some(delta) = openai_stream_chunk(&v, &mut content, &mut calls) {
+                        on_delta(&delta);
+                    }
+                }
+            }
+        }
+    }
+    if !saw_sse {
+        let full: Value = serde_json::from_str(buf.trim())
+            .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+        return Ok(parse_openai_reply(&full));
+    }
+    let reply = openai_stream_reply(content, calls);
+    if reply.content.is_empty() && reply.tool_calls.is_empty() {
+        return Err(format!("{} : réponse vide", p.label));
+    }
+    Ok(reply)
+}
+
+/// Streaming variant of `chat_with_tools`: invokes `on_delta` for each text fragment.
+pub async fn chat_with_tools_stream(
+    providers: &[Provider],
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    messages: &[Value],
+    tools: &[Value],
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(LlmReply, String, String), String> {
+    let mut candidates: Vec<&Provider> = Vec::new();
+    if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
+        if let Some(p) = providers.iter().find(|p| p.id == pid) {
+            candidates.push(p);
+        }
+    }
+    for p in crate::engine::chat_order(providers) {
+        if !candidates.iter().any(|c| c.id == p.id) {
+            candidates.push(p);
+        }
+    }
+    if candidates.is_empty() {
+        return Err(
+            "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into(),
+        );
+    }
+    let mut errors = Vec::new();
+    for p in candidates {
+        let use_model = model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| p.chat_model.clone());
+        if use_model.trim().is_empty() {
+            continue;
+        }
+        let r = if p.kind == "ollama" {
+            call_ollama_stream(p, &use_model, messages, tools, on_delta).await
+        } else {
+            call_openai_stream(p, &use_model, messages, tools, on_delta).await
+        };
+        match r {
+            Ok(reply) => return Ok((reply, p.label.clone(), use_model)),
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(format!(
+        "Aucun fournisseur n'a pu répondre : {}",
+        errors.join(" · ")
+    ))
 }
 
 pub fn tool_to_openai(spec: &Value) -> Value {
@@ -276,6 +741,71 @@ mod tests {
     }
 
     #[test]
+    fn parses_openai_stream_chunks() {
+        let mut content = String::new();
+        let mut calls = BTreeMap::new();
+        let d1 = openai_stream_chunk(
+            &json!({"choices":[{"delta":{"content":"Bon"}}]}),
+            &mut content,
+            &mut calls,
+        );
+        let d2 = openai_stream_chunk(
+            &json!({"choices":[{"delta":{"content":"jour"}}]}),
+            &mut content,
+            &mut calls,
+        );
+        assert_eq!(d1.as_deref(), Some("Bon"));
+        assert_eq!(d2.as_deref(), Some("jour"));
+        let _ = openai_stream_chunk(
+            &json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\"pa"}}]}}]}),
+            &mut content,
+            &mut calls,
+        );
+        let _ = openai_stream_chunk(
+            &json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a.txt\"}"}}]}}]}),
+            &mut content,
+            &mut calls,
+        );
+        let reply = openai_stream_reply(content, calls);
+        assert_eq!(reply.content, "Bonjour");
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.tool_calls[0].name, "read_file");
+        assert_eq!(reply.tool_calls[0].arguments["path"], "a.txt");
+    }
+
+    #[test]
+    fn parses_ollama_stream_lines() {
+        let mut content = String::new();
+        let mut calls = Vec::new();
+        assert_eq!(
+            ollama_stream_line(
+                &json!({"message":{"content":"Salut"}}),
+                &mut content,
+                &mut calls
+            )
+            .as_deref(),
+            Some("Salut")
+        );
+        assert_eq!(
+            ollama_stream_line(
+                &json!({"message":{"content":" !"}}),
+                &mut content,
+                &mut calls
+            )
+            .as_deref(),
+            Some(" !")
+        );
+        assert_eq!(content, "Salut !");
+        let _ = ollama_stream_line(
+            &json!({"message":{"content":"","tool_calls":[{"function":{"name":"list_files","arguments":{"path":""}}}]}}),
+            &mut content,
+            &mut calls,
+        );
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "list_files");
+    }
+
+    #[test]
     fn converts_messages_for_both_providers() {
         let msgs = vec![
             json!({"role": "user", "content": "salut"}),
@@ -288,7 +818,9 @@ mod tests {
         let ol = to_ollama_messages(&msgs);
         assert_eq!(ol[1]["tool_calls"][0]["function"]["arguments"]["x"], 1);
         assert_eq!(ol[2]["tool_name"], "t");
-        let spec = tool_to_openai(&json!({"name": "x", "description": "d", "inputSchema": {"type": "object"}}));
+        let spec = tool_to_openai(
+            &json!({"name": "x", "description": "d", "inputSchema": {"type": "object"}}),
+        );
         assert_eq!(spec["function"]["name"], "x");
     }
 }

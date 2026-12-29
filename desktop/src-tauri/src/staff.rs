@@ -6,7 +6,16 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 
-const HOME_FILES: [&str; 8] = ["IDENTITY.md", "SOUL.md", "MEMORY.md", "USER.md", "AGENTS.md", "TOOLS.md", "HEARTBEAT.md", "PROACTIVE_PREFERENCES.md"];
+const HOME_FILES: [&str; 8] = [
+    "IDENTITY.md",
+    "SOUL.md",
+    "MEMORY.md",
+    "USER.md",
+    "AGENTS.md",
+    "TOOLS.md",
+    "HEARTBEAT.md",
+    "PROACTIVE_PREFERENCES.md",
+];
 const CARD_FILES: [&str; 3] = ["IDENTITY.md", "SOUL.md", "MEMORY.md"];
 const HANDLE_FALLBACK: &str = "nhan-vien";
 
@@ -18,16 +27,28 @@ fn slugify(name: &str) -> String {
         .map(|c| {
             // Map common accented Vietnamese/Latin letters to ASCII base letters.
             match c {
-                'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ' | 'ắ' | 'ặ' | 'ẳ' | 'ẵ' => 'a',
-                'À' | 'Á' | 'Ạ' | 'Ả' | 'Ã' | 'Â' | 'Ầ' | 'Ấ' | 'Ậ' | 'Ẩ' | 'Ẫ' | 'Ă' | 'Ằ' | 'Ắ' | 'Ặ' | 'Ẳ' | 'Ẵ' => 'a',
-                'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' => 'e',
-                'È' | 'É' | 'Ẹ' | 'Ẻ' | 'Ẽ' | 'Ê' | 'Ề' | 'Ế' | 'Ệ' | 'Ể' | 'Ễ' => 'e',
+                'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ'
+                | 'ắ' | 'ặ' | 'ẳ' | 'ẵ' => 'a',
+                'À' | 'Á' | 'Ạ' | 'Ả' | 'Ã' | 'Â' | 'Ầ' | 'Ấ' | 'Ậ' | 'Ẩ' | 'Ẫ' | 'Ă' | 'Ằ'
+                | 'Ắ' | 'Ặ' | 'Ẳ' | 'Ẵ' => 'a',
+                'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' => {
+                    'e'
+                }
+                'È' | 'É' | 'Ẹ' | 'Ẻ' | 'Ẽ' | 'Ê' | 'Ề' | 'Ế' | 'Ệ' | 'Ể' | 'Ễ' => {
+                    'e'
+                }
                 'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' => 'i',
                 'Ì' | 'Í' | 'Ị' | 'Ỉ' | 'Ĩ' => 'i',
-                'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ' | 'ớ' | 'ợ' | 'ở' | 'ỡ' => 'o',
-                'Ò' | 'Ó' | 'Ọ' | 'Ỏ' | 'Õ' | 'Ô' | 'Ồ' | 'Ố' | 'Ộ' | 'Ổ' | 'Ỗ' | 'Ơ' | 'Ờ' | 'Ớ' | 'Ợ' | 'Ở' | 'Ỡ' => 'o',
-                'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' => 'u',
-                'Ù' | 'Ú' | 'Ụ' | 'Ủ' | 'Ũ' | 'Ư' | 'Ừ' | 'Ứ' | 'Ự' | 'Ử' | 'Ữ' => 'u',
+                'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ'
+                | 'ớ' | 'ợ' | 'ở' | 'ỡ' => 'o',
+                'Ò' | 'Ó' | 'Ọ' | 'Ỏ' | 'Õ' | 'Ô' | 'Ồ' | 'Ố' | 'Ộ' | 'Ổ' | 'Ỗ' | 'Ơ' | 'Ờ'
+                | 'Ớ' | 'Ợ' | 'Ở' | 'Ỡ' => 'o',
+                'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' => {
+                    'u'
+                }
+                'Ù' | 'Ú' | 'Ụ' | 'Ủ' | 'Ũ' | 'Ư' | 'Ừ' | 'Ứ' | 'Ự' | 'Ử' | 'Ữ' => {
+                    'u'
+                }
                 'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
                 'Ỳ' | 'Ý' | 'Ỵ' | 'Ỷ' | 'Ỹ' => 'y',
                 c => c.to_ascii_lowercase(),
@@ -82,11 +103,18 @@ fn make_handle(name: &str, taken: &[String]) -> String {
 }
 
 fn norm_name(s: &str) -> String {
-    s.trim().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    s.trim()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn find_emp<'a>(db: &'a Db, id: &str) -> Result<&'a EmployeeRec, CmdError> {
-    db.employees.iter().find(|e| e.id == id).ok_or_else(|| CmdError::not_found("Không còn nhân viên này"))
+    db.employees
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| CmdError::not_found("Không còn nhân viên này"))
 }
 
 fn snapshot_info(s: &EmployeeSnapshot) -> Value {
@@ -114,7 +142,16 @@ fn file_views(paths: &AppPaths, id: &str) -> Vec<Value> {
         .collect()
 }
 
-fn make_employee_snapshot(db: &mut Db, paths: &AppPaths, employee_id: &str, kind: &str, reason: &str, account_id: Option<String>, account_alias: Option<String>, swap_id: Option<String>) -> EmployeeSnapshot {
+fn make_employee_snapshot(
+    db: &mut Db,
+    paths: &AppPaths,
+    employee_id: &str,
+    kind: &str,
+    reason: &str,
+    account_id: Option<String>,
+    account_alias: Option<String>,
+    swap_id: Option<String>,
+) -> EmployeeSnapshot {
     let files = list_employee_files(paths, employee_id);
     let snap_id = new_id("snp_", 12);
     let dir = paths.employee_snapshots_dir(employee_id).join(&snap_id);
@@ -147,7 +184,12 @@ fn make_employee_snapshot(db: &mut Db, paths: &AppPaths, employee_id: &str, kind
     snap
 }
 
-fn emit_employee(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, e: &EmployeeRec) -> Value {
+fn emit_employee(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    e: &EmployeeRec,
+) -> Value {
     let v = employee_view(db, paths, e);
     let mut payload = v.clone();
     if let Some(o) = payload.as_object_mut() {
@@ -161,7 +203,11 @@ pub fn cmd_employee_detail(db: &Db, paths: &AppPaths, input: &Value) -> Result<V
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?;
     let files = file_views(paths, &id);
-    let mut snapshots: Vec<&EmployeeSnapshot> = db.snapshots.iter().filter(|s| s.employee_id == id).collect();
+    let mut snapshots: Vec<&EmployeeSnapshot> = db
+        .snapshots
+        .iter()
+        .filter(|s| s.employee_id == id)
+        .collect();
     snapshots.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     let swaps: Vec<&SwapRec> = db.swaps.iter().filter(|s| s.employee_id == id).collect();
     let cards: Vec<Value> = CARD_FILES
@@ -187,9 +233,18 @@ pub fn cmd_employee_detail(db: &Db, paths: &AppPaths, input: &Value) -> Result<V
     }))
 }
 
-pub fn cmd_employee_create(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_create(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let raw_name = get_s(input, "name");
-    let name = raw_name.trim().split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = raw_name
+        .trim()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if name.is_empty() {
         return Err(CmdError::validation("Nhập tên nhân viên"));
     }
@@ -204,12 +259,27 @@ pub fn cmd_employee_create(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
     if desc.chars().count() > 280 {
         return Err(CmdError::validation("Mô tả tối đa 280 ký tự"));
     }
-    let avatar = input.get("avatar").and_then(|v| v.as_i64()).unwrap_or(0).clamp(0, 7);
+    let avatar = input
+        .get("avatar")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(0, 7);
     let account_id = get_opt_s(input, "accountId");
     if let Some(aid) = &account_id {
-        let acc = db.accounts.iter().find(|a| &a.id == aid).ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
-        if db.employees.iter().any(|e| e.account_id.as_deref() == Some(aid.as_str())) {
-            return Err(CmdError::new(format!("Tài khoản {} đã gắn với nhân viên khác", acc.alias), "busy"));
+        let acc = db
+            .accounts
+            .iter()
+            .find(|a| &a.id == aid)
+            .ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
+        if db
+            .employees
+            .iter()
+            .any(|e| e.account_id.as_deref() == Some(aid.as_str()))
+        {
+            return Err(CmdError::new(
+                format!("Tài khoản {} đã gắn với nhân viên khác", acc.alias),
+                "busy",
+            ));
         }
     }
     let taken: Vec<String> = db.employees.iter().map(|e| e.handle.clone()).collect();
@@ -238,12 +308,21 @@ pub fn cmd_employee_create(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
     Ok(emit_employee(db, events, paths, &e))
 }
 
-pub fn cmd_employee_update(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_update(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let existing = find_emp(db, &id)?.clone();
     let mut e = existing.clone();
     if let Some(name_raw) = get_opt_s(input, "name") {
-        let name = name_raw.trim().split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = name_raw
+            .trim()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         if name.is_empty() {
             return Err(CmdError::validation("Nhập tên nhân viên"));
         }
@@ -251,15 +330,27 @@ pub fn cmd_employee_update(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
             return Err(CmdError::validation("Tên tối đa 60 ký tự"));
         }
         let nk = norm_name(&name);
-        if db.employees.iter().any(|x| x.id != id && norm_name(&x.name) == nk) {
+        if db
+            .employees
+            .iter()
+            .any(|x| x.id != id && norm_name(&x.name) == nk)
+        {
             return Err(CmdError::validation("Tên đã có"));
         }
         e.name = name;
     }
     if let Some(h) = get_opt_s(input, "handle") {
         let h = h.trim().to_string();
-        if !(2..=40).contains(&h.len()) || !h.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') || h.starts_with('-') || h.ends_with('-') {
-            return Err(CmdError::validation("Tên gọi chỉ gồm chữ thường không dấu, số và gạch nối"));
+        if !(2..=40).contains(&h.len())
+            || !h
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            || h.starts_with('-')
+            || h.ends_with('-')
+        {
+            return Err(CmdError::validation(
+                "Tên gọi chỉ gồm chữ thường không dấu, số và gạch nối",
+            ));
         }
         if db.employees.iter().any(|x| x.id != id && x.handle == h) {
             return Err(CmdError::validation("Tên gọi đã có"));
@@ -291,7 +382,12 @@ pub fn cmd_employee_update(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
     Ok(emit_employee(db, events, paths, &e))
 }
 
-pub fn cmd_employee_remove(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_remove(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?.clone();
     if get_s(input, "confirmName") != e.name {
@@ -299,7 +395,16 @@ pub fn cmd_employee_remove(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
     }
     let now = now_ms();
     // Cancel open tasks.
-    let open: Vec<usize> = db.tasks.iter().enumerate().filter(|(_, t)| t.employee_id == id && matches!(t.state.as_str(), "queued" | "running" | "waiting_account")).map(|(i, _)| i).collect();
+    let open: Vec<usize> = db
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            t.employee_id == id
+                && matches!(t.state.as_str(), "queued" | "running" | "waiting_account")
+        })
+        .map(|(i, _)| i)
+        .collect();
     for i in open {
         db.tasks[i].state = "cancelled".into();
         db.tasks[i].ended_at = Some(now);
@@ -308,7 +413,12 @@ pub fn cmd_employee_remove(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
         let tc = db.tasks[i].clone();
         let rev = db.bump();
         let _ = rev;
-        emit(db, events, "task", serde_json::to_value(&tc).unwrap_or(json!({})));
+        emit(
+            db,
+            events,
+            "task",
+            serde_json::to_value(&tc).unwrap_or(json!({})),
+        );
     }
     db.employees.retain(|x| x.id != id);
     db.snapshots.retain(|s| s.employee_id != id);
@@ -318,10 +428,19 @@ pub fn cmd_employee_remove(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
     Ok(Value::Null)
 }
 
-pub fn cmd_employee_detach(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_detach(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     {
-        let idx = db.employees.iter().position(|e| e.id == id).ok_or_else(|| CmdError::not_found("Không còn nhân viên này"))?;
+        let idx = db
+            .employees
+            .iter()
+            .position(|e| e.id == id)
+            .ok_or_else(|| CmdError::not_found("Không còn nhân viên này"))?;
         db.employees[idx].account_id = None;
         db.employees[idx].updated_at = now_ms();
         let rev = db.rev + 1;
@@ -331,11 +450,29 @@ pub fn cmd_employee_detach(db: &mut Db, events: &mut Vec<EventItem>, paths: &App
     Ok(emit_employee(db, events, paths, &e))
 }
 
-pub fn cmd_employee_sync(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_sync(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?.clone();
-    let account_alias = e.account_id.as_ref().and_then(|a| db.accounts.iter().find(|x| &x.id == a)).map(|a| a.alias.clone());
-    make_employee_snapshot(db, paths, &id, "profile", "Sao lưu", e.account_id.clone(), account_alias, None);
+    let account_alias = e
+        .account_id
+        .as_ref()
+        .and_then(|a| db.accounts.iter().find(|x| &x.id == a))
+        .map(|a| a.alias.clone());
+    make_employee_snapshot(
+        db,
+        paths,
+        &id,
+        "profile",
+        "Sao lưu",
+        e.account_id.clone(),
+        account_alias,
+        None,
+    );
     let idx = db.employees.iter().position(|x| x.id == id).unwrap();
     db.employees[idx].synced_at = Some(now_ms());
     db.employees[idx].updated_at = now_ms();
@@ -361,20 +498,35 @@ pub fn cmd_employee_read_file(db: &Db, paths: &AppPaths, input: &Value) -> Resul
     }))
 }
 
-pub fn cmd_employee_write_file(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_write_file(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?.clone();
     let path = get_s(input, "path");
     let rel = safe_rel_path(&path)?;
     let group = profile_group(&rel).ok_or_else(|| CmdError::validation("Tệp ngoài hồ sơ"))?;
     if group == "config" {
-        return Err(CmdError::validation("Tệp thiết lập chỉ được sao lưu, không sửa"));
+        return Err(CmdError::validation(
+            "Tệp thiết lập chỉ được sao lưu, không sửa",
+        ));
     }
     if input.get("baseSha256").is_some() {
-        let current = read_employee_file(paths, &id, &rel).ok().map(|b| sha256_hex(&b));
-        let base = input.get("baseSha256").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let current = read_employee_file(paths, &id, &rel)
+            .ok()
+            .map(|b| sha256_hex(&b));
+        let base = input
+            .get("baseSha256")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         if current != base {
-            return Err(CmdError::new("Tệp đã đổi từ lúc mở — tải lại bản mới rồi sửa tiếp", "conflict"));
+            return Err(CmdError::new(
+                "Tệp đã đổi từ lúc mở — tải lại bản mới rồi sửa tiếp",
+                "conflict",
+            ));
         }
     }
     let text = get_s(input, "text");
@@ -384,8 +536,21 @@ pub fn cmd_employee_write_file(db: &mut Db, events: &mut Vec<EventItem>, paths: 
     }
     write_employee_file_bytes(paths, &id, &rel, bytes)?;
     let now = now_ms();
-    let account_alias = e.account_id.as_ref().and_then(|a| db.accounts.iter().find(|x| &x.id == a)).map(|a| a.alias.clone());
-    make_employee_snapshot(db, paths, &id, "profile", "Sửa tệp", e.account_id.clone(), account_alias, None);
+    let account_alias = e
+        .account_id
+        .as_ref()
+        .and_then(|a| db.accounts.iter().find(|x| &x.id == a))
+        .map(|a| a.alias.clone());
+    make_employee_snapshot(
+        db,
+        paths,
+        &id,
+        "profile",
+        "Sửa tệp",
+        e.account_id.clone(),
+        account_alias,
+        None,
+    );
     {
         let idx = db.employees.iter().position(|x| x.id == id).unwrap();
         db.employees[idx].synced_at = Some(now);
@@ -402,13 +567,36 @@ pub fn cmd_employee_write_file(db: &mut Db, events: &mut Vec<EventItem>, paths: 
     }))
 }
 
-pub fn cmd_employee_restore(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_restore(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?.clone();
     let snap_id = get_s(input, "snapshotId");
-    let snap = db.snapshots.iter().find(|s| s.id == snap_id && s.employee_id == id).cloned().ok_or_else(|| CmdError::not_found("Không còn bản sao lưu này"))?;
-    let account_alias = e.account_id.as_ref().and_then(|a| db.accounts.iter().find(|x| &x.id == a)).map(|a| a.alias.clone());
-    make_employee_snapshot(db, paths, &id, "profile", "Trước khi khôi phục", e.account_id.clone(), account_alias, None);
+    let snap = db
+        .snapshots
+        .iter()
+        .find(|s| s.id == snap_id && s.employee_id == id)
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Không còn bản sao lưu này"))?;
+    let account_alias = e
+        .account_id
+        .as_ref()
+        .and_then(|a| db.accounts.iter().find(|x| &x.id == a))
+        .map(|a| a.alias.clone());
+    make_employee_snapshot(
+        db,
+        paths,
+        &id,
+        "profile",
+        "Trước khi khôi phục",
+        e.account_id.clone(),
+        account_alias,
+        None,
+    );
     let files_root = paths.employee_files_dir(&id);
     // Remove current restorable files.
     for f in list_employee_files(paths, &id) {
@@ -441,19 +629,36 @@ pub fn cmd_employee_restore(db: &mut Db, events: &mut Vec<EventItem>, paths: &Ap
     Ok(v)
 }
 
-pub fn cmd_employee_export_zip(db: &mut Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_export_zip(
+    db: &mut Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?.clone();
     let file_name = format!("{}-wroom-employee.zip", e.handle);
     let files = list_employee_files(paths, &id);
-    let Some(dest) = rfd::FileDialog::new().set_file_name(&file_name).add_filter("ZIP", &["zip"]).save_file() else {
-        return Ok(json!({"saved": false, "fileName": file_name, "files": files.iter().filter(|f| profile_group(&f.path) != Some("config")).count(), "ageMs": null}));
+    let Some(dest) = rfd::FileDialog::new()
+        .set_file_name(&file_name)
+        .add_filter("ZIP", &["zip"])
+        .save_file()
+    else {
+        return Ok(
+            json!({"saved": false, "fileName": file_name, "files": files.iter().filter(|f| profile_group(&f.path) != Some("config")).count(), "ageMs": null}),
+        );
     };
-    let file = fs::File::create(&dest).map_err(|err| CmdError::new(format!("Không ghi được tệp ZIP vào thư mục đã chọn: {err}"), "io"))?;
+    let file = fs::File::create(&dest).map_err(|err| {
+        CmdError::new(
+            format!("Không ghi được tệp ZIP vào thư mục đã chọn: {err}"),
+            "io",
+        )
+    })?;
     let mut zipw = zip::ZipWriter::new(file);
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
     let meta = json!({"name": e.name, "handle": e.handle, "description": e.description, "avatar": e.avatar});
-    zipw.start_file("wroom/employee.json", opts).map_err(|err| CmdError::internal(err.to_string()))?;
+    zipw.start_file("wroom/employee.json", opts)
+        .map_err(|err| CmdError::internal(err.to_string()))?;
     let _ = zipw.write_all(meta.to_string().as_bytes());
     let mut count = 0;
     for f in &files {
@@ -461,24 +666,40 @@ pub fn cmd_employee_export_zip(db: &mut Db, paths: &AppPaths, input: &Value) -> 
             continue;
         }
         if let Ok(bytes) = read_employee_file(paths, &id, &f.path) {
-            zipw.start_file(format!("wroom/files/{}", f.path), opts).map_err(|err| CmdError::internal(err.to_string()))?;
+            zipw.start_file(format!("wroom/files/{}", f.path), opts)
+                .map_err(|err| CmdError::internal(err.to_string()))?;
             let _ = zipw.write_all(&bytes);
             count += 1;
         }
     }
-    zipw.finish().map_err(|err| CmdError::internal(err.to_string()))?;
+    zipw.finish()
+        .map_err(|err| CmdError::internal(err.to_string()))?;
     let _ = db;
     Ok(json!({"saved": true, "fileName": file_name, "files": count, "ageMs": null}))
 }
 
-pub fn cmd_employee_import_zip(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
-    let Some(src) = rfd::FileDialog::new().add_filter("ZIP", &["zip"]).pick_file() else { return Ok(Value::Null) };
-    let file = fs::File::open(&src).map_err(|_| CmdError::validation("Không đọc được tệp ZIP đã chọn"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|_| CmdError::validation("Không đọc được tệp ZIP đã chọn"))?;
+pub fn cmd_employee_import_zip(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let Some(src) = rfd::FileDialog::new()
+        .add_filter("ZIP", &["zip"])
+        .pick_file()
+    else {
+        return Ok(Value::Null);
+    };
+    let file =
+        fs::File::open(&src).map_err(|_| CmdError::validation("Không đọc được tệp ZIP đã chọn"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|_| CmdError::validation("Không đọc được tệp ZIP đã chọn"))?;
     let mut meta: Value = json!({});
     let mut profile_files: Vec<(String, Vec<u8>)> = Vec::new();
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|_| CmdError::validation("Không đọc được tệp ZIP đã chọn"))?;
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|_| CmdError::validation("Không đọc được tệp ZIP đã chọn"))?;
         let name = entry.name().to_string();
         let mut bytes = Vec::new();
         let _ = entry.read_to_end(&mut bytes);
@@ -486,24 +707,43 @@ pub fn cmd_employee_import_zip(db: &mut Db, events: &mut Vec<EventItem>, paths: 
             if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                 meta = v;
             }
-        } else if let Some(rel) = name.strip_prefix("wroom/files/").or_else(|| name.strip_prefix("wroom/")).or_else(|| {
-            // Also accept plain profile paths, or a single leading folder.
-            profile_group(&name).map(|_| name.as_str()).or_else(|| name.split_once('/').map(|(_, r)| r).filter(|r| profile_group(r).is_some()))
-        }) {
+        } else if let Some(rel) = name
+            .strip_prefix("wroom/files/")
+            .or_else(|| name.strip_prefix("wroom/"))
+            .or_else(|| {
+                // Also accept plain profile paths, or a single leading folder.
+                profile_group(&name).map(|_| name.as_str()).or_else(|| {
+                    name.split_once('/')
+                        .map(|(_, r)| r)
+                        .filter(|r| profile_group(r).is_some())
+                })
+            })
+        {
             let rel = rel.trim_start_matches('/');
             if profile_group(rel).is_some() {
                 profile_files.push((rel.to_string(), bytes));
             }
         }
     }
-    let name = get_opt_s(input, "name").or_else(|| meta.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())).or_else(|| src.file_stem().map(|s| s.to_string_lossy().to_string())).unwrap_or_else(|| "Nhân viên".into());
+    let name = get_opt_s(input, "name")
+        .or_else(|| {
+            meta.get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
+        .or_else(|| src.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "Nhân viên".into());
     let mut create_input = json!({
         "name": name,
         "description": meta.get("description").and_then(|v| v.as_str()).unwrap_or(""),
         "avatar": meta.get("avatar").and_then(|v| v.as_i64()).unwrap_or(0)
     });
     let view = cmd_employee_create(db, events, paths, &create_input)?;
-    let id = view.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = view
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     for (rel, bytes) in profile_files {
         let _ = write_employee_file_bytes(paths, &id, &rel, &bytes);
     }
@@ -524,17 +764,35 @@ pub fn cmd_employee_import_zip(db: &mut Db, events: &mut Vec<EventItem>, paths: 
     Ok(emit_employee(db, events, paths, &e2))
 }
 
-pub fn cmd_employee_preview_swap(db: &Db, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_preview_swap(
+    db: &Db,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let _e = find_emp(db, &id)?;
     let to = get_s(input, "toAccountId");
-    let acc = db.accounts.iter().find(|a| a.id == to).ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
-    if db.employees.iter().any(|x| x.id != id && x.account_id.as_deref() == Some(to.as_str())) {
-        return Err(CmdError::new(format!("Tài khoản {} đã gắn với nhân viên khác", acc.alias), "busy"));
+    let acc = db
+        .accounts
+        .iter()
+        .find(|a| a.id == to)
+        .ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?;
+    if db
+        .employees
+        .iter()
+        .any(|x| x.id != id && x.account_id.as_deref() == Some(to.as_str()))
+    {
+        return Err(CmdError::new(
+            format!("Tài khoản {} đã gắn với nhân viên khác", acc.alias),
+            "busy",
+        ));
     }
     let mode = get_opt_s(input, "mode").unwrap_or_else(|| "merge".into());
     let files = list_employee_files(paths, &id);
-    let written = files.iter().filter(|f| matches!(profile_group(&f.path), Some("home" | "memory" | "skills"))).count();
+    let written = files
+        .iter()
+        .filter(|f| matches!(profile_group(&f.path), Some("home" | "memory" | "skills")))
+        .count();
     Ok(json!({
         "toAccountId": to, "toAlias": acc.alias, "mode": mode,
         "written": written, "deleted": 0, "matched": 0, "kept": 0,
@@ -542,25 +800,57 @@ pub fn cmd_employee_preview_swap(db: &Db, paths: &AppPaths, input: &Value) -> Re
     }))
 }
 
-pub fn cmd_employee_swap(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_swap(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
     let e = find_emp(db, &id)?.clone();
     let to = get_s(input, "toAccountId");
-    let acc = db.accounts.iter().find(|a| a.id == to).ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?.clone();
-    if db.employees.iter().any(|x| x.id != id && x.account_id.as_deref() == Some(to.as_str())) {
-        return Err(CmdError::new(format!("Tài khoản {} đã gắn với nhân viên khác", acc.alias), "busy"));
+    let acc = db
+        .accounts
+        .iter()
+        .find(|a| a.id == to)
+        .ok_or_else(|| CmdError::not_found("Không còn tài khoản này"))?
+        .clone();
+    if db
+        .employees
+        .iter()
+        .any(|x| x.id != id && x.account_id.as_deref() == Some(to.as_str()))
+    {
+        return Err(CmdError::new(
+            format!("Tài khoản {} đã gắn với nhân viên khác", acc.alias),
+            "busy",
+        ));
     }
     let mode = get_opt_s(input, "mode").unwrap_or_else(|| e.swap_mode.clone());
     if mode == "clean" {
-        if input.get("confirmAlias").and_then(|v| v.as_str()).map(|s| s.trim()).unwrap_or("") != acc.alias.trim() {
-            return Err(CmdError::new("Gõ đúng tên tài khoản đích để xác nhận làm sạch", "confirm"));
+        if input
+            .get("confirmAlias")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("")
+            != acc.alias.trim()
+        {
+            return Err(CmdError::new(
+                "Gõ đúng tên tài khoản đích để xác nhận làm sạch",
+                "confirm",
+            ));
         }
     }
     let now = now_ms();
     let from_account_id = e.account_id.clone();
-    let from_alias = from_account_id.as_ref().and_then(|a| db.accounts.iter().find(|x| &x.id == a)).map(|a| a.alias.clone());
+    let from_alias = from_account_id
+        .as_ref()
+        .and_then(|a| db.accounts.iter().find(|x| &x.id == a))
+        .map(|a| a.alias.clone());
     let files = list_employee_files(paths, &id);
-    let written = files.iter().filter(|f| matches!(profile_group(&f.path), Some("home" | "memory" | "skills"))).count() as i64;
+    let written = files
+        .iter()
+        .filter(|f| matches!(profile_group(&f.path), Some("home" | "memory" | "skills")))
+        .count() as i64;
     let rev = db.rev + 1;
     let swap = SwapRec {
         id: new_id("swp_", 12),
@@ -595,15 +885,29 @@ pub fn cmd_employee_swap(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPa
         let rev = db.rev + 1;
         db.employees[idx].rev = rev;
     }
-    emit(db, events, "employee.swap", serde_json::to_value(&swap).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "employee.swap",
+        serde_json::to_value(&swap).unwrap_or(json!({})),
+    );
     let e2 = db.employees.iter().find(|x| x.id == id).unwrap().clone();
     emit_employee(db, events, paths, &e2);
     Ok(serde_json::to_value(&swap).unwrap_or(json!({})))
 }
 
-pub fn cmd_employee_retry_swap(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_retry_swap(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let swap_id = get_s(input, "swapId");
-    let swap = db.swaps.iter().find(|s| s.id == swap_id).cloned().ok_or_else(|| CmdError::not_found("Không còn lần đổi này"))?;
+    let swap = db
+        .swaps
+        .iter()
+        .find(|s| s.id == swap_id)
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Không còn lần đổi này"))?;
     if swap.state != "failed" {
         return Err(CmdError::validation("Chỉ thử lại được lần đổi đã lỗi"));
     }
@@ -617,7 +921,9 @@ pub fn cmd_employee_retry_swap(db: &mut Db, events: &mut Vec<EventItem>, input: 
     let s = db.swaps[idx].clone();
     // Attach destination account if free.
     if let Some(eidx) = db.employees.iter().position(|e| e.id == s.employee_id) {
-        if !db.employees.iter().any(|x| x.id != s.employee_id && x.account_id.as_deref() == Some(s.to_account_id.as_str())) {
+        if !db.employees.iter().any(|x| {
+            x.id != s.employee_id && x.account_id.as_deref() == Some(s.to_account_id.as_str())
+        }) {
             db.employees[eidx].account_id = Some(s.to_account_id.clone());
             db.employees[eidx].updated_at = now_ms();
             let rev = db.rev + 1;
@@ -627,7 +933,12 @@ pub fn cmd_employee_retry_swap(db: &mut Db, events: &mut Vec<EventItem>, input: 
             let _ = e2;
         }
     }
-    emit(db, events, "employee.swap", serde_json::to_value(&s).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "employee.swap",
+        serde_json::to_value(&s).unwrap_or(json!({})),
+    );
     if let Some(sidx) = db.employees.iter().position(|e| e.id == s.employee_id) {
         let ev = serde_json::to_value(&db.employees[sidx]).unwrap_or(json!({}));
         emit(db, events, "employee", ev);
@@ -635,9 +946,17 @@ pub fn cmd_employee_retry_swap(db: &mut Db, events: &mut Vec<EventItem>, input: 
     Ok(serde_json::to_value(&s).unwrap_or(json!({})))
 }
 
-pub fn cmd_employee_undo_swap(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_employee_undo_swap(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let swap_id = get_s(input, "swapId");
-    let idx = db.swaps.iter().position(|s| s.id == swap_id).ok_or_else(|| CmdError::not_found("Không còn lần đổi này"))?;
+    let idx = db
+        .swaps
+        .iter()
+        .position(|s| s.id == swap_id)
+        .ok_or_else(|| CmdError::not_found("Không còn lần đổi này"))?;
     if db.swaps[idx].state != "done" {
         return Err(CmdError::validation("Chỉ hoàn tác được lần đổi đã xong"));
     }
@@ -655,7 +974,12 @@ pub fn cmd_employee_undo_swap(db: &mut Db, events: &mut Vec<EventItem>, input: &
     let rev = db.rev + 1;
     db.swaps[idx].rev = rev;
     let s2 = db.swaps[idx].clone();
-    emit(db, events, "employee.swap", serde_json::to_value(&s2).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "employee.swap",
+        serde_json::to_value(&s2).unwrap_or(json!({})),
+    );
     if let Some(eidx) = db.employees.iter().position(|e| e.id == s.employee_id) {
         let ev = serde_json::to_value(&db.employees[eidx]).unwrap_or(json!({}));
         emit(db, events, "employee", ev);
@@ -690,7 +1014,11 @@ fn parse_task_code(raw: &str) -> Option<i64> {
 }
 
 fn auto_title(prompt: &str) -> String {
-    let line = prompt.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).find(|l| !l.is_empty()).unwrap_or_default();
+    let line = prompt
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
     let chars: Vec<char> = line.chars().collect();
     if chars.len() > 80 {
         let mut s: String = chars.into_iter().take(79).collect();
@@ -703,7 +1031,13 @@ fn auto_title(prompt: &str) -> String {
 
 fn add_task_event(db: &mut Db, task_seq: i64, kind: &str, data: Value) -> TaskEventRec {
     db.next_task_event_id += 1;
-    let ev = TaskEventRec { id: db.next_task_event_id, task_seq, at: now_ms(), kind: kind.to_string(), data };
+    let ev = TaskEventRec {
+        id: db.next_task_event_id,
+        task_seq,
+        at: now_ms(),
+        kind: kind.to_string(),
+        data,
+    };
     db.task_events.push(ev.clone());
     ev
 }
@@ -739,7 +1073,15 @@ fn employee_system_prompt(paths: &AppPaths, emp: &EmployeeRec) -> String {
     parts.join("\n\n")
 }
 
-fn make_task_job(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, emp: Option<&EmployeeRec>, prompt: &str, conversation_id: &str, tag: &str) -> Job {
+fn make_task_job(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    emp: Option<&EmployeeRec>,
+    prompt: &str,
+    conversation_id: &str,
+    tag: &str,
+) -> Job {
     db.next_job_seq += 1;
     let seq = db.next_job_seq;
     let mut j = Job::new(
@@ -760,11 +1102,21 @@ fn make_task_job(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, emp
     let rev = db.bump();
     j.rev = rev;
     db.jobs.push(j.clone());
-    emit(db, events, "job", serde_json::to_value(&j).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "job",
+        serde_json::to_value(&j).unwrap_or(json!({})),
+    );
     j
 }
 
-pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_task_assign(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let client_request_id = get_s(input, "clientRequestId");
     if !client_request_id.is_empty() {
         if let Some(code) = db.task_idem.get(&client_request_id) {
@@ -777,7 +1129,11 @@ pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPath
     let emp = db
         .employees
         .iter()
-        .find(|e| e.id == employee_ref || e.handle == employee_ref.to_lowercase() || norm_name(&e.name) == norm_name(&employee_ref))
+        .find(|e| {
+            e.id == employee_ref
+                || e.handle == employee_ref.to_lowercase()
+                || norm_name(&e.name) == norm_name(&employee_ref)
+        })
         .cloned()
         .ok_or_else(|| CmdError::not_found("Không tìm thấy nhân viên này"))?;
     let prompt = get_s(input, "prompt");
@@ -793,7 +1149,11 @@ pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPath
             if t.chars().count() > 120 {
                 return Err(CmdError::validation("Tiêu đề tối đa 120 ký tự"));
             }
-            if t.is_empty() { auto_title(&prompt) } else { t }
+            if t.is_empty() {
+                auto_title(&prompt)
+            } else {
+                t
+            }
         }
         None => auto_title(&prompt),
     };
@@ -830,7 +1190,19 @@ pub fn cmd_task_assign(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPath
         rev,
     };
     db.tasks.push(task.clone());
-    let turn = TaskTurn { no: 1, origin: "user".into(), message: prompt, state: "queued".into(), job_id: Some(job.id.clone()), account_id: None, carried: false, error: None, created_at: now, started_at: None, ended_at: None };
+    let turn = TaskTurn {
+        no: 1,
+        origin: "user".into(),
+        message: prompt,
+        state: "queued".into(),
+        job_id: Some(job.id.clone()),
+        account_id: None,
+        carried: false,
+        error: None,
+        created_at: now,
+        started_at: None,
+        ended_at: None,
+    };
     db.task_turns.insert(code.clone(), vec![turn]);
     add_task_event(db, seq, "assigned", json!({"by": null}));
     if !client_request_id.is_empty() {
@@ -854,7 +1226,11 @@ pub fn cmd_task_list(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let employee = get_opt_s(input, "employee");
     let states = get_strs(input, "states");
     let before_seq = get_opt_s(input, "before").and_then(|c| parse_task_code(&c));
-    let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(50).clamp(1, 200) as usize;
+    let limit = input
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(50)
+        .clamp(1, 200) as usize;
     let mut tasks: Vec<&Task> = db
         .tasks
         .iter()
@@ -878,22 +1254,33 @@ pub fn cmd_task_list(db: &Db, input: &Value) -> Result<Value, CmdError> {
     tasks.sort_by(|a, b| b.seq.cmp(&a.seq));
     let more = tasks.len() > limit;
     let page: Vec<&Task> = tasks.into_iter().take(limit).collect();
-    let next = if more { page.last().map(|t| t.code.clone()) } else { None };
+    let next = if more {
+        page.last().map(|t| t.code.clone())
+    } else {
+        None
+    };
     Ok(json!({"items": page, "next": next}))
 }
 
 pub fn cmd_task_detail(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
-    let t = db.tasks.iter().find(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
+    let t = db
+        .tasks
+        .iter()
+        .find(|t| t.code.to_uppercase() == code)
+        .ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
     let turns = db.task_turns.get(&t.code).cloned().unwrap_or_default();
     let turns_val: Vec<Value> = turns
         .iter()
         .map(|tr| {
-            let job = tr.job_id.as_ref().and_then(|jid| db.jobs.iter().find(|j| &j.id == jid));
+            let job = tr
+                .job_id
+                .as_ref()
+                .and_then(|jid| db.jobs.iter().find(|j| &j.id == jid));
             let answer = job.and_then(|j| {
-                j.result_text.as_ref().map(|txt| {
-                    json!({"text": txt, "truncated": j.result_text_truncated})
-                })
+                j.result_text
+                    .as_ref()
+                    .map(|txt| json!({"text": txt, "truncated": j.result_text_truncated}))
             });
             let job_state = job.map(|j| j.state.clone());
             let mut v = serde_json::to_value(tr).unwrap_or(json!({}));
@@ -905,13 +1292,31 @@ pub fn cmd_task_detail(db: &Db, input: &Value) -> Result<Value, CmdError> {
             v
         })
         .collect();
-    let events: Vec<&TaskEventRec> = db.task_events.iter().filter(|e| e.task_seq == t.seq).collect();
+    let events: Vec<&TaskEventRec> = db
+        .task_events
+        .iter()
+        .filter(|e| e.task_seq == t.seq)
+        .collect();
     Ok(json!({"task": t, "turns": turns_val, "events": events}))
 }
 
-fn push_task_turn_job(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, code: &str, message: String) -> Result<Task, CmdError> {
-    let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
-    let emp = db.employees.iter().find(|e| e.id == db.tasks[idx].employee_id).cloned();
+fn push_task_turn_job(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    code: &str,
+    message: String,
+) -> Result<Task, CmdError> {
+    let idx = db
+        .tasks
+        .iter()
+        .position(|t| t.code.to_uppercase() == code)
+        .ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
+    let emp = db
+        .employees
+        .iter()
+        .find(|e| e.id == db.tasks[idx].employee_id)
+        .cloned();
     let conv_id = match db.tasks[idx].conversation_id.clone() {
         Some(c) => c,
         None => {
@@ -925,7 +1330,15 @@ fn push_task_turn_job(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths
     db.tasks[idx].turn_count += 1;
     let turn_no = db.tasks[idx].turn_count;
     let now = now_ms();
-    let job = make_task_job(db, events, paths, emp.as_ref(), &message, &conv_id, &format!("{}", turn_no));
+    let job = make_task_job(
+        db,
+        events,
+        paths,
+        emp.as_ref(),
+        &message,
+        &conv_id,
+        &format!("{}", turn_no),
+    );
     db.tasks[idx].state = "queued".into();
     db.tasks[idx].note = None;
     db.tasks[idx].error = None;
@@ -954,13 +1367,22 @@ fn push_task_turn_job(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths
     Ok(task)
 }
 
-pub fn cmd_task_reply(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_task_reply(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
     let message = get_s(input, "message");
     if message.trim().is_empty() {
         return Err(CmdError::validation("Nhập nội dung cần nhắn"));
     }
-    let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
+    let idx = db
+        .tasks
+        .iter()
+        .position(|t| t.code.to_uppercase() == code)
+        .ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
     if db.tasks[idx].state != "done" {
         return Err(CmdError::validation("Việc này chưa xong"));
     }
@@ -971,23 +1393,47 @@ pub fn cmd_task_reply(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths
     Ok(serde_json::to_value(&task).unwrap_or(json!({})))
 }
 
-pub fn cmd_task_rerun(db: &mut Db, events: &mut Vec<EventItem>, paths: &AppPaths, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_task_rerun(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    paths: &AppPaths,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
-    let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
+    let idx = db
+        .tasks
+        .iter()
+        .position(|t| t.code.to_uppercase() == code)
+        .ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
     if !matches!(db.tasks[idx].state.as_str(), "failed" | "cancelled") {
-        return Err(CmdError::validation("Chỉ chạy lại được việc đã lỗi hoặc đã huỷ"));
+        return Err(CmdError::validation(
+            "Chỉ chạy lại được việc đã lỗi hoặc đã huỷ",
+        ));
     }
     let seq = db.tasks[idx].seq;
     let tc = db.tasks[idx].code.clone();
-    let last_msg = db.task_turns.get(&tc).and_then(|t| t.last()).map(|t| t.message.clone()).unwrap_or_else(|| db.tasks[idx].prompt.clone());
+    let last_msg = db
+        .task_turns
+        .get(&tc)
+        .and_then(|t| t.last())
+        .map(|t| t.message.clone())
+        .unwrap_or_else(|| db.tasks[idx].prompt.clone());
     let task = push_task_turn_job(db, events, paths, &tc, last_msg)?;
     add_task_event(db, seq, "rerun", json!({"by": null}));
     Ok(serde_json::to_value(&task).unwrap_or(json!({})))
 }
 
-pub fn cmd_task_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_task_cancel(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
-    let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
+    let idx = db
+        .tasks
+        .iter()
+        .position(|t| t.code.to_uppercase() == code)
+        .ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
     let state = db.tasks[idx].state.clone();
     if !matches!(state.as_str(), "queued" | "running" | "waiting_account") {
         return Err(CmdError::validation("Việc này đã kết thúc"));
@@ -1011,13 +1457,26 @@ pub fn cmd_task_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
         }
     }
     add_task_event(db, seq, "cancelled", json!({}));
-    emit(db, events, "task", serde_json::to_value(&task).unwrap_or(json!({})));
+    emit(
+        db,
+        events,
+        "task",
+        serde_json::to_value(&task).unwrap_or(json!({})),
+    );
     Ok(serde_json::to_value(&task).unwrap_or(json!({})))
 }
 
-pub fn cmd_task_remove(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
+pub fn cmd_task_remove(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
     let code = get_s(input, "code").to_uppercase();
-    let idx = db.tasks.iter().position(|t| t.code.to_uppercase() == code).ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
+    let idx = db
+        .tasks
+        .iter()
+        .position(|t| t.code.to_uppercase() == code)
+        .ok_or_else(|| CmdError::not_found("Không còn việc này"))?;
     let state = db.tasks[idx].state.clone();
     if matches!(state.as_str(), "queued" | "running" | "waiting_account") {
         return Err(CmdError::validation("Huỷ việc trước khi xoá"));
@@ -1027,7 +1486,12 @@ pub fn cmd_task_remove(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) 
     db.tasks.remove(idx);
     db.task_turns.remove(&code);
     db.task_events.retain(|e| e.task_seq != seq);
-    emit(db, events, "task.deleted", json!({"seq": seq, "code": code}));
+    emit(
+        db,
+        events,
+        "task.deleted",
+        json!({"seq": seq, "code": code}),
+    );
     Ok(Value::Null)
 }
 

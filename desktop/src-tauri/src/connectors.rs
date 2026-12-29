@@ -10,8 +10,10 @@ use std::time::Duration;
 
 pub fn secret_fields(kind: &str) -> &'static [&'static str] {
     match kind {
-        "telegram" | "github" | "notion" | "whatsapp" => &["token"],
-        "email" => &["password"],
+        "telegram" | "github" | "notion" => &["token"],
+        "instagram" => &["token"],
+        "whatsapp" => &["token", "verifyToken", "appSecret"],
+        "email" => &["password", "oauthClientSecret", "oauthRefreshToken"],
         "discord" | "slack" | "webhook" | "rss" | "calendar" => &[],
         _ => &["token"],
     }
@@ -64,19 +66,33 @@ pub fn kind_schema() -> Value {
             "fields": [
                 {"name": "address", "label": "Adresse e-mail", "required": true},
                 {"name": "username", "label": "Identifiant IMAP/SMTP (défaut : adresse)", "required": false},
-                {"name": "password", "label": "Mot de passe ou mot de passe d'application", "secret": true, "required": true},
+                {"name": "password", "label": "Mot de passe ou mot de passe d'application (mode password)", "secret": true, "required": false},
                 {"name": "imapHost", "label": "Serveur IMAP", "required": true},
                 {"name": "imapPort", "label": "Port IMAP (993)", "required": false},
                 {"name": "smtpHost", "label": "Serveur SMTP", "required": true},
-                {"name": "smtpPort", "label": "Port SMTP (465)", "required": false}
+                {"name": "smtpPort", "label": "Port SMTP (465)", "required": false},
+                {"name": "authMode", "label": "Mode d'authentification (password ou oauth2)", "required": false},
+                {"name": "oauthClientId", "label": "OAuth2 : client_id", "required": false},
+                {"name": "oauthClientSecret", "label": "OAuth2 : client_secret", "secret": true, "required": false},
+                {"name": "oauthRefreshToken", "label": "OAuth2 : refresh_token", "secret": true, "required": false},
+                {"name": "oauthTokenEndpoint", "label": "OAuth2 : endpoint token (défaut Google)", "required": false}
             ]
         },
         {
-            "kind": "whatsapp", "label": "WhatsApp Business (Cloud API)", "description": "Envoi de messages via l'API Cloud de Meta.",
+            "kind": "whatsapp", "label": "WhatsApp Business (Cloud API)", "description": "Envoi et réception de messages via l'API Cloud de Meta (webhook : /v1/connectors/whatsapp/webhook).",
             "fields": [
                 {"name": "token", "label": "Jeton d'accès Meta", "secret": true, "required": true},
                 {"name": "phoneNumberId", "label": "Identifiant du numéro d'envoi", "required": true},
-                {"name": "defaultTo", "label": "Destinataire par défaut (indicatif international)", "required": false}
+                {"name": "defaultTo", "label": "Destinataire par défaut (indicatif international)", "required": false},
+                {"name": "verifyToken", "label": "Jeton de vérification du webhook (hub.verify_token)", "secret": true, "required": false},
+                {"name": "appSecret", "label": "Secret de l'application Meta (signature X-Hub-Signature-256)", "secret": true, "required": false}
+            ]
+        },
+        {
+            "kind": "instagram", "label": "Instagram (Meta Graph API)", "description": "Profil, médias et publication d'images via l'API Instagram Graph (compte Business/Creator).",
+            "fields": [
+                {"name": "token", "label": "Jeton d'accès Meta", "secret": true, "required": true},
+                {"name": "igUserId", "label": "Identifiant du compte Instagram Business", "required": true}
             ]
         }
     ])
@@ -94,6 +110,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "calendar" => "Calendrier",
         "email" => "E-mail",
         "whatsapp" => "WhatsApp Business",
+        "instagram" => "Instagram",
         _ => "Connecteur",
     }
 }
@@ -105,33 +122,81 @@ pub fn secret_value(connector_id: &str, field: &str) -> Option<String> {
 /// Adds `secretsSet` and strips any accidental secret field from the returned config.
 pub fn public_view(row: &Value) -> Value {
     let mut v = row.clone();
-    let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let kind = v
+        .get("kind")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     if let Some(cfg) = v.get_mut("config").and_then(|c| c.as_object_mut()) {
         for f in secret_fields(&kind) {
             cfg.remove(*f);
         }
     }
-    let set: Vec<Value> = secret_fields(&kind).iter().filter(|f| secret_value(&id, f).map(|s| !s.is_empty()).unwrap_or(false)).map(|f| json!(f)).collect();
+    let set: Vec<Value> = secret_fields(&kind)
+        .iter()
+        .filter(|f| secret_value(&id, f).map(|s| !s.is_empty()).unwrap_or(false))
+        .map(|f| json!(f))
+        .collect();
     v["secretsSet"] = json!(set);
     v
 }
 
 pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String> {
-    let kind = input.get("kind").and_then(|v| v.as_str()).unwrap_or("webhook").trim().to_string();
-    let known = kind_schema().as_array().map(|a| a.iter().any(|k| k["kind"] == kind.as_str())).unwrap_or(false);
+    let kind = input
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("webhook")
+        .trim()
+        .to_string();
+    let known = kind_schema()
+        .as_array()
+        .map(|a| a.iter().any(|k| k["kind"] == kind.as_str()))
+        .unwrap_or(false);
     if !known {
         return Err(format!("Type de connecteur inconnu : {kind}"));
     }
-    let label = input.get("label").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| kind_label(&kind).to_string());
-    let id_opt = input.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    let mut config = input.get("config").cloned().unwrap_or_else(|| json!({})).as_object().cloned().unwrap_or_default();
+    let label = input
+        .get("label")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| kind_label(&kind).to_string());
+    let id_opt = input
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let enabled = input
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let mut config = input
+        .get("config")
+        .cloned()
+        .unwrap_or_else(|| json!({}))
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
     let secrets_in = input.get("secrets").cloned().unwrap_or_else(|| json!({}));
     // Generate an id early when secrets are supplied for a new connector.
-    let temp_id = id_opt.clone().unwrap_or_else(|| format!("con_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    let temp_id = id_opt
+        .clone()
+        .unwrap_or_else(|| format!("con_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
     for field in secret_fields(&kind) {
-        let new_val = secrets_in.get(*field).and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| config.get(*field).and_then(|v| v.as_str()).map(|s| s.to_string()));
+        let new_val = secrets_in
+            .get(*field)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                config
+                    .get(*field)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            });
         if let Some(v) = new_val {
             if !v.is_empty() {
                 crate::secrets::set_secret(&secret_id(&temp_id, field), &v)?;
@@ -139,7 +204,11 @@ pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String
         }
         config.remove(*field);
     }
-    if let Some(kdef) = kind_schema().as_array().and_then(|a| a.iter().find(|k| k["kind"] == kind.as_str())).cloned() {
+    if let Some(kdef) = kind_schema()
+        .as_array()
+        .and_then(|a| a.iter().find(|k| k["kind"] == kind.as_str()))
+        .cloned()
+    {
         if let Some(fields) = kdef["fields"].as_array() {
             for f in fields {
                 if f["required"].as_bool() != Some(true) {
@@ -147,21 +216,51 @@ pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String
                 }
                 let name = f["name"].as_str().unwrap_or("");
                 if f["secret"].as_bool() == Some(true) {
-                    if secret_value(&temp_id, name).map(|s| s.is_empty()).unwrap_or(true) {
-                        return Err(format!("Champ requis manquant : {}", f["label"].as_str().unwrap_or(name)));
+                    if secret_value(&temp_id, name)
+                        .map(|s| s.is_empty())
+                        .unwrap_or(true)
+                    {
+                        return Err(format!(
+                            "Champ requis manquant : {}",
+                            f["label"].as_str().unwrap_or(name)
+                        ));
                     }
-                } else if config.get(name).and_then(|v| v.as_str()).map(|s| s.trim().is_empty()).unwrap_or(true) {
-                    return Err(format!("Champ requis manquant : {}", f["label"].as_str().unwrap_or(name)));
+                } else if config
+                    .get(name)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    return Err(format!(
+                        "Champ requis manquant : {}",
+                        f["label"].as_str().unwrap_or(name)
+                    ));
                 }
             }
         }
     }
-    let (id, _) = persist_connector(store, id_opt.as_deref().or(Some(temp_id.as_str())), &kind, &label, &Value::Object(config), enabled)?;
-    let row = store.connector_get(&id).ok_or("Connecteur introuvable après enregistrement")?;
+    let (id, _) = persist_connector(
+        store,
+        id_opt.as_deref().or(Some(temp_id.as_str())),
+        &kind,
+        &label,
+        &Value::Object(config),
+        enabled,
+    )?;
+    let row = store
+        .connector_get(&id)
+        .ok_or("Connecteur introuvable après enregistrement")?;
     Ok(public_view(&row))
 }
 
-fn persist_connector(store: &AgentStore, id: Option<&str>, kind: &str, label: &str, config: &Value, enabled: bool) -> Result<(String, bool), String> {
+fn persist_connector(
+    store: &AgentStore,
+    id: Option<&str>,
+    kind: &str,
+    label: &str,
+    config: &Value,
+    enabled: bool,
+) -> Result<(String, bool), String> {
     let id = match id {
         Some(x) if !x.is_empty() => x.to_string(),
         _ => format!("con_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
@@ -188,32 +287,59 @@ pub fn delete_connector(store: &AgentStore, id: &str) -> Result<(), String> {
 }
 
 pub fn list_public(store: &AgentStore) -> Vec<Value> {
-    store.connectors_list(false).unwrap_or_default().iter().map(public_view).collect()
+    store
+        .connectors_list(false)
+        .unwrap_or_default()
+        .iter()
+        .map(public_view)
+        .collect()
 }
 
 // ---------------------------------------------------------------- helpers
 
 fn client(timeout_s: u64) -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(timeout_s)).user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.5").build().unwrap_or_else(|_| reqwest::Client::new())
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_s))
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.5")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 fn cfg_str(row: &Value, key: &str) -> String {
-    row.pointer(&format!("/config/{key}")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+    row.pointer(&format!("/config/{key}"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn cfg_bool(row: &Value, key: &str, default: bool) -> bool {
-    row.pointer(&format!("/config/{key}")).and_then(|v| v.as_bool()).unwrap_or(default)
+    row.pointer(&format!("/config/{key}"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default)
 }
 
 fn choose<'a>(rows: &'a [Value], kind: &str, wanted: Option<&str>) -> Result<&'a Value, String> {
-    let candidates: Vec<&Value> = rows.iter().filter(|r| r.get("kind").and_then(|k| k.as_str()) == Some(kind)).collect();
+    let candidates: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r.get("kind").and_then(|k| k.as_str()) == Some(kind))
+        .collect();
     if let Some(w) = wanted.filter(|s| !s.trim().is_empty()) {
-        if let Some(r) = candidates.iter().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(w) || r.get("label").and_then(|v| v.as_str()).map(|l| l.eq_ignore_ascii_case(w)).unwrap_or(false)) {
+        if let Some(r) = candidates.iter().find(|r| {
+            r.get("id").and_then(|v| v.as_str()) == Some(w)
+                || r.get("label")
+                    .and_then(|v| v.as_str())
+                    .map(|l| l.eq_ignore_ascii_case(w))
+                    .unwrap_or(false)
+        }) {
             return Ok(r);
         }
         return Err(format!("Connecteur {kind} introuvable : {w}"));
     }
-    candidates.into_iter().next().ok_or_else(|| format!("Aucun connecteur {kind} activé — configurez-le dans Connecteurs."))
+    candidates
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("Aucun connecteur {kind} activé — configurez-le dans Connecteurs."))
 }
 
 // ---------------------------------------------------------------- feeds parser
@@ -245,7 +371,10 @@ pub fn strip_tags(s: &str) -> String {
 
 fn cdata_clean(s: &str) -> String {
     let trimmed = s.trim();
-    if let Some(inner) = trimmed.strip_prefix("<![CDATA[").and_then(|x| x.strip_suffix("]]>")) {
+    if let Some(inner) = trimmed
+        .strip_prefix("<![CDATA[")
+        .and_then(|x| x.strip_suffix("]]>"))
+    {
         inner.trim().to_string()
     } else {
         strip_tags(trimmed)
@@ -284,16 +413,25 @@ pub fn parse_feed(xml: &str, limit: usize) -> Vec<Value> {
         let mut rest = xml;
         loop {
             let lower = rest.to_lowercase();
-            let Some(start) = lower.find(&format!("<{tag}")) else { break };
+            let Some(start) = lower.find(&format!("<{tag}")) else {
+                break;
+            };
             let after_open = &rest[start..];
-            let Some(gt) = after_open.find('>') else { break };
+            let Some(gt) = after_open.find('>') else {
+                break;
+            };
             let body = &after_open[gt + 1..];
             let lower_body = body.to_lowercase();
-            let Some(end) = lower_body.find(&format!("</{tag}>")) else { break };
+            let Some(end) = lower_body.find(&format!("</{tag}>")) else {
+                break;
+            };
             let block = &body[..end];
             let title = tag_value(block, &["title"]);
             let link = tag_value(block, &["link"]);
-            let summary = tag_value(block, &["description", "summary", "content:encoded", "content"]);
+            let summary = tag_value(
+                block,
+                &["description", "summary", "content:encoded", "content"],
+            );
             let pub_date = tag_value(block, &["pubdate", "published", "updated", "date"]);
             let guid = tag_value(block, &["guid", "id"]);
             if !title.is_empty() || !link.is_empty() {
@@ -329,7 +467,12 @@ pub fn ics_parse_events(text: &str) -> Vec<Value> {
         }
         if upper == "END:VEVENT" {
             if in_event {
-                let get = |key: &str| cur.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+                let get = |key: &str| {
+                    cur.iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default()
+                };
                 let summary = get("SUMMARY");
                 let start = get("DTSTART");
                 if !summary.is_empty() || !start.is_empty() {
@@ -361,13 +504,22 @@ pub fn ics_parse_events(text: &str) -> Vec<Value> {
 }
 
 fn ics_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\n', "\\n").replace(',', "\\,").replace(';', "\\;")
+    s.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace(',', "\\,")
+        .replace(';', "\\;")
 }
 
 fn ics_stamp(raw: &str) -> String {
     // Accept "2026-12-30T14:00" / "2026-12-30 14:00" / ISO with Z; output basic ICS UTC-ish local format.
-    let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() && *c != 'T' && *c != 't').collect();
-    let cleaned = cleaned.trim_end_matches('Z').trim_end_matches('z').to_string();
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() && *c != 'T' && *c != 't')
+        .collect();
+    let cleaned = cleaned
+        .trim_end_matches('Z')
+        .trim_end_matches('z')
+        .to_string();
     if cleaned.len() == 12 {
         format!("{}T{}00", &cleaned[0..8], &cleaned[8..12])
     } else if cleaned.len() >= 14 {
@@ -378,8 +530,14 @@ fn ics_stamp(raw: &str) -> String {
 }
 
 fn ics_to_ms(raw: &str) -> Option<i64> {
-    let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric() && *c != 'T' && *c != 't').collect();
-    let cleaned = cleaned.trim_end_matches('Z').trim_end_matches('z').to_string();
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() && *c != 'T' && *c != 't')
+        .collect();
+    let cleaned = cleaned
+        .trim_end_matches('Z')
+        .trim_end_matches('z')
+        .to_string();
     if cleaned.len() >= 14 {
         let naive = chrono::NaiveDateTime::parse_from_str(&cleaned[..14], "%Y%m%d%H%M%S").ok()?;
         return Some(naive.and_utc().timestamp_millis());
@@ -400,42 +558,94 @@ fn calendar_file(data_dir: &Path, id: &str) -> std::path::PathBuf {
 fn read_calendar(data_dir: &Path, row: &Value) -> String {
     let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("calendar");
     let local = calendar_file(data_dir, id);
-    std::fs::read_to_string(&local).unwrap_or_else(|_| "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Wroom//FR\nEND:VCALENDAR\n".into())
+    std::fs::read_to_string(&local).unwrap_or_else(|_| {
+        "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Wroom//FR\nEND:VCALENDAR\n".into()
+    })
 }
 
 // ---------------------------------------------------------------- e-mail (Python stdlib)
 
 const EMAIL_SCRIPT: &str = r#"
-import sys, json, imaplib, smtplib, ssl, email
+import sys, json, imaplib, smtplib, ssl, email, os, time, urllib.request, urllib.parse
 from email.header import decode_header, make_header
 from email.mime.text import MIMEText
-from email.utils import formatdate, parseaddr
+from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email import encoders
+from email.utils import formatdate
 
 req = json.load(sys.stdin)
 cfg = req.get("config", {})
-pw = req.get("password", "")
 addr = cfg.get("address", "")
 user = cfg.get("username") or addr
 action = req.get("action")
+mode = (cfg.get("authMode") or "password").lower()
 
 def decode_h(v):
     if not v: return ""
     try: return str(make_header(decode_header(v)))
     except Exception: return str(v)
 
+def get_auth():
+    if mode == "oauth2":
+        endpoint = cfg.get("oauthTokenEndpoint") or "https://oauth2.googleapis.com/token"
+        data = urllib.parse.urlencode({
+            "client_id": cfg.get("oauthClientId", ""),
+            "client_secret": req.get("oauthClientSecret", ""),
+            "refresh_token": req.get("oauthRefreshToken", ""),
+            "grant_type": "refresh_token",
+        }).encode()
+        with urllib.request.urlopen(urllib.request.Request(endpoint, data=data), timeout=15) as r:
+            tok = json.loads(r.read())["access_token"]
+        return "oauth2", tok, None
+    return "password", req.get("password", ""), None
+
+def imap_login(host, port):
+    m = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20)
+    kind, secret, _ = get_auth()
+    if kind == "oauth2":
+        token = secret
+        m.authenticate("XOAUTH2", lambda x: ("user=" + user + "\x01auth=Bearer " + token + "\x01\x01").encode())
+    else:
+        m.login(user, secret)
+    return m
+
+def smtp_send(host, port, msg):
+    kind, secret, _ = get_auth()
+    ctx = ssl.create_default_context()
+    if port == 465:
+        s = smtplib.SMTP_SSL(host, port, context=ctx, timeout=20)
+    else:
+        s = smtplib.SMTP(host, port, timeout=20)
+        s.ehlo(); s.starttls(context=ctx); s.ehlo()
+    try:
+        if kind == "oauth2":
+            token = secret
+            s.docmd("AUTH", "XOAUTH2 " + __import__("base64").b64encode(("user=" + user + "\x01auth=Bearer " + token + "\x01\x01").encode()).decode())
+            try:
+                code, resp = s.noop()
+                if code != 250: raise smtplib.SMTPAuthenticationError(code, resp)
+            except Exception: pass
+        else:
+            s.login(user, secret)
+        s.send_message(msg)
+    finally:
+        try: s.quit()
+        except Exception: pass
+
 if action == "test":
     host = cfg.get("imapHost", ""); port = int(cfg.get("imapPort") or 993)
-    M = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=15)
-    M.login(user, pw); M.select("INBOX", readonly=True); M.logout()
+    M = imap_login(host, port); M.select("INBOX", readonly=True); M.logout()
     print(json.dumps({"ok": True, "message": "Connexion IMAP réussie"}))
 elif action == "list":
     host = cfg.get("imapHost", ""); port = int(cfg.get("imapPort") or 993)
     limit = int(req.get("limit") or 10)
-    unseen = bool(req.get("unseen"))
-    M = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20)
-    M.login(user, pw)
-    M.select("INBOX", readonly=True)
+    unseen = bool(req.get("unseen")); query = (req.get("query") or "").strip()
+    M = imap_login(host, port); M.select("INBOX", readonly=True)
     crit = "(UNSEEN)" if unseen else "ALL"
+    if query:
+        safe = query.replace("\\", "").replace('"', "")
+        crit = '(TEXT "' + safe + '")'
     typ, data = M.search(None, crit)
     ids = data[0].split()[-limit:] if data and data[0] else []
     out = []
@@ -450,33 +660,57 @@ elif action == "list":
 elif action == "read":
     host = cfg.get("imapHost", ""); port = int(cfg.get("imapPort") or 993)
     uid = req.get("id")
-    M = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20)
-    M.login(user, pw); M.select("INBOX", readonly=True)
+    M = imap_login(host, port); M.select("INBOX", readonly=True)
     typ, msgdata = M.fetch(str(uid), "(RFC822)")
     msg = email.message_from_bytes(msgdata[0][1])
-    body = ""
+    body = ""; atts = []
+    save = bool(req.get("save_attachments"))
+    base = req.get("attachments_dir") or ""
     if msg.is_multipart():
         for part in msg.walk():
-            if part.get_content_type() == "text/plain":
-                body = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace"); break
+            disp = part.get_content_disposition()
+            filename = part.get_filename()
+            if filename:
+                fn = decode_h(filename)
+                data = part.get_payload(decode=True) or b""
+                item = {"filename": fn, "size": len(data)}
+                if save and base and len(data) <= 10 * 1024 * 1024 and len(atts) < 20:
+                    safe_name = os.path.basename(fn).replace("\\", "_").replace("/", "_")[:120] or "piece-jointe.bin"
+                    os.makedirs(base, exist_ok=True)
+                    path = os.path.join(base, safe_name)
+                    with open(path, "wb") as f: f.write(data)
+                    item["path"] = path
+                atts.append(item)
+            elif part.get_content_type() == "text/plain" and not body:
+                body = (part.get_payload(decode=True) or b"").decode(part.get_content_charset() or "utf-8", "replace")
     else:
-        body = msg.get_payload(decode=True).decode(msg.get_content_charset() or "utf-8", "replace")
+        body = (msg.get_payload(decode=True) or b"").decode(msg.get_content_charset() or "utf-8", "replace")
     M.logout()
-    print(json.dumps({"ok": True, "from": decode_h(msg.get("From")), "subject": decode_h(msg.get("Subject")), "date": msg.get("Date",""), "body": body[:20000]}))
+    print(json.dumps({"ok": True, "from": decode_h(msg.get("From")), "subject": decode_h(msg.get("Subject")), "date": msg.get("Date",""), "body": body[:20000], "attachments": atts}))
 elif action == "send":
     host = cfg.get("smtpHost", ""); port = int(cfg.get("smtpPort") or 465)
-    msg = MIMEText(req.get("body", ""), "plain", "utf-8")
+    attach = req.get("attach") or []
+    if attach:
+        msg = MIMEMultipart()
+        msg.attach(MIMEText(req.get("body", ""), "plain", "utf-8"))
+        import base64
+        for a in attach[:10]:
+            try:
+                raw = base64.b64decode(a.get("content_b64", ""))
+            except Exception:
+                continue
+            part = MIMEBase("application", "octet-stream")
+            part.set_payload(raw); encoders.encode_base64(part)
+            part.add_header("Content-Disposition", "attachment", filename=a.get("filename", "piece-jointe.bin"))
+            msg.attach(part)
+    else:
+        msg = MIMEText(req.get("body", ""), "plain", "utf-8")
     msg["Subject"] = req.get("subject", "")
     msg["From"] = addr
     msg["To"] = req.get("to", "")
     msg["Date"] = formatdate(localtime=True)
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, context=ssl.create_default_context(), timeout=20) as s:
-            s.login(user, pw); s.send_message(msg)
-    else:
-        with smtplib.SMTP(host, port, timeout=20) as s:
-            s.ehlo(); s.starttls(context=ssl.create_default_context()); s.login(user, pw); s.send_message(msg)
-    print(json.dumps({"ok": True, "sent": True}))
+    smtp_send(host, port, msg)
+    print(json.dumps({"ok": True, "sent": True, "attachments": len(attach)}))
 else:
     print(json.dumps({"ok": False, "error": "action inconnue"}))
 "#;
@@ -486,27 +720,49 @@ async fn email_action(row: &Value, action: &str, extra: Value) -> Result<Value, 
         return Err("python3 est requis pour le connecteur e-mail.".into());
     }
     let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let password = secret_value(id, "password").ok_or("Mot de passe e-mail manquant dans le trousseau.")?;
     let mut req = extra;
     req["action"] = json!(action);
     req["config"] = row.get("config").cloned().unwrap_or(json!({}));
-    req["password"] = json!(password);
+    req["password"] = json!(secret_value(id, "password").unwrap_or_default());
+    req["oauthClientSecret"] = json!(secret_value(id, "oauthClientSecret").unwrap_or_default());
+    req["oauthRefreshToken"] = json!(secret_value(id, "oauthRefreshToken").unwrap_or_default());
     let mut cmd = tokio::process::Command::new("python3");
-    cmd.args(["-c", EMAIL_SCRIPT]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("Lancement de python3 impossible : {e}"))?;
+    cmd.args(["-c", EMAIL_SCRIPT])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Lancement de python3 impossible : {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;
         let _ = stdin.write_all(req.to_string().as_bytes()).await;
     }
-    let out = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output()).await.map_err(|_| "Connecteur e-mail : délai dépassé.".to_string())?.map_err(|e| e.to_string())?;
+    let out = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output())
+        .await
+        .map_err(|_| "Connecteur e-mail : délai dépassé.".to_string())?
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err(format!("Connecteur e-mail : {}", truncate_chars(&String::from_utf8_lossy(&out.stderr), 400)));
+        return Err(format!(
+            "Connecteur e-mail : {}",
+            truncate_chars(&String::from_utf8_lossy(&out.stderr), 400)
+        ));
     }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| format!("Réponse e-mail invalide : {}", truncate_chars(&String::from_utf8_lossy(&out.stdout), 200)))?;
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
+        format!(
+            "Réponse e-mail invalide : {}",
+            truncate_chars(&String::from_utf8_lossy(&out.stdout), 200)
+        )
+    })?;
     if v.get("ok").and_then(|o| o.as_bool()) == Some(true) {
         Ok(v)
     } else {
-        Err(v.get("error").and_then(|e| e.as_str()).unwrap_or("Erreur e-mail inconnue").to_string())
+        Err(v
+            .get("error")
+            .and_then(|e| e.as_str())
+            .unwrap_or("Erreur e-mail inconnue")
+            .to_string())
     }
 }
 
@@ -514,7 +770,10 @@ async fn email_action(row: &Value, action: &str, extra: Value) -> Result<Value, 
 
 pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
     let rows = store.connectors_list(true).unwrap_or_default();
-    let has = |k: &str| rows.iter().any(|r| r.get("kind").and_then(|x| x.as_str()) == Some(k));
+    let has = |k: &str| {
+        rows.iter()
+            .any(|r| r.get("kind").and_then(|x| x.as_str()) == Some(k))
+    };
     let mut defs = Vec::new();
     if has("telegram") {
         defs.push(json!({"name": "telegram_send_message", "description": "Envoyer un message Telegram (connecteur configuré).", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "chat_id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
@@ -545,12 +804,17 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
         defs.push(json!({"name": "calendar_add_event", "description": "Ajouter un événement au calendrier local.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string", "description": "ISO ex. 2026-12-30T14:00"}, "end": {"type": "string"}, "notes": {"type": "string"}, "connector": {"type": "string"}}, "required": ["title", "start"]}}));
     }
     if has("email") {
-        defs.push(json!({"name": "email_list", "description": "Lister les derniers e-mails (IMAP).", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "unseen": {"type": "boolean"}, "connector": {"type": "string"}}}}));
-        defs.push(json!({"name": "email_read", "description": "Lire le contenu d'un e-mail par son identifiant IMAP.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
-        defs.push(json!({"name": "email_send", "description": "Envoyer un e-mail (SMTP). Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
+        defs.push(json!({"name": "email_list", "description": "Lister les derniers e-mails (IMAP), avec recherche texte optionnelle.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "unseen": {"type": "boolean"}, "query": {"type": "string"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "email_read", "description": "Lire le contenu d'un e-mail par son identifiant IMAP et enregistrer ses pièces jointes dans le workspace si demandé.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "save_attachments": {"type": "boolean"}, "connector": {"type": "string"}}, "required": ["id"]}}));
+        defs.push(json!({"name": "email_send", "description": "Envoyer un e-mail (SMTP) avec pièces jointes optionnelles du workspace. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "attachments": {"type": "array", "items": {"type": "string"}, "description": "Chemins de fichiers dans le workspace"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
     }
     if has("whatsapp") {
         defs.push(json!({"name": "whatsapp_send_message", "description": "Envoyer un message WhatsApp via Meta Cloud API.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "text": {"type": "string"}, "connector": {"type": "string"}}, "required": ["text"]}}));
+    }
+    if has("instagram") {
+        defs.push(json!({"name": "instagram_profile", "description": "Lire le profil Instagram (nom, abonnés, nombre de médias).", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "instagram_list_media", "description": "Lister les derniers médias Instagram.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "instagram_publish_image", "description": "Publier une image sur Instagram (URL publique requise). Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"image_url": {"type": "string"}, "caption": {"type": "string"}, "connector": {"type": "string"}}, "required": ["image_url"]}}));
     }
     defs
 }
@@ -574,10 +838,18 @@ pub fn is_connector_tool(name: &str) -> bool {
             | "email_read"
             | "email_send"
             | "whatsapp_send_message"
+            | "instagram_profile"
+            | "instagram_list_media"
+            | "instagram_publish_image"
     )
 }
 
-pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &Value) -> Result<Value, String> {
+pub async fn call_tool(
+    store: &AgentStore,
+    data_dir: &Path,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
     let rows = store.connectors_list(true)?;
     let wanted = args.get("connector").and_then(|v| v.as_str());
     let allow_private = crate::net_guard::allow_private(store);
@@ -587,43 +859,89 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let row = choose(&rows, "telegram", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
             let token = secret_value(id, "token").ok_or("Jeton Telegram manquant.")?;
-            let chat = args.get("chat_id").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
-                cfg_str(row, "chatIds").split(',').map(|s| s.trim().to_string()).find(|s| !s.is_empty())
-            }).ok_or("Destinataire Telegram manquant (chat_id ou chatIds configuré).")?;
+            let chat = args
+                .get("chat_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    cfg_str(row, "chatIds")
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .find(|s| !s.is_empty())
+                })
+                .ok_or("Destinataire Telegram manquant (chat_id ou chatIds configuré).")?;
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let resp = http.post(format!("https://api.telegram.org/bot{token}/sendMessage")).json(&json!({"chat_id": chat, "text": text})).send().await.map_err(|e| format!("Telegram : {e}"))?;
+            let resp = http
+                .post(format!("https://api.telegram.org/bot{token}/sendMessage"))
+                .json(&json!({"chat_id": chat, "text": text}))
+                .send()
+                .await
+                .map_err(|e| format!("Telegram : {e}"))?;
             let status = resp.status();
             let body: Value = resp.json().await.unwrap_or(Value::Null);
             if !status.is_success() || body.get("ok").and_then(|o| o.as_bool()) != Some(true) {
-                return Err(format!("Telegram a refusé le message : {}", truncate_chars(&body.to_string(), 200)));
+                return Err(format!(
+                    "Telegram a refusé le message : {}",
+                    truncate_chars(&body.to_string(), 200)
+                ));
             }
             Ok(json!({"sent": true, "chatId": chat}))
         }
         "discord_send_message" => {
             let row = choose(&rows, "discord", wanted)?;
-            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private).await?.to_string();
+            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private)
+                .await?
+                .to_string();
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            let resp = http.post(&url).json(&json!({"content": content})).send().await.map_err(|e| format!("Discord : {e}"))?;
+            let resp = http
+                .post(&url)
+                .json(&json!({"content": content}))
+                .send()
+                .await
+                .map_err(|e| format!("Discord : {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("Discord a refusé le message (HTTP {}).", resp.status().as_u16()));
+                return Err(format!(
+                    "Discord a refusé le message (HTTP {}).",
+                    resp.status().as_u16()
+                ));
             }
             Ok(json!({"sent": true}))
         }
         "slack_send_message" => {
             let row = choose(&rows, "slack", wanted)?;
-            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private).await?.to_string();
+            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private)
+                .await?
+                .to_string();
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let resp = http.post(&url).json(&json!({"text": text})).send().await.map_err(|e| format!("Slack : {e}"))?;
+            let resp = http
+                .post(&url)
+                .json(&json!({"text": text}))
+                .send()
+                .await
+                .map_err(|e| format!("Slack : {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("Slack a refusé le message (HTTP {}).", resp.status().as_u16()));
+                return Err(format!(
+                    "Slack a refusé le message (HTTP {}).",
+                    resp.status().as_u16()
+                ));
             }
             Ok(json!({"sent": true}))
         }
         "webhook_post" => {
             let row = choose(&rows, "webhook", wanted)?;
-            let url = crate::net_guard::check_url(&cfg_str(row, "url"), allow_private).await?.to_string();
-            let payload = args.get("payload").cloned().unwrap_or_else(|| json!({"text": args.get("text").cloned().unwrap_or(json!(""))}));
-            let resp = http.post(&url).json(&payload).send().await.map_err(|e| format!("Webhook : {e}"))?;
+            let url = crate::net_guard::check_url(&cfg_str(row, "url"), allow_private)
+                .await?
+                .to_string();
+            let payload = args
+                .get("payload")
+                .cloned()
+                .unwrap_or_else(|| json!({"text": args.get("text").cloned().unwrap_or(json!(""))}));
+            let resp = http
+                .post(&url)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| format!("Webhook : {e}"))?;
             Ok(json!({"sent": true, "status": resp.status().as_u16()}))
         }
         "github_notifications" => {
@@ -631,12 +949,23 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let id = row["id"].as_str().unwrap_or("");
             let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
             let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
-            let resp = http.get("https://api.github.com/notifications").query(&[("all", if all { "true" } else { "false" })])
-                .header("User-Agent", "Wroom").header("Accept", "application/vnd.github+json").bearer_auth(&token).send().await.map_err(|e| format!("GitHub : {e}"))?;
+            let resp = http
+                .get("https://api.github.com/notifications")
+                .query(&[("all", if all { "true" } else { "false" })])
+                .header("User-Agent", "Wroom")
+                .header("Accept", "application/vnd.github+json")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("GitHub : {e}"))?;
             let status = resp.status();
             let body: Value = resp.json().await.unwrap_or(Value::Null);
             if !status.is_success() {
-                return Err(format!("GitHub HTTP {} : {}", status.as_u16(), truncate_chars(&body.to_string(), 200)));
+                return Err(format!(
+                    "GitHub HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&body.to_string(), 200)
+                ));
             }
             let items: Vec<Value> = body.as_array().map(|a| a.iter().take(20).map(|n| json!({"id": n["id"], "repo": n["repository"]["full_name"], "title": n["subject"]["title"], "type": n["subject"]["type"], "reason": n["reason"], "url": n["subject"]["url"]})).collect()).unwrap_or_default();
             Ok(json!({"items": items}))
@@ -646,12 +975,23 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let id = row["id"].as_str().unwrap_or("");
             let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
             let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let resp = http.get("https://api.github.com/search/issues").query(&[("q", q), ("per_page", "10")])
-                .header("User-Agent", "Wroom").header("Accept", "application/vnd.github+json").bearer_auth(&token).send().await.map_err(|e| format!("GitHub : {e}"))?;
+            let resp = http
+                .get("https://api.github.com/search/issues")
+                .query(&[("q", q), ("per_page", "10")])
+                .header("User-Agent", "Wroom")
+                .header("Accept", "application/vnd.github+json")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("GitHub : {e}"))?;
             let status = resp.status();
             let body: Value = resp.json().await.unwrap_or(Value::Null);
             if !status.is_success() {
-                return Err(format!("GitHub HTTP {} : {}", status.as_u16(), truncate_chars(&body.to_string(), 200)));
+                return Err(format!(
+                    "GitHub HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&body.to_string(), 200)
+                ));
             }
             let items: Vec<Value> = body["items"].as_array().map(|a| a.iter().take(10).map(|i| json!({"title": i["title"], "url": i["html_url"], "state": i["state"], "repo": i["repository_url"]})).collect()).unwrap_or_default();
             Ok(json!({"items": items}))
@@ -660,18 +1000,34 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let row = choose(&rows, "github", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
             let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
-            let repo = args.get("repo").and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| cfg_str(row, "defaultRepo"));
+            let repo = args
+                .get("repo")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "defaultRepo"));
             if repo.is_empty() || !repo.contains('/') {
                 return Err("Dépôt GitHub manquant (format owner/repo).".into());
             }
             let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let body_txt = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
-            let resp = http.post(format!("https://api.github.com/repos/{repo}/issues")).header("User-Agent", "Wroom").header("Accept", "application/vnd.github+json").bearer_auth(&token)
-                .json(&json!({"title": title, "body": body_txt})).send().await.map_err(|e| format!("GitHub : {e}"))?;
+            let resp = http
+                .post(format!("https://api.github.com/repos/{repo}/issues"))
+                .header("User-Agent", "Wroom")
+                .header("Accept", "application/vnd.github+json")
+                .bearer_auth(&token)
+                .json(&json!({"title": title, "body": body_txt}))
+                .send()
+                .await
+                .map_err(|e| format!("GitHub : {e}"))?;
             let status = resp.status();
             let v: Value = resp.json().await.unwrap_or(Value::Null);
             if !status.is_success() {
-                return Err(format!("GitHub HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+                return Err(format!(
+                    "GitHub HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
             }
             Ok(json!({"created": true, "url": v["html_url"], "number": v["number"]}))
         }
@@ -680,17 +1036,43 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let id = row["id"].as_str().unwrap_or("");
             let token = secret_value(id, "token").ok_or("Jeton Notion manquant.")?;
             let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let resp = http.post("https://api.notion.com/v1/search").header("Authorization", format!("Bearer {token}")).header("Notion-Version", "2022-06-28").json(&json!({"query": q, "page_size": 10})).send().await.map_err(|e| format!("Notion : {e}"))?;
+            let resp = http
+                .post("https://api.notion.com/v1/search")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Notion-Version", "2022-06-28")
+                .json(&json!({"query": q, "page_size": 10}))
+                .send()
+                .await
+                .map_err(|e| format!("Notion : {e}"))?;
             let status = resp.status();
             let v: Value = resp.json().await.unwrap_or(Value::Null);
             if !status.is_success() {
-                return Err(format!("Notion HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+                return Err(format!(
+                    "Notion HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
             }
             let mut out = Vec::new();
             if let Some(results) = v["results"].as_array() {
                 for r in results.iter().take(10) {
-                    let title = r["properties"]["title"]["title"].as_array().and_then(|a| a.first()).and_then(|t| t["plain_text"].as_str()).or_else(|| r["properties"]["Name"]["title"].as_array().and_then(|a| a.first()).and_then(|t| t["plain_text"].as_str())).unwrap_or("").to_string();
-                    let title = if title.is_empty() { r["child_page"]["title"].as_str().unwrap_or("").to_string() } else { title };
+                    let title = r["properties"]["title"]["title"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|t| t["plain_text"].as_str())
+                        .or_else(|| {
+                            r["properties"]["Name"]["title"]
+                                .as_array()
+                                .and_then(|a| a.first())
+                                .and_then(|t| t["plain_text"].as_str())
+                        })
+                        .unwrap_or("")
+                        .to_string();
+                    let title = if title.is_empty() {
+                        r["child_page"]["title"].as_str().unwrap_or("").to_string()
+                    } else {
+                        title
+                    };
                     out.push(json!({"id": r["id"], "title": title, "url": r["url"], "type": r["object"]}));
                 }
             }
@@ -705,24 +1087,52 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let children: Vec<Value> = content.lines().filter(|l| !l.trim().is_empty()).take(80).map(|line| json!({"object": "block", "type": "paragraph", "paragraph": {"rich_text": [{"type": "text", "text": {"content": line.chars().take(1900).collect::<String>()}}]}})).collect();
             let body = json!({"parent": {"page_id": parent}, "properties": {"title": {"title": [{"text": {"content": title}}]}}, "children": children});
-            let resp = http.post("https://api.notion.com/v1/pages").header("Authorization", format!("Bearer {token}")).header("Notion-Version", "2022-06-28").json(&body).send().await.map_err(|e| format!("Notion : {e}"))?;
+            let resp = http
+                .post("https://api.notion.com/v1/pages")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Notion-Version", "2022-06-28")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("Notion : {e}"))?;
             let status = resp.status();
             let v: Value = resp.json().await.unwrap_or(Value::Null);
             if !status.is_success() {
-                return Err(format!("Notion HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+                return Err(format!(
+                    "Notion HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
             }
             Ok(json!({"created": true, "id": v["id"], "url": v["url"]}))
         }
         "rss_latest" => {
             let row = choose(&rows, "rss", wanted)?;
-            let url = args.get("url").and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| cfg_str(row, "url"));
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "url"));
             let safe = crate::net_guard::check_url(&url, allow_private).await?;
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 50) as usize;
-            let resp = http.get(safe).send().await.map_err(|e| format!("Flux RSS : {e}"))?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 50) as usize;
+            let resp = http
+                .get(safe)
+                .send()
+                .await
+                .map_err(|e| format!("Flux RSS : {e}"))?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if !status.is_success() {
-                return Err(format!("Flux RSS HTTP {} : {}", status.as_u16(), truncate_chars(&text, 150)));
+                return Err(format!(
+                    "Flux RSS HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&text, 150)
+                ));
             }
             Ok(json!({"url": url, "items": parse_feed(&text, limit)}))
         }
@@ -732,16 +1142,20 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             let url = cfg_str(row, "icsUrl");
             if !url.is_empty() {
                 if let Ok(safe) = crate::net_guard::check_url(&url, allow_private).await {
-                if let Ok(resp) = http.get(safe).send().await {
-                    if resp.status().is_success() {
-                        if let Ok(text) = resp.text().await {
-                            events.extend(ics_parse_events(&text));
+                    if let Ok(resp) = http.get(safe).send().await {
+                        if resp.status().is_success() {
+                            if let Ok(text) = resp.text().await {
+                                events.extend(ics_parse_events(&text));
+                            }
                         }
                     }
                 }
-                }
             }
-            let days = args.get("days").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 365);
+            let days = args
+                .get("days")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(30)
+                .clamp(1, 365);
             let now = chrono::Utc::now().timestamp_millis();
             let horizon = now + days * 86_400_000;
             events.retain(|ev| match ev["start"].as_str().and_then(ics_to_ms) {
@@ -780,18 +1194,40 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             }
             let path = calendar_file(data_dir, id);
             std::fs::write(&path, ics).map_err(|e| format!("Écriture calendrier : {e}"))?;
-            Ok(json!({"added": true, "title": title, "start": start_raw, "file": path.to_string_lossy()}))
+            Ok(
+                json!({"added": true, "title": title, "start": start_raw, "file": path.to_string_lossy()}),
+            )
         }
         "email_list" => {
             let row = choose(&rows, "email", wanted)?;
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 50);
-            let unseen = args.get("unseen").and_then(|v| v.as_bool()).unwrap_or(false);
-            email_action(row, "list", json!({"limit": limit, "unseen": unseen})).await
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 50);
+            let unseen = args
+                .get("unseen")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            email_action(
+                row,
+                "list",
+                json!({"limit": limit, "unseen": unseen, "query": query}),
+            )
+            .await
         }
         "email_read" => {
             let row = choose(&rows, "email", wanted)?;
             let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            email_action(row, "read", json!({"id": id})).await
+            let save = args
+                .get("save_attachments")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let att_dir = crate::sandbox::workspace_dir(data_dir)
+                .join("email-attachments")
+                .join(format!("msg-{id}"));
+            email_action(row, "read", json!({"id": id, "save_attachments": save, "attachments_dir": att_dir.to_string_lossy()})).await
         }
         "email_send" => {
             let row = choose(&rows, "email", wanted)?;
@@ -801,26 +1237,220 @@ pub async fn call_tool(store: &AgentStore, data_dir: &Path, name: &str, args: &V
             if to.trim().is_empty() {
                 return Err("Destinataire e-mail manquant.".into());
             }
-            email_action(row, "send", json!({"to": to, "subject": subject, "body": body})).await
+            let mut attach_json = Vec::new();
+            if let Some(arr) = args.get("attachments").and_then(|v| v.as_array()) {
+                let ws = crate::sandbox::workspace_dir(data_dir);
+                for item in arr.iter().take(10) {
+                    let rel = item.as_str().unwrap_or("").trim();
+                    if rel.is_empty() {
+                        continue;
+                    }
+                    let path = crate::sandbox::safe_join(&ws, rel)?;
+                    let meta = std::fs::metadata(&path)
+                        .map_err(|e| format!("Pièce jointe {rel} : {e}"))?;
+                    if meta.len() > 10 * 1024 * 1024 {
+                        return Err(format!("Pièce jointe trop volumineuse (> 10 Mo) : {rel}"));
+                    }
+                    let bytes = std::fs::read(&path)
+                        .map_err(|e| format!("Lecture pièce jointe {rel} : {e}"))?;
+                    use base64::Engine;
+                    let filename = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("piece-jointe.bin")
+                        .to_string();
+                    attach_json.push(json!({"filename": filename, "content_b64": base64::engine::general_purpose::STANDARD.encode(bytes)}));
+                }
+            }
+            email_action(
+                row,
+                "send",
+                json!({"to": to, "subject": subject, "body": body, "attach": attach_json}),
+            )
+            .await
         }
         "whatsapp_send_message" => {
             let row = choose(&rows, "whatsapp", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
             let token = secret_value(id, "token").ok_or("Jeton WhatsApp manquant.")?;
             let phone_id = cfg_str(row, "phoneNumberId");
-            let to = args.get("to").and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| cfg_str(row, "defaultTo"));
+            let to = args
+                .get("to")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "defaultTo"));
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let resp = http.post(format!("https://graph.facebook.com/v20.0/{phone_id}/messages")).bearer_auth(&token)
                 .json(&json!({"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": text}})).send().await.map_err(|e| format!("WhatsApp : {e}"))?;
             let status = resp.status();
             let v: Value = resp.json().await.unwrap_or(Value::Null);
             if !status.is_success() {
-                return Err(format!("WhatsApp HTTP {} : {}", status.as_u16(), truncate_chars(&v.to_string(), 200)));
+                return Err(format!(
+                    "WhatsApp HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
             }
             Ok(json!({"sent": true, "to": to}))
         }
+        "instagram_profile" => {
+            let row = choose(&rows, "instagram", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Instagram manquant.")?;
+            let ig_user = cfg_str(row, "igUserId");
+            let resp = http
+                .get(format!("https://graph.facebook.com/v20.0/{ig_user}"))
+                .query(&[
+                    (
+                        "fields",
+                        "id,username,name,followers_count,follows_count,media_count",
+                    ),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("Instagram : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "Instagram HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
+            }
+            Ok(v)
+        }
+        "instagram_list_media" => {
+            let row = choose(&rows, "instagram", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Instagram manquant.")?;
+            let ig_user = cfg_str(row, "igUserId");
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 50)
+                .to_string();
+            let resp = http
+                .get(format!("https://graph.facebook.com/v20.0/{ig_user}/media"))
+                .query(&[("fields", "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count"), ("limit", limit.as_str()), ("access_token", token.as_str())])
+                .send()
+                .await
+                .map_err(|e| format!("Instagram : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "Instagram HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
+            }
+            let items: Vec<Value> = v["data"].as_array().map(|a| a.iter().take(limit.parse::<usize>().unwrap_or(10)).map(|m| json!({"id": m["id"], "caption": m["caption"], "mediaType": m["media_type"], "mediaUrl": m["media_url"], "permalink": m["permalink"], "timestamp": m["timestamp"], "likes": m["like_count"], "comments": m["comments_count"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "instagram_publish_image" => {
+            let row = choose(&rows, "instagram", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value(id, "token").ok_or("Jeton Instagram manquant.")?;
+            let ig_user = cfg_str(row, "igUserId");
+            let image_url = args.get("image_url").and_then(|v| v.as_str()).unwrap_or("");
+            let caption = args.get("caption").and_then(|v| v.as_str()).unwrap_or("");
+            if !image_url.starts_with("http://") && !image_url.starts_with("https://") {
+                return Err(
+                    "URL d'image publique http(s) requise pour publier sur Instagram.".into(),
+                );
+            }
+            let resp = http
+                .post(format!("https://graph.facebook.com/v20.0/{ig_user}/media"))
+                .form(&[
+                    ("image_url", image_url),
+                    ("caption", caption),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("Instagram : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return Err(format!(
+                    "Instagram HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
+            }
+            let creation_id = v["id"].as_str().unwrap_or("").to_string();
+            if creation_id.is_empty() {
+                return Err("Instagram n'a pas renvoyé d'identifiant de conteneur.".into());
+            }
+            let resp2 = http
+                .post(format!(
+                    "https://graph.facebook.com/v20.0/{ig_user}/media_publish"
+                ))
+                .form(&[
+                    ("creation_id", creation_id.as_str()),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("Instagram : {e}"))?;
+            let status2 = resp2.status();
+            let v2: Value = resp2.json().await.unwrap_or(Value::Null);
+            if !status2.is_success() {
+                return Err(format!(
+                    "Instagram HTTP {} : {}",
+                    status2.as_u16(),
+                    truncate_chars(&v2.to_string(), 200)
+                ));
+            }
+            Ok(json!({"published": true, "mediaId": v2["id"]}))
+        }
         other => Err(format!("Outil de connecteur inconnu : {other}")),
     }
+}
+
+/// Parses a Meta WhatsApp Cloud webhook payload into (phoneNumberId, from, text) tuples.
+pub fn parse_whatsapp_webhook(body: &Value) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    if let Some(entries) = body.get("entry").and_then(|e| e.as_array()) {
+        for entry in entries {
+            if let Some(changes) = entry.get("changes").and_then(|c| c.as_array()) {
+                for change in changes {
+                    let value = change.get("value").cloned().unwrap_or(Value::Null);
+                    let phone_id = value
+                        .pointer("/metadata/phone_number_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if phone_id.is_empty() {
+                        continue;
+                    }
+                    if let Some(msgs) = value.get("messages").and_then(|m| m.as_array()) {
+                        for m in msgs {
+                            let from = m
+                                .get("from")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let text = m
+                                .pointer("/text/body")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if !from.is_empty() && !text.is_empty() {
+                                out.push((phone_id.clone(), from, text));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------- test
@@ -833,32 +1463,74 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
     let result: Result<String, String> = match kind.as_str() {
         "telegram" => {
             let token = secret_value(id, "token").ok_or("Jeton manquant")?;
-            let resp = http.get(format!("https://api.telegram.org/bot{token}/getMe")).send().await.map_err(|e| e.to_string())?;
+            let resp = http
+                .get(format!("https://api.telegram.org/bot{token}/getMe"))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
             let v: Value = resp.json().await.unwrap_or(Value::Null);
-            if v["ok"].as_bool() == Some(true) { Ok(format!("Bot @{}", v["result"]["username"].as_str().unwrap_or("telegram"))) } else { Err(truncate_chars(&v.to_string(), 160)) }
+            if v["ok"].as_bool() == Some(true) {
+                Ok(format!(
+                    "Bot @{}",
+                    v["result"]["username"].as_str().unwrap_or("telegram")
+                ))
+            } else {
+                Err(truncate_chars(&v.to_string(), 160))
+            }
         }
         "discord" | "slack" | "webhook" => {
             let url = cfg_str(&row, "webhookUrl");
-            let url = if url.is_empty() { cfg_str(&row, "url") } else { url };
-            crate::net_guard::check_url(&url, allow_private).await.map(|_| "URL de webhook valide".to_string())
+            let url = if url.is_empty() {
+                cfg_str(&row, "url")
+            } else {
+                url
+            };
+            crate::net_guard::check_url(&url, allow_private)
+                .await
+                .map(|_| "URL de webhook valide".to_string())
         }
         "github" => {
             let token = secret_value(id, "token").ok_or("Jeton manquant")?;
-            let resp = http.get("https://api.github.com/user").header("User-Agent", "Wroom").bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+            let resp = http
+                .get("https://api.github.com/user")
+                .header("User-Agent", "Wroom")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
             let status = resp.status();
             let v: Value = resp.json().await.unwrap_or(Value::Null);
-            if status.is_success() { Ok(format!("Connecté : {}", v["login"].as_str().unwrap_or("GitHub"))) } else { Err(format!("GitHub HTTP {}", status.as_u16())) }
+            if status.is_success() {
+                Ok(format!(
+                    "Connecté : {}",
+                    v["login"].as_str().unwrap_or("GitHub")
+                ))
+            } else {
+                Err(format!("GitHub HTTP {}", status.as_u16()))
+            }
         }
         "notion" => {
             let token = secret_value(id, "token").ok_or("Jeton manquant")?;
-            let resp = http.get("https://api.notion.com/v1/users/me").header("Authorization", format!("Bearer {token}")).header("Notion-Version", "2022-06-28").send().await.map_err(|e| e.to_string())?;
+            let resp = http
+                .get("https://api.notion.com/v1/users/me")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Notion-Version", "2022-06-28")
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
             let status = resp.status();
-            if status.is_success() { Ok("Intégration Notion connectée".into()) } else { Err(format!("Notion HTTP {}", status.as_u16())) }
+            if status.is_success() {
+                Ok("Intégration Notion connectée".into())
+            } else {
+                Err(format!("Notion HTTP {}", status.as_u16()))
+            }
         }
         "rss" => {
             let url = crate::net_guard::check_url(&cfg_str(&row, "url"), allow_private).await?;
             let resp = http.get(url).send().await.map_err(|e| e.to_string())?;
-            if !resp.status().is_success() { return Err(format!("Flux HTTP {}", resp.status().as_u16())); }
+            if !resp.status().is_success() {
+                return Err(format!("Flux HTTP {}", resp.status().as_u16()));
+            }
             let text = resp.text().await.unwrap_or_default();
             let items = parse_feed(&text, 50);
             Ok(format!("{} élément(s) détecté(s)", items.len()))
@@ -870,9 +1542,14 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             } else {
                 let safe = crate::net_guard::check_url(&url, allow_private).await?;
                 let resp = http.get(safe).send().await.map_err(|e| e.to_string())?;
-                if !resp.status().is_success() { return Err(format!("Flux ICS HTTP {}", resp.status().as_u16())); }
+                if !resp.status().is_success() {
+                    return Err(format!("Flux ICS HTTP {}", resp.status().as_u16()));
+                }
                 let text = resp.text().await.unwrap_or_default();
-                Ok(format!("{} événement(s) dans le flux ICS", ics_parse_events(&text).len()))
+                Ok(format!(
+                    "{} événement(s) dans le flux ICS",
+                    ics_parse_events(&text).len()
+                ))
             }
         }
         "email" => {
@@ -880,6 +1557,21 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
                 Err("python3 manquant".into())
             } else if cfg_str(&row, "imapHost").is_empty() || cfg_str(&row, "smtpHost").is_empty() {
                 Err("Serveurs IMAP et SMTP requis".into())
+            } else if cfg_str(&row, "authMode").eq_ignore_ascii_case("oauth2") {
+                if secret_value(id, "oauthRefreshToken").is_none()
+                    || secret_value(id, "oauthClientSecret").is_none()
+                    || cfg_str(&row, "oauthClientId").is_empty()
+                {
+                    Err(
+                        "Paramètres OAuth2 incomplets (client_id, client_secret, refresh_token)"
+                            .into(),
+                    )
+                } else {
+                    match email_action(&row, "test", json!({})).await {
+                        Ok(_) => Ok("Connexion IMAP OAuth2 réussie".into()),
+                        Err(e) => Err(e),
+                    }
+                }
             } else if secret_value(id, "password").is_none() {
                 Err("Mot de passe manquant".into())
             } else {
@@ -891,7 +1583,39 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
         }
         "whatsapp" => {
             let _ = secret_value(id, "token").ok_or("Jeton manquant")?;
-            if cfg_str(&row, "phoneNumberId").is_empty() { Err("phoneNumberId manquant".into()) } else { Ok("Configuration WhatsApp Cloud complète".into()) }
+            if cfg_str(&row, "phoneNumberId").is_empty() {
+                Err("phoneNumberId manquant".into())
+            } else {
+                Ok("Configuration WhatsApp Cloud complète".into())
+            }
+        }
+        "instagram" => {
+            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let ig_user = cfg_str(&row, "igUserId");
+            if ig_user.is_empty() {
+                Err("igUserId manquant".into())
+            } else {
+                let resp = http
+                    .get(format!("https://graph.facebook.com/v20.0/{ig_user}"))
+                    .query(&[("fields", "username"), ("access_token", token.as_str())])
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let status = resp.status();
+                let v: Value = resp.json().await.unwrap_or(Value::Null);
+                if status.is_success() && v.get("username").is_some() {
+                    Ok(format!(
+                        "Connecté : @{}",
+                        v["username"].as_str().unwrap_or("instagram")
+                    ))
+                } else {
+                    Err(format!(
+                        "Instagram HTTP {} : {}",
+                        status.as_u16(),
+                        truncate_chars(&v.to_string(), 160)
+                    ))
+                }
+            }
         }
         other => Err(format!("Type inconnu : {other}")),
     };
@@ -906,30 +1630,58 @@ pub async fn telegram_poll(store: &AgentStore) -> Vec<(String, String, String)> 
     let rows = store.connectors_list(true).unwrap_or_default();
     let mut out = Vec::new();
     let http = client(10);
-    for row in rows.iter().filter(|r| r.get("kind").and_then(|k| k.as_str()) == Some("telegram")) {
+    for row in rows
+        .iter()
+        .filter(|r| r.get("kind").and_then(|k| k.as_str()) == Some("telegram"))
+    {
         if !cfg_bool(row, "polling", true) {
             continue;
         }
         let id = row["id"].as_str().unwrap_or("").to_string();
-        let Some(token) = secret_value(&id, "token") else { continue };
+        let Some(token) = secret_value(&id, "token") else {
+            continue;
+        };
         let key = format!("telegramOffset:{id}");
         let offset: i64 = store.kv_get(&key).and_then(|v| v.parse().ok()).unwrap_or(0);
         let url = format!("https://api.telegram.org/bot{token}/getUpdates");
-        let Ok(resp) = http.get(&url).query(&[("offset", offset.to_string()), ("timeout", "0".to_string())]).send().await else { continue };
-        let Ok(v) = resp.json::<Value>().await else { continue };
+        let Ok(resp) = http
+            .get(&url)
+            .query(&[("offset", offset.to_string()), ("timeout", "0".to_string())])
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(v) = resp.json::<Value>().await else {
+            continue;
+        };
         if v["ok"].as_bool() != Some(true) {
             continue;
         }
-        let allowed: Vec<String> = cfg_str(row, "chatIds").split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let allowed: Vec<String> = cfg_str(row, "chatIds")
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         let mut next_offset = offset;
         if let Some(updates) = v["result"].as_array() {
             for u in updates {
                 if let Some(uid) = u["update_id"].as_i64() {
                     next_offset = next_offset.max(uid + 1);
                 }
-                let Some(msg) = u.get("message") else { continue };
-                let chat = msg["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default();
-                let text = msg.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string();
+                let Some(msg) = u.get("message") else {
+                    continue;
+                };
+                let chat = msg["chat"]["id"]
+                    .as_i64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                let text = msg
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 if text.is_empty() || chat.is_empty() {
                     continue;
                 }
@@ -985,23 +1737,66 @@ mod tests {
 
     #[test]
     fn required_connector_fields_are_validated() {
-        let base = std::env::temp_dir().join(format!("wroom-con-test-{}-{}", std::process::id(), crate::models::now_ms()));
+        let base = std::env::temp_dir().join(format!(
+            "wroom-con-test-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
         let store = AgentStore::new(&base);
         store.init().unwrap();
-        let err = save_connector(&store, &serde_json::json!({"kind": "webhook", "label": "Test", "config": {}})).unwrap_err();
+        let err = save_connector(
+            &store,
+            &serde_json::json!({"kind": "webhook", "label": "Test", "config": {}}),
+        )
+        .unwrap_err();
         assert!(err.contains("Champ requis manquant"), "{err}");
-        let err = save_connector(&store, &serde_json::json!({"kind": "rss", "label": "Flux", "config": {}})).unwrap_err();
+        let err = save_connector(
+            &store,
+            &serde_json::json!({"kind": "rss", "label": "Flux", "config": {}}),
+        )
+        .unwrap_err();
         assert!(err.contains("Champ requis manquant"), "{err}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
+    fn parses_whatsapp_cloud_webhook() {
+        let body = json!({"entry":[{"changes":[{"value":{"metadata":{"phone_number_id":"123456"},"messages":[{"from":"33612345678","text":{"body":"Bonjour Wroom"}}]}}]}]});
+        let msgs = parse_whatsapp_webhook(&body);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].0, "123456");
+        assert_eq!(msgs[0].1, "33612345678");
+        assert_eq!(msgs[0].2, "Bonjour Wroom");
+        assert!(parse_whatsapp_webhook(&json!({})).is_empty());
+    }
+
+    #[test]
     fn schema_lists_all_connectors_and_secret_fields() {
-        let kinds: Vec<String> = kind_schema().as_array().unwrap().iter().map(|k| k["kind"].as_str().unwrap().to_string()).collect();
-        for k in ["telegram", "discord", "slack", "webhook", "github", "notion", "rss", "calendar", "email", "whatsapp"] {
+        let kinds: Vec<String> = kind_schema()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k["kind"].as_str().unwrap().to_string())
+            .collect();
+        for k in [
+            "telegram",
+            "discord",
+            "slack",
+            "webhook",
+            "github",
+            "notion",
+            "rss",
+            "calendar",
+            "email",
+            "whatsapp",
+            "instagram",
+        ] {
             assert!(kinds.iter().any(|x| x == k), "missing {k}");
         }
-        assert_eq!(secret_fields("email"), &["password"]);
+        assert_eq!(
+            secret_fields("email"),
+            &["password", "oauthClientSecret", "oauthRefreshToken"]
+        );
         assert_eq!(secret_fields("github"), &["token"]);
         assert!(is_connector_tool("email_send"));
         assert!(!is_connector_tool("read_file"));

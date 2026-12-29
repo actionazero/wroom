@@ -21,9 +21,53 @@ pub struct ToolCtx<'a> {
 /// Safe read-only tools run without asking; mutating / external / local-control tools ask by default.
 pub fn default_policy(tool: &str) -> &'static str {
     match tool {
-        "update_plan" | "list_files" | "read_file" | "web_fetch" | "web_search" | "browser_open" | "browser_read" | "browser_screenshot" | "browser_tabs" | "create_document" | "ocr_image" | "memory_save" | "memory_search" | "goal_list" | "goal_add" | "goal_update" | "workflow_list" | "voice_speak" | "voice_transcribe" | "rss_latest" | "calendar_upcoming" | "calendar_add_event"
-        | "github_notifications" | "github_search_issues" | "notion_search" | "email_list" | "email_read" | "telegram_send_message" | "discord_send_message" | "slack_send_message" | "whatsapp_send_message" => "allow",
-        "write_file" | "delete_file" | "run_shell" | "run_python" | "browser_click" | "browser_type" | "browser_key" | "workflow_create" | "skill_create" | "email_send" | "webhook_post" | "github_create_issue" | "notion_create_page" => "ask",
+        "update_plan"
+        | "list_files"
+        | "read_file"
+        | "web_fetch"
+        | "web_search"
+        | "browser_open"
+        | "browser_read"
+        | "browser_screenshot"
+        | "browser_tabs"
+        | "create_document"
+        | "ocr_image"
+        | "memory_save"
+        | "memory_search"
+        | "goal_list"
+        | "goal_add"
+        | "goal_update"
+        | "workflow_list"
+        | "voice_speak"
+        | "voice_transcribe"
+        | "rss_latest"
+        | "calendar_upcoming"
+        | "calendar_add_event"
+        | "github_notifications"
+        | "github_search_issues"
+        | "notion_search"
+        | "email_list"
+        | "email_read"
+        | "telegram_send_message"
+        | "discord_send_message"
+        | "slack_send_message"
+        | "whatsapp_send_message"
+        | "instagram_profile"
+        | "instagram_list_media" => "allow",
+        "write_file"
+        | "delete_file"
+        | "run_shell"
+        | "run_python"
+        | "browser_click"
+        | "browser_type"
+        | "browser_key"
+        | "workflow_create"
+        | "skill_create"
+        | "email_send"
+        | "webhook_post"
+        | "github_create_issue"
+        | "notion_create_page"
+        | "instagram_publish_image" => "ask",
         _ if tool.starts_with("computer_") => "ask",
         _ if tool.starts_with("skill_") => "ask",
         _ if tool.starts_with("mcp__") => "ask",
@@ -80,14 +124,24 @@ pub fn all_defs(store: &AgentStore) -> Vec<Value> {
     for d in defs.iter_mut() {
         let name = d["name"].as_str().unwrap_or("").to_string();
         if let Some(obj) = d.as_object_mut() {
-            obj.insert("policy".into(), json!(store.policy_get(&name).unwrap_or_else(|| default_policy(&name).to_string())));
+            obj.insert(
+                "policy".into(),
+                json!(store
+                    .policy_get(&name)
+                    .unwrap_or_else(|| default_policy(&name).to_string())),
+            );
         }
     }
     for t in crate::connectors::tool_defs(store) {
         let name = t["name"].as_str().unwrap_or("").to_string();
         let mut t = t;
         if let Some(obj) = t.as_object_mut() {
-            obj.insert("policy".into(), json!(store.policy_get(&name).unwrap_or_else(|| default_policy(&name).to_string())));
+            obj.insert(
+                "policy".into(),
+                json!(store
+                    .policy_get(&name)
+                    .unwrap_or_else(|| default_policy(&name).to_string())),
+            );
         }
         defs.push(t);
     }
@@ -95,10 +149,21 @@ pub fn all_defs(store: &AgentStore) -> Vec<Value> {
         let id = skill["id"].as_str().unwrap_or("").to_string();
         let name = skill["name"].as_str().unwrap_or("").to_string();
         let tool = format!("skill_{name}");
-        let desc = format!("Outil personnalisé « {name} » : {}", skill["description"].as_str().unwrap_or(""));
-        let mut t = spec(&tool, &desc, json!({"input": {"type": "string", "description": "Entrée transmise au script"}}), &[]);
+        let desc = format!(
+            "Outil personnalisé « {name} » : {}",
+            skill["description"].as_str().unwrap_or("")
+        );
+        let mut t = spec(
+            &tool,
+            &desc,
+            json!({"input": {"type": "string", "description": "Entrée transmise au script"}}),
+            &[],
+        );
         if let Some(obj) = t.as_object_mut() {
-            obj.insert("policy".into(), json!(store.policy_get(&tool).unwrap_or_else(|| "ask".to_string())));
+            obj.insert(
+                "policy".into(),
+                json!(store.policy_get(&tool).unwrap_or_else(|| "ask".to_string())),
+            );
             obj.insert("skillId".into(), json!(id));
         }
         defs.push(t);
@@ -136,7 +201,9 @@ fn remove_block(html: &str, tag: &str) -> String {
     let mut guard = 0;
     while guard < 60 {
         guard += 1;
-        let Some(start) = find_ci(&s, &open) else { break };
+        let Some(start) = find_ci(&s, &open) else {
+            break;
+        };
         let Some(rel_end) = find_ci(&s[start..], &close) else {
             s.replace_range(start.., " ");
             break;
@@ -161,7 +228,17 @@ pub fn html_to_text(html: &str) -> String {
         } else if in_tag {
             if c == '>' {
                 let t = tag.trim().to_ascii_lowercase();
-                if t == "br" || t == "br/" || t.starts_with("/p") || t.starts_with("/div") || t.starts_with("/li") || t.starts_with("/h") || t.starts_with("/tr") || t.starts_with("/section") || t.starts_with("/article") || t.starts_with("/pre") {
+                if t == "br"
+                    || t == "br/"
+                    || t.starts_with("/p")
+                    || t.starts_with("/div")
+                    || t.starts_with("/li")
+                    || t.starts_with("/h")
+                    || t.starts_with("/tr")
+                    || t.starts_with("/section")
+                    || t.starts_with("/article")
+                    || t.starts_with("/pre")
+                {
                     out.push('\n');
                 }
                 in_tag = false;
@@ -223,7 +300,9 @@ pub fn parse_ddg_html(html: &str, max: usize) -> Vec<Value> {
     let mut out = Vec::new();
     let mut rest = html;
     while out.len() < max {
-        let Some(pos) = rest.find("result__a") else { break };
+        let Some(pos) = rest.find("result__a") else {
+            break;
+        };
         let before = &rest[..pos];
         let tag_start = before.rfind('<').unwrap_or(0);
         let tag = &rest[tag_start..];
@@ -245,7 +324,10 @@ pub fn parse_ddg_html(html: &str, max: usize) -> Vec<Value> {
         let snippet = after.find("result__snippet").map(|sp| {
             let chunk = &after[sp..];
             let text = chunk.split('>').skip(1).collect::<Vec<_>>().join(">");
-            let end = text.find("</a>").or_else(|| text.find("</div>")).unwrap_or(text.len().min(300));
+            let end = text
+                .find("</a>")
+                .or_else(|| text.find("</div>"))
+                .unwrap_or(text.len().min(300));
             html_to_text(&text[..end])
         });
         if !title.is_empty() && url.starts_with("http") {
@@ -266,19 +348,41 @@ async fn web_search(ctx: &ToolCtx<'_>, query: &str, max_results: usize) -> Resul
     let client = crate::net_guard::client(20, allow_private);
     if !searx.trim().is_empty() {
         let url = format!("{}/search", searx.trim().trim_end_matches('/'));
-        let resp = client.get(&url).query(&[("q", query), ("format", "json")]).send().await.map_err(|e| format!("SearXNG : {e}"))?;
+        let resp = client
+            .get(&url)
+            .query(&[("q", query), ("format", "json")])
+            .send()
+            .await
+            .map_err(|e| format!("SearXNG : {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("SearXNG HTTP {}", resp.status().as_u16()));
         }
         let v: Value = resp.json().await.map_err(|e| format!("SearXNG : {e}"))?;
-        let items: Vec<Value> = v["results"].as_array().map(|a| a.iter().take(max_results).map(|r| json!({"title": r["title"], "url": r["url"], "snippet": r["content"]})).collect()).unwrap_or_default();
+        let items: Vec<Value> = v["results"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .take(max_results)
+                    .map(|r| json!({"title": r["title"], "url": r["url"], "snippet": r["content"]}))
+                    .collect()
+            })
+            .unwrap_or_default();
         return Ok(json!({"engine": "searxng", "items": items}));
     }
-    let resp = client.get("https://html.duckduckgo.com/html/").query(&[("q", query)]).send().await.map_err(|e| format!("Recherche web : {e}"))?;
+    let resp = client
+        .get("https://html.duckduckgo.com/html/")
+        .query(&[("q", query)])
+        .send()
+        .await
+        .map_err(|e| format!("Recherche web : {e}"))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(format!("Recherche web HTTP {} : {}", status.as_u16(), truncate_chars(&text, 120)));
+        return Err(format!(
+            "Recherche web HTTP {} : {}",
+            status.as_u16(),
+            truncate_chars(&text, 120)
+        ));
     }
     let items = parse_ddg_html(&text, max_results);
     Ok(json!({"engine": "duckduckgo", "items": items}))
@@ -308,7 +412,16 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Value, String> {
     if let Some(short) = name.strip_prefix("computer_") {
         let state = ctx.app.state::<crate::store::AppState>();
-        return crate::computer::run_tool(ctx.app, &state.db, &state.paths, &state.approvals, short, args, true).await;
+        return crate::computer::run_tool(
+            ctx.app,
+            &state.db,
+            &state.paths,
+            &state.approvals,
+            short,
+            args,
+            true,
+        )
+        .await;
     }
     if crate::connectors::is_connector_tool(name) {
         return crate::connectors::call_tool(ctx.store, ctx.data_dir, name, args).await;
@@ -321,7 +434,10 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         return crate::mcp_client::call_tool(&server, &tool, args).await;
     }
     if let Some(skill_name) = name.strip_prefix("skill_") {
-        let skill = ctx.store.skill_get(skill_name).ok_or("Outil personnalisé introuvable")?;
+        let skill = ctx
+            .store
+            .skill_get(skill_name)
+            .ok_or("Outil personnalisé introuvable")?;
         let language = skill["language"].as_str().unwrap_or("bash");
         let code = skill["code"].as_str().unwrap_or("");
         let input = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
@@ -329,16 +445,40 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         let ws = sandbox::workspace_dir(ctx.data_dir);
         let tmp = ws.join(".wroom-tmp");
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        let file = tmp.join(format!("skill_{skill_name}.{}", if language == "python" { "py" } else { "sh" }));
+        let file = tmp.join(format!(
+            "skill_{skill_name}.{}",
+            if language == "python" { "py" } else { "sh" }
+        ));
         std::fs::write(&file, code).map_err(|e| e.to_string())?;
-        let rel = format!(".wroom-tmp/skill_{skill_name}.{}", if language == "python" { "py" } else { "sh" });
-        let cmd = if language == "python" { format!("SKILL_INPUT='{escaped}' python3 {rel}") } else { format!("SKILL_INPUT='{escaped}' bash {rel}") };
-        let timeout = args.get("timeout_s").and_then(|v| v.as_i64()).unwrap_or(60).clamp(1, 180) as u64;
-        let allow_unsandboxed = ctx.store.kv_get("allowUnsandboxed").map(|v| v == "true").unwrap_or(false);
-        return sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed).await.map(|o| o.to_json());
+        let rel = format!(
+            ".wroom-tmp/skill_{skill_name}.{}",
+            if language == "python" { "py" } else { "sh" }
+        );
+        let cmd = if language == "python" {
+            format!("SKILL_INPUT='{escaped}' python3 {rel}")
+        } else {
+            format!("SKILL_INPUT='{escaped}' bash {rel}")
+        };
+        let timeout = args
+            .get("timeout_s")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(60)
+            .clamp(1, 180) as u64;
+        let allow_unsandboxed = ctx
+            .store
+            .kv_get("allowUnsandboxed")
+            .map(|v| v == "true")
+            .unwrap_or(false);
+        return sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed)
+            .await
+            .map(|o| o.to_json());
     }
     let ws = sandbox::workspace_dir(ctx.data_dir);
-    let allow_unsandboxed = ctx.store.kv_get("allowUnsandboxed").map(|v| v == "true").unwrap_or(false);
+    let allow_unsandboxed = ctx
+        .store
+        .kv_get("allowUnsandboxed")
+        .map(|v| v == "true")
+        .unwrap_or(false);
     match name {
         "update_plan" => {
             let steps = args.get("steps").cloned().unwrap_or(json!([]));
@@ -346,7 +486,8 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
                 return Err("steps doit être un tableau de chaînes.".into());
             }
             let plan = json!({"steps": steps, "current": args.get("current").and_then(|v| v.as_i64()).unwrap_or(0), "note": args.get("note").and_then(|v| v.as_str()).unwrap_or("")});
-            ctx.store.run_update(ctx.run_id, &[("plan", plan.clone())])?;
+            ctx.store
+                .run_update(ctx.run_id, &[("plan", plan.clone())])?;
             Ok(json!({"plan": plan}))
         }
         "list_files" => {
@@ -364,19 +505,32 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
             Ok(json!({"path": rel, "entries": entries}))
         }
         "read_file" => {
-            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
+            let rel = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("path manquant")?;
             let path = sandbox::safe_join(&ws, rel)?;
             let bytes = std::fs::read(&path).map_err(|e| format!("Lecture impossible : {e}"))?;
             if bytes.len() > 2_000_000 {
                 return Err("Fichier trop volumineux (> 2 Mo).".into());
             }
-            let max = args.get("max_chars").and_then(|v| v.as_i64()).unwrap_or(20000).clamp(200, 60000) as usize;
+            let max = args
+                .get("max_chars")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20000)
+                .clamp(200, 60000) as usize;
             let text = truncate_chars(&String::from_utf8_lossy(&bytes), max);
             Ok(json!({"path": rel, "content": text, "bytes": bytes.len()}))
         }
         "write_file" => {
-            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
-            let content = args.get("content").and_then(|v| v.as_str()).ok_or("content manquant")?;
+            let rel = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("path manquant")?;
+            let content = args
+                .get("content")
+                .and_then(|v| v.as_str())
+                .ok_or("content manquant")?;
             let path = sandbox::safe_join(&ws, rel)?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -385,7 +539,10 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
             Ok(json!({"path": rel, "bytes": content.len()}))
         }
         "delete_file" => {
-            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
+            let rel = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("path manquant")?;
             let path = sandbox::safe_join(&ws, rel)?;
             if path == ws {
                 return Err("Impossible de supprimer le dossier de travail.".into());
@@ -398,48 +555,101 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
             Ok(json!({"deleted": rel}))
         }
         "run_shell" => {
-            let command = args.get("command").and_then(|v| v.as_str()).ok_or("command manquant")?;
-            let timeout = args.get("timeout_s").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 300) as u64;
-            let network = args.get("network").and_then(|v| v.as_bool()).unwrap_or(false);
-            let out = sandbox::run_command(&ws, command, timeout, network, allow_unsandboxed).await?;
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .ok_or("command manquant")?;
+            let timeout = args
+                .get("timeout_s")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(30)
+                .clamp(1, 300) as u64;
+            let network = args
+                .get("network")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let out =
+                sandbox::run_command(&ws, command, timeout, network, allow_unsandboxed).await?;
             Ok(out.to_json())
         }
         "run_python" => {
-            let code = args.get("code").and_then(|v| v.as_str()).ok_or("code manquant")?;
-            let timeout = args.get("timeout_s").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 300) as u64;
+            let code = args
+                .get("code")
+                .and_then(|v| v.as_str())
+                .ok_or("code manquant")?;
+            let timeout = args
+                .get("timeout_s")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(30)
+                .clamp(1, 300) as u64;
             let out = sandbox::run_python(&ws, code, timeout, allow_unsandboxed).await?;
             Ok(out.to_json())
         }
         "web_fetch" => {
-            let url = args.get("url").and_then(|v| v.as_str()).ok_or("url manquant")?.trim();
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .ok_or("url manquant")?
+                .trim();
             let allow_private = crate::net_guard::allow_private(ctx.store);
             let safe = crate::net_guard::check_url(url, allow_private).await?;
-            let resp = crate::net_guard::client(20, allow_private).get(safe).send().await.map_err(|e| format!("Requête web : {e}"))?;
+            let resp = crate::net_guard::client(20, allow_private)
+                .get(safe)
+                .send()
+                .await
+                .map_err(|e| format!("Requête web : {e}"))?;
             let status = resp.status().as_u16();
-            let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
             if let Some(len) = resp.content_length() {
                 if len > 3_000_000 {
                     return Err(format!("Page trop volumineuse ({len} octets)."));
                 }
             }
             let text = resp.text().await.unwrap_or_default();
-            let clean = if ct.contains("html") { html_to_text(&text) } else { text };
-            let max = args.get("max_chars").and_then(|v| v.as_i64()).unwrap_or(12000).clamp(500, 40000) as usize;
-            Ok(json!({"url": url, "status": status, "contentType": ct, "text": truncate_chars(&clean, max)}))
+            let clean = if ct.contains("html") {
+                html_to_text(&text)
+            } else {
+                text
+            };
+            let max = args
+                .get("max_chars")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(12000)
+                .clamp(500, 40000) as usize;
+            Ok(
+                json!({"url": url, "status": status, "contentType": ct, "text": truncate_chars(&clean, max)}),
+            )
         }
         "web_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).ok_or("query manquant")?;
-            let max = args.get("max_results").and_then(|v| v.as_i64()).unwrap_or(5) as usize;
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("query manquant")?;
+            let max = args
+                .get("max_results")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(5) as usize;
             web_search(ctx, query, max).await
         }
         "browser_open" => {
-            let url = args.get("url").and_then(|v| v.as_str()).ok_or("url manquant")?;
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .ok_or("url manquant")?;
             let allow_private = crate::net_guard::allow_private(ctx.store);
             let safe = crate::net_guard::check_url(url, allow_private).await?;
             crate::browser::open(ctx.data_dir, safe.as_str()).await
         }
         "browser_read" => {
-            let max = args.get("max_chars").and_then(|v| v.as_i64()).unwrap_or(12000) as usize;
+            let max = args
+                .get("max_chars")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(12000) as usize;
             crate::browser::read(ctx.data_dir, max).await
         }
         "browser_click" => {
@@ -452,12 +662,21 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         }
         "browser_type" => {
             let selector = args.get("selector").and_then(|v| v.as_str());
-            let text = args.get("text").and_then(|v| v.as_str()).ok_or("text manquant")?;
-            let submit = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("text manquant")?;
+            let submit = args
+                .get("submit")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             crate::browser::type_text(ctx.data_dir, selector, text, submit).await
         }
         "browser_key" => {
-            let key = args.get("key").and_then(|v| v.as_str()).ok_or("key manquant")?;
+            let key = args
+                .get("key")
+                .and_then(|v| v.as_str())
+                .ok_or("key manquant")?;
             crate::browser::press_key(ctx.data_dir, key).await
         }
         "browser_screenshot" => {
@@ -466,65 +685,134 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         }
         "browser_tabs" => crate::browser::tabs(ctx.data_dir).await,
         "create_document" => {
-            let format = args.get("format").and_then(|v| v.as_str()).ok_or("format manquant")?;
-            let title = args.get("title").and_then(|v| v.as_str()).ok_or("title manquant")?;
+            let format = args
+                .get("format")
+                .and_then(|v| v.as_str())
+                .ok_or("format manquant")?;
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("title manquant")?;
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let rows = args.get("rows");
             let dir = ctx.data_dir.join("documents");
             let path = crate::documents::save_document(&dir, format, title, content, rows)?;
-            Ok(json!({"path": path.to_string_lossy().to_string(), "title": title, "format": format}))
+            Ok(
+                json!({"path": path.to_string_lossy().to_string(), "title": title, "format": format}),
+            )
         }
         "ocr_image" => {
             if !binary_available("tesseract") {
-                return Err("tesseract introuvable : installez-le (pacman -S tesseract) pour l'OCR.".into());
+                return Err(
+                    "tesseract introuvable : installez-le (pacman -S tesseract) pour l'OCR.".into(),
+                );
             }
-            let rel = args.get("path").and_then(|v| v.as_str()).ok_or("path manquant")?;
+            let rel = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("path manquant")?;
             let path = sandbox::safe_join(&ws, rel)?;
             if !path.is_file() {
                 return Err(format!("Image introuvable dans le workspace : {rel}"));
             }
-            let default_lang = if std::path::Path::new("/usr/share/tessdata/fra.traineddata").is_file() { "fra+eng" } else { "eng" };
-            let lang = args.get("lang").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(default_lang);
-            let out = tokio::time::timeout(Duration::from_secs(90), tokio::process::Command::new("tesseract").arg(&path).arg("stdout").args(["-l", lang]).output())
-                .await
-                .map_err(|_| "OCR interrompu (timeout).".to_string())?
-                .map_err(|e| format!("tesseract : {e}"))?;
+            let default_lang =
+                if std::path::Path::new("/usr/share/tessdata/fra.traineddata").is_file() {
+                    "fra+eng"
+                } else {
+                    "eng"
+                };
+            let lang = args
+                .get("lang")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_lang);
+            let out = tokio::time::timeout(
+                Duration::from_secs(90),
+                tokio::process::Command::new("tesseract")
+                    .arg(&path)
+                    .arg("stdout")
+                    .args(["-l", lang])
+                    .output(),
+            )
+            .await
+            .map_err(|_| "OCR interrompu (timeout).".to_string())?
+            .map_err(|e| format!("tesseract : {e}"))?;
             if !out.status.success() {
-                return Err(format!("tesseract a échoué : {}", truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)));
+                return Err(format!(
+                    "tesseract a échoué : {}",
+                    truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
+                ));
             }
-            Ok(json!({"path": rel, "text": truncate_chars(&String::from_utf8_lossy(&out.stdout), 30000)}))
+            Ok(
+                json!({"path": rel, "text": truncate_chars(&String::from_utf8_lossy(&out.stdout), 30000)}),
+            )
         }
         "voice_transcribe" => {
             let model = ctx.store.kv_get("voiceModelPath");
-            if let Some(rel) = args.get("path").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            if let Some(rel) = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
                 let path = sandbox::safe_join(&ws, rel)?;
-                let text = crate::voice::transcribe_file(&path, ctx.data_dir, model.as_deref()).await?;
+                let text =
+                    crate::voice::transcribe_file(&path, ctx.data_dir, model.as_deref()).await?;
                 Ok(json!({"text": text}))
             } else {
-                let seconds = args.get("seconds").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 60) as u32;
-                let text = crate::voice::record_and_transcribe(seconds, ctx.data_dir, model.as_deref()).await?;
+                let seconds = args
+                    .get("seconds")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(5)
+                    .clamp(1, 60) as u32;
+                let text =
+                    crate::voice::record_and_transcribe(seconds, ctx.data_dir, model.as_deref())
+                        .await?;
                 Ok(json!({"text": text}))
             }
         }
         "voice_speak" => {
-            let text = args.get("text").and_then(|v| v.as_str()).ok_or("text manquant")?;
-            let lang = args.get("lang").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| ctx.store.kv_get("voiceLang")).unwrap_or_else(|| "fr".into());
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("text manquant")?;
+            let lang = args
+                .get("lang")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| ctx.store.kv_get("voiceLang"))
+                .unwrap_or_else(|| "fr".into());
             let piper = ctx.store.kv_get("voicePiperModel");
             let msg = crate::voice::speak(text, &lang, piper.as_deref()).await?;
             Ok(json!({"message": msg}))
         }
         "memory_save" => {
-            let text = args.get("text").and_then(|v| v.as_str()).ok_or("text manquant")?;
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("text manquant")?;
             let tags = args.get("tags").and_then(|v| v.as_str()).unwrap_or("");
-            let model = ctx.store.kv_get("embeddingModel").unwrap_or_else(|| "nomic-embed-text".into());
+            let model = ctx
+                .store
+                .kv_get("embeddingModel")
+                .unwrap_or_else(|| "nomic-embed-text".into());
             let emb = crate::agent_llm::embed(ctx.providers, &model, text).await;
             let id = ctx.store.memory_add(text, tags, emb.as_deref())?;
             Ok(json!({"saved": true, "id": id, "embedded": emb.is_some()}))
         }
         "memory_search" => {
-            let query = args.get("query").and_then(|v| v.as_str()).ok_or("query manquant")?;
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(8).clamp(1, 30) as usize;
-            let model = ctx.store.kv_get("embeddingModel").unwrap_or_else(|| "nomic-embed-text".into());
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .ok_or("query manquant")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(8)
+                .clamp(1, 30) as usize;
+            let model = ctx
+                .store
+                .kv_get("embeddingModel")
+                .unwrap_or_else(|| "nomic-embed-text".into());
             let qemb = crate::agent_llm::embed(ctx.providers, &model, query).await;
             let q_lower = query.to_lowercase();
             let terms: Vec<&str> = q_lower.split_whitespace().filter(|w| w.len() > 2).collect();
@@ -533,13 +821,20 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
                 let text = m["text"].as_str().unwrap_or("").to_string();
                 let mut score = 0.0f32;
                 if let (Some(qv), Some(emb)) = (&qemb, m["embedding"].as_array()) {
-                    let bv: Vec<f32> = emb.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
+                    let bv: Vec<f32> = emb
+                        .iter()
+                        .filter_map(|x| x.as_f64().map(|f| f as f32))
+                        .collect();
                     score = cosine(qv, &bv);
                 }
                 if score <= 0.01 {
                     let lower = text.to_lowercase();
                     let hits = terms.iter().filter(|t| lower.contains(**t)).count() as f32;
-                    score = if terms.is_empty() { 0.0 } else { hits / terms.len() as f32 };
+                    score = if terms.is_empty() {
+                        0.0
+                    } else {
+                        hits / terms.len() as f32
+                    };
                 }
                 if score > 0.01 {
                     scored.push((score, json!({"id": m["id"], "text": text, "tags": m["tags"], "ts": m["ts"], "score": (score * 1000.0).round() / 1000.0})));
@@ -551,39 +846,95 @@ pub async fn execute(ctx: &ToolCtx<'_>, name: &str, args: &Value) -> Result<Valu
         }
         "goal_list" => Ok(json!({"items": ctx.store.goals_list()})),
         "goal_add" => {
-            let title = args.get("title").and_then(|v| v.as_str()).ok_or("title manquant")?;
-            let desc = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
-            let milestones: Vec<Value> = args.get("milestones").and_then(|v| v.as_array()).map(|a| a.iter().map(|m| json!({"text": m.as_str().unwrap_or(""), "done": false})).collect()).unwrap_or_default();
-            let id = ctx.store.goal_save(None, title, desc, "active", 0, &Value::Array(milestones))?;
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("title manquant")?;
+            let desc = args
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let milestones: Vec<Value> = args
+                .get("milestones")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .map(|m| json!({"text": m.as_str().unwrap_or(""), "done": false}))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let id =
+                ctx.store
+                    .goal_save(None, title, desc, "active", 0, &Value::Array(milestones))?;
             Ok(json!({"created": true, "id": id}))
         }
         "goal_update" => {
-            let id = args.get("id").and_then(|v| v.as_str()).ok_or("id manquant")?;
+            let id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("id manquant")?;
             let existing = ctx.store.goal_get(id).ok_or("Objectif introuvable")?;
             let title = existing["title"].as_str().unwrap_or("");
             let desc = existing["description"].as_str().unwrap_or("");
-            let status = args.get("status").and_then(|v| v.as_str()).unwrap_or(existing["status"].as_str().unwrap_or("active"));
-            let progress = args.get("progress").and_then(|v| v.as_i64()).unwrap_or(existing["progress"].as_i64().unwrap_or(0));
+            let status = args
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or(existing["status"].as_str().unwrap_or("active"));
+            let progress = args
+                .get("progress")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(existing["progress"].as_i64().unwrap_or(0));
             let milestones = existing["milestones"].clone();
-            ctx.store.goal_save(Some(id), title, desc, status, progress, &milestones)?;
+            ctx.store
+                .goal_save(Some(id), title, desc, status, progress, &milestones)?;
             Ok(json!({"updated": true, "id": id, "progress": progress, "status": status}))
         }
         "workflow_list" => Ok(json!({"items": ctx.store.workflows_list()})),
         "workflow_create" => {
-            let name = args.get("name").and_then(|v| v.as_str()).ok_or("name manquant")?;
-            let prompt = args.get("prompt").and_then(|v| v.as_str()).ok_or("prompt manquant")?;
-            let kind = args.get("trigger_kind").and_then(|v| v.as_str()).unwrap_or("manual");
-            let config = args.get("trigger_config").cloned().unwrap_or_else(|| json!({}));
-            let id = ctx.store.workflow_save(None, name, true, kind, &config, prompt, None)?;
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or("name manquant")?;
+            let prompt = args
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .ok_or("prompt manquant")?;
+            let kind = args
+                .get("trigger_kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("manual");
+            let config = args
+                .get("trigger_config")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let id = ctx
+                .store
+                .workflow_save(None, name, true, kind, &config, prompt, None)?;
             Ok(json!({"created": true, "id": id}))
         }
         "skill_create" => {
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-            if name.len() < 2 || name.len() > 40 || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if name.len() < 2
+                || name.len() > 40
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            {
                 return Err("Nom d'outil invalide (2–40 caractères : a-z, 0-9, _).".into());
             }
-            let description = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
-            let language = args.get("language").and_then(|v| v.as_str()).unwrap_or("bash");
+            let description = args
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let language = args
+                .get("language")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bash");
             if !matches!(language, "bash" | "python") {
                 return Err("Langage non pris en charge (bash ou python).".into());
             }

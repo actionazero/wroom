@@ -31,3 +31,8 @@ Computer Use tools are disabled by default (Wroom › Réglages › Computer Use
 
 - `POST /v1/agent/runs/{id}/cancel`, `GET/DELETE /v1/agent/sessions[/{id}]`, `DELETE /v1/goals/{id}`, `DELETE /v1/workflows/{id}`
 - `POST /v1/hooks/{secret}` supports optional `X-Wroom-Signature: sha256=<hmac-sha256-hex>` header.
+
+- Mobile PWA: `GET /app` (installable web chat, staff API key).
+- WhatsApp Cloud webhook: `GET/POST /v1/connectors/whatsapp/webhook`.
+- Instagram tools (when connector configured): `instagram_profile`, `instagram_list_media`, `instagram_publish_image`.
+- Email: `email_send` supports workspace `attachments`; `email_read` supports `save_attachments`; `email_list` supports `query`.

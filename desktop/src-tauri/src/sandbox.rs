@@ -33,7 +33,8 @@ pub fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() || trimmed == "." {
         return Ok(base.to_path_buf());
     }
-    if trimmed.starts_with('/') || trimmed.contains('\\') || trimmed.chars().any(|c| c.is_control()) {
+    if trimmed.starts_with('/') || trimmed.contains('\\') || trimmed.chars().any(|c| c.is_control())
+    {
         return Err("Chemin invalide (relatif au dossier de travail attendu).".into());
     }
     let mut out = base.to_path_buf();
@@ -63,7 +64,13 @@ pub fn truncate_chars(text: &str, max: usize) -> String {
     out
 }
 
-pub async fn run_command(workspace: &Path, command: &str, timeout_s: u64, network: bool, allow_unsandboxed: bool) -> Result<SandboxOutput, String> {
+pub async fn run_command(
+    workspace: &Path,
+    command: &str,
+    timeout_s: u64,
+    network: bool,
+    allow_unsandboxed: bool,
+) -> Result<SandboxOutput, String> {
     let timeout = timeout_s.clamp(1, 300);
     let _ = std::fs::create_dir_all(workspace);
     let mut cmd = if binary_available("bwrap") {
@@ -99,19 +106,33 @@ pub async fn run_command(workspace: &Path, command: &str, timeout_s: u64, networ
         if network {
             c.arg("--share-net");
         }
-        let limited = format!("ulimit -t {} 2>/dev/null; ulimit -u 256 2>/dev/null; ulimit -f 102400 2>/dev/null; {}", timeout, command);
+        let limited = format!(
+            "ulimit -t {} 2>/dev/null; ulimit -u 256 2>/dev/null; ulimit -f 102400 2>/dev/null; {}",
+            timeout, command
+        );
         c.arg("--").arg("/bin/sh").arg("-lc").arg(limited);
         c
     } else if allow_unsandboxed {
         let mut c = Command::new("/bin/sh");
-        let limited = format!("ulimit -t {} 2>/dev/null; ulimit -u 256 2>/dev/null; ulimit -f 102400 2>/dev/null; {}", timeout, command);
+        let limited = format!(
+            "ulimit -t {} 2>/dev/null; ulimit -u 256 2>/dev/null; ulimit -f 102400 2>/dev/null; {}",
+            timeout, command
+        );
         c.arg("-lc").arg(limited).current_dir(workspace);
         c
     } else {
         return Err("bubblewrap (`bwrap`) est introuvable : installez-le (pacman -S bubblewrap) pour exécuter des commandes sandboxées.".into());
     };
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).env("HOME", "/workspace").env("TMPDIR", "/tmp").env("PATH", "/usr/local/bin:/usr/bin:/bin");
-    let child = cmd.spawn().map_err(|e| format!("Lancement de la commande impossible : {e}"))?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env("HOME", "/workspace")
+        .env("TMPDIR", "/tmp")
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Lancement de la commande impossible : {e}"))?;
     match tokio::time::timeout(Duration::from_secs(timeout), child.wait_with_output()).await {
         Ok(Ok(output)) => Ok(SandboxOutput {
             stdout: truncate_chars(&String::from_utf8_lossy(&output.stdout), 60_000),
@@ -120,18 +141,35 @@ pub async fn run_command(workspace: &Path, command: &str, timeout_s: u64, networ
             timed_out: false,
         }),
         Ok(Err(e)) => Err(format!("Exécution impossible : {e}")),
-        Err(_) => Ok(SandboxOutput { stdout: String::new(), stderr: format!("Commande interrompue après {timeout} s (timeout)."), exit_code: None, timed_out: true }),
+        Err(_) => Ok(SandboxOutput {
+            stdout: String::new(),
+            stderr: format!("Commande interrompue après {timeout} s (timeout)."),
+            exit_code: None,
+            timed_out: true,
+        }),
     }
 }
 
-pub async fn run_python(workspace: &Path, code: &str, timeout_s: u64, allow_unsandboxed: bool) -> Result<SandboxOutput, String> {
+pub async fn run_python(
+    workspace: &Path,
+    code: &str,
+    timeout_s: u64,
+    allow_unsandboxed: bool,
+) -> Result<SandboxOutput, String> {
     let tmp_dir = workspace.join(".wroom-tmp");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Dossier temporaire : {e}"))?;
     let name = format!("run_{}.py", uuid::Uuid::new_v4().simple());
     let path = tmp_dir.join(&name);
     std::fs::write(&path, code).map_err(|e| format!("Écriture du script Python : {e}"))?;
     let script = format!(".wroom-tmp/{name}");
-    let result = run_command(workspace, &format!("python3 {script}"), timeout_s, false, allow_unsandboxed).await;
+    let result = run_command(
+        workspace,
+        &format!("python3 {script}"),
+        timeout_s,
+        false,
+        allow_unsandboxed,
+    )
+    .await;
     let _ = std::fs::remove_file(&path);
     result
 }
@@ -144,7 +182,10 @@ mod tests {
     fn workspace_paths_are_confined() {
         let base = Path::new("/tmp/ws-test");
         assert_eq!(safe_join(base, "").unwrap(), base);
-        assert_eq!(safe_join(base, "notes/a.txt").unwrap(), base.join("notes/a.txt"));
+        assert_eq!(
+            safe_join(base, "notes/a.txt").unwrap(),
+            base.join("notes/a.txt")
+        );
         assert!(safe_join(base, "../escape").is_err());
         assert!(safe_join(base, "/etc/passwd").is_err());
         assert!(safe_join(base, "a\\b").is_err());
@@ -157,7 +198,9 @@ mod tests {
         }
         let ws = std::env::temp_dir().join(format!("wroom-sandbox-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&ws);
-        let out = run_command(&ws, "echo hello && pwd", 10, false, false).await.unwrap();
+        let out = run_command(&ws, "echo hello && pwd", 10, false, false)
+            .await
+            .unwrap();
         // Some CI runners (GitHub Actions) restrict unprivileged user namespaces: skip when bwrap cannot start there.
         if out.exit_code != Some(0) {
             let _ = std::fs::remove_dir_all(&ws);

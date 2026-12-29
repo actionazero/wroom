@@ -25,12 +25,17 @@ fn parse(text: String) -> Value {
 
 impl AgentStore {
     pub fn new(data_dir: &Path) -> Self {
-        AgentStore { path: data_dir.join("agent.db") }
+        AgentStore {
+            path: data_dir.join("agent.db"),
+        }
     }
 
     pub fn conn(&self) -> Result<Connection, String> {
         let conn = Connection::open(&self.path).map_err(|e| format!("SQLite : {e}"))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;").map_err(|e| format!("SQLite : {e}"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
+        )
+        .map_err(|e| format!("SQLite : {e}"))?;
         Ok(conn)
     }
 
@@ -107,12 +112,18 @@ CREATE TABLE IF NOT EXISTS memories (
         )
         .map_err(|e| format!("SQLite init : {e}"))?;
         // Migrations (PRAGMA user_version).
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
         if version < 1 {
-            let has_ok = conn.prepare("PRAGMA table_info(messages)").ok().and_then(|mut s| {
-                let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
-                Some(rows.filter_map(|x| x.ok()).any(|c| c == "ok"))
-            }).unwrap_or(false);
+            let has_ok = conn
+                .prepare("PRAGMA table_info(messages)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).any(|c| c == "ok"))
+                })
+                .unwrap_or(false);
             if !has_ok {
                 let _ = conn.execute("ALTER TABLE messages ADD COLUMN ok INTEGER", []);
             }
@@ -128,14 +139,21 @@ CREATE TABLE IF NOT EXISTS memories (
         }
         let _ = std::fs::remove_file(dest);
         let conn = self.conn()?;
-        conn.execute("VACUUM INTO ?1", params![dest.to_string_lossy().to_string()]).map_err(|e| format!("Sauvegarde SQLite : {e}"))?;
+        conn.execute(
+            "VACUUM INTO ?1",
+            params![dest.to_string_lossy().to_string()],
+        )
+        .map_err(|e| format!("Sauvegarde SQLite : {e}"))?;
         Ok(())
     }
 
     // ------------------------------------------------------------ kv
     pub fn kv_get(&self, key: &str) -> Option<String> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT value FROM kv WHERE key = ?1", params![key], |r| r.get::<_, String>(0)).ok()
+        conn.query_row("SELECT value FROM kv WHERE key = ?1", params![key], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
     }
 
     pub fn kv_set(&self, key: &str, value: &str) -> Result<(), String> {
@@ -160,7 +178,11 @@ CREATE TABLE IF NOT EXISTS memories (
                 conn.execute("UPDATE sessions SET updated_at=?2, title=CASE WHEN title='' OR title='Nouvelle conversation' THEN ?3 ELSE title END WHERE id=?1", params![id, now_ms(), t]).map_err(|e| e.to_string())?;
             }
             _ => {
-                conn.execute("UPDATE sessions SET updated_at=?2 WHERE id=?1", params![id, now_ms()]).map_err(|e| e.to_string())?;
+                conn.execute(
+                    "UPDATE sessions SET updated_at=?2 WHERE id=?1",
+                    params![id, now_ms()],
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -196,17 +218,48 @@ CREATE TABLE IF NOT EXISTS memories (
 
     pub fn session_delete(&self, id: &str) -> Result<(), String> {
         let conn = self.conn()?;
-        conn.execute("DELETE FROM messages WHERE session_id=?1", params![id]).map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM runs WHERE session_id=?1", params![id]).map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM sessions WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM messages WHERE session_id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM runs WHERE session_id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM sessions WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    pub fn message_add(&self, session_id: &str, run_id: Option<&str>, role: &str, content: &str, tool_calls: Option<&Value>, tool_call_id: Option<&str>, tool_name: Option<&str>) -> Result<i64, String> {
-        self.message_add_status(session_id, run_id, role, content, tool_calls, tool_call_id, tool_name, None)
+    pub fn message_add(
+        &self,
+        session_id: &str,
+        run_id: Option<&str>,
+        role: &str,
+        content: &str,
+        tool_calls: Option<&Value>,
+        tool_call_id: Option<&str>,
+        tool_name: Option<&str>,
+    ) -> Result<i64, String> {
+        self.message_add_status(
+            session_id,
+            run_id,
+            role,
+            content,
+            tool_calls,
+            tool_call_id,
+            tool_name,
+            None,
+        )
     }
 
-    pub fn message_add_status(&self, session_id: &str, run_id: Option<&str>, role: &str, content: &str, tool_calls: Option<&Value>, tool_call_id: Option<&str>, tool_name: Option<&str>, ok: Option<bool>) -> Result<i64, String> {
+    pub fn message_add_status(
+        &self,
+        session_id: &str,
+        run_id: Option<&str>,
+        role: &str,
+        content: &str,
+        tool_calls: Option<&Value>,
+        tool_call_id: Option<&str>,
+        tool_name: Option<&str>,
+        ok: Option<bool>,
+    ) -> Result<i64, String> {
         let conn = self.conn()?;
         let tc = tool_calls.map(sv);
         conn.execute(
@@ -217,7 +270,11 @@ CREATE TABLE IF NOT EXISTS memories (
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn messages_list(&self, session_id: &str, run_id: Option<&str>) -> Result<Vec<Value>, String> {
+    pub fn messages_list(
+        &self,
+        session_id: &str,
+        run_id: Option<&str>,
+    ) -> Result<Vec<Value>, String> {
         let conn = self.conn()?;
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
             let tc: Option<String> = r.get(4)?;
@@ -231,13 +288,17 @@ CREATE TABLE IF NOT EXISTS memories (
         let mut out = Vec::new();
         if let Some(rid) = run_id {
             let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,ok,created_at FROM messages WHERE session_id=?1 AND (run_id=?2 OR run_id IS NULL) ORDER BY id ASC").map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(params![session_id, rid], map_row).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![session_id, rid], map_row)
+                .map_err(|e| e.to_string())?;
             for x in rows.flatten() {
                 out.push(x);
             }
         } else {
             let mut stmt = conn.prepare("SELECT id,session_id,run_id,role,tool_calls,content,tool_call_id,tool_name,ok,created_at FROM messages WHERE session_id=?1 ORDER BY id ASC").map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(params![session_id], map_row).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![session_id], map_row)
+                .map_err(|e| e.to_string())?;
             for x in rows.flatten() {
                 out.push(x);
             }
@@ -246,7 +307,16 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     // ------------------------------------------------------------ runs
-    pub fn run_create(&self, session_id: &str, goal: &str, source: &str, provider_id: Option<&str>, model: Option<&str>, reply_to: Option<&Value>, origin: Option<&str>) -> Result<String, String> {
+    pub fn run_create(
+        &self,
+        session_id: &str,
+        goal: &str,
+        source: &str,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+        reply_to: Option<&Value>,
+        origin: Option<&str>,
+    ) -> Result<String, String> {
         let id = format!("run_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let conn = self.conn()?;
         conn.execute(
@@ -261,7 +331,16 @@ CREATE TABLE IF NOT EXISTS memories (
         if fields.is_empty() {
             return Ok(());
         }
-        let allowed = ["status", "plan", "result", "error", "steps", "ended_at", "provider_id", "model"];
+        let allowed = [
+            "status",
+            "plan",
+            "result",
+            "error",
+            "steps",
+            "ended_at",
+            "provider_id",
+            "model",
+        ];
         let mut sets = Vec::new();
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
         for (k, v) in fields {
@@ -282,7 +361,8 @@ CREATE TABLE IF NOT EXISTS memories (
         vals.push(rusqlite::types::Value::Text(id.to_string()));
         let sql = format!("UPDATE runs SET {} WHERE id=?", sets.join(", "));
         let conn = self.conn()?;
-        conn.execute(&sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
+        conn.execute(&sql, rusqlite::params_from_iter(vals))
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -294,7 +374,13 @@ CREATE TABLE IF NOT EXISTS memories (
 
     pub fn run_cancelled(&self, id: &str) -> bool {
         let Ok(conn) = self.conn() else { return false };
-        let st: Option<String> = conn.query_row("SELECT status FROM runs WHERE id=?1", params![id], |r| r.get(0)).optional().ok().flatten();
+        let st: Option<String> = conn
+            .query_row("SELECT status FROM runs WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten();
         st.as_deref() == Some("cancelled")
     }
 
@@ -313,7 +399,12 @@ CREATE TABLE IF NOT EXISTS memories (
         }).optional().ok().flatten()
     }
 
-    pub fn runs_list(&self, session_id: Option<&str>, limit: i64, active_only: bool) -> Result<Vec<Value>, String> {
+    pub fn runs_list(
+        &self,
+        session_id: Option<&str>,
+        limit: i64,
+        active_only: bool,
+    ) -> Result<Vec<Value>, String> {
         let conn = self.conn()?;
         let limit = limit.clamp(1, 200);
         let mut stmt = conn
@@ -335,7 +426,18 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     // ------------------------------------------------------------ audit
-    pub fn audit_add(&self, run_id: Option<&str>, session_id: Option<&str>, kind: &str, tool: Option<&str>, arguments: Option<&Value>, decision: Option<&str>, status: &str, result: Option<&str>, duration_ms: Option<i64>) {
+    pub fn audit_add(
+        &self,
+        run_id: Option<&str>,
+        session_id: Option<&str>,
+        kind: &str,
+        tool: Option<&str>,
+        arguments: Option<&Value>,
+        decision: Option<&str>,
+        status: &str,
+        result: Option<&str>,
+        duration_ms: Option<i64>,
+    ) {
         if let Ok(conn) = self.conn() {
             let _ = conn.execute(
                 "INSERT INTO audit(ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -344,7 +446,12 @@ CREATE TABLE IF NOT EXISTS memories (
         }
     }
 
-    pub fn audit_list(&self, limit: i64, tool: Option<&str>, status: Option<&str>) -> Result<Vec<Value>, String> {
+    pub fn audit_list(
+        &self,
+        limit: i64,
+        tool: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<Vec<Value>, String> {
         let conn = self.conn()?;
         let mut stmt = conn
             .prepare("SELECT id,ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms FROM audit WHERE (?1 IS NULL OR tool=?1) AND (?2 IS NULL OR status=?2) ORDER BY id DESC LIMIT ?3")
@@ -366,21 +473,36 @@ CREATE TABLE IF NOT EXISTS memories (
     // ------------------------------------------------------------ policies
     #[allow(dead_code)]
     pub fn policies_all(&self) -> Vec<(String, String)> {
-        let Ok(conn) = self.conn() else { return Vec::new() };
-        let Ok(mut stmt) = conn.prepare("SELECT tool,policy FROM tool_policies") else { return Vec::new() };
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok();
-        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT tool,policy FROM tool_policies") else {
+            return Vec::new();
+        };
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn policy_get(&self, tool: &str) -> Option<String> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT policy FROM tool_policies WHERE tool=?1", params![tool], |r| r.get::<_, String>(0)).optional().ok().flatten()
+        conn.query_row(
+            "SELECT policy FROM tool_policies WHERE tool=?1",
+            params![tool],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
     }
 
     pub fn policy_set(&self, tool: &str, policy: &str) -> Result<(), String> {
         let conn = self.conn()?;
         if policy == "default" {
-            conn.execute("DELETE FROM tool_policies WHERE tool=?1", params![tool]).map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM tool_policies WHERE tool=?1", params![tool])
+                .map_err(|e| e.to_string())?;
         } else {
             conn.execute("INSERT INTO tool_policies(tool,policy) VALUES(?1,?2) ON CONFLICT(tool) DO UPDATE SET policy=excluded.policy", params![tool, policy]).map_err(|e| e.to_string())?;
         }
@@ -418,7 +540,14 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     #[allow(dead_code)]
-    pub fn connector_save(&self, id: Option<&str>, kind: &str, label: &str, config: &Value, enabled: bool) -> Result<String, String> {
+    pub fn connector_save(
+        &self,
+        id: Option<&str>,
+        kind: &str,
+        label: &str,
+        config: &Value,
+        enabled: bool,
+    ) -> Result<String, String> {
         let conn = self.conn()?;
         let now = now_ms();
         let id = match id {
@@ -435,13 +564,18 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     pub fn connector_delete(&self, id: &str) -> Result<(), String> {
-        self.conn()?.execute("DELETE FROM connectors WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        self.conn()?
+            .execute("DELETE FROM connectors WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn connector_set_check(&self, id: &str, error: Option<&str>) {
         if let Ok(conn) = self.conn() {
-            let _ = conn.execute("UPDATE connectors SET last_check=?2,last_error=?3 WHERE id=?1", params![id, now_ms(), error]);
+            let _ = conn.execute(
+                "UPDATE connectors SET last_check=?2,last_error=?3 WHERE id=?1",
+                params![id, now_ms(), error],
+            );
         }
     }
 
@@ -480,7 +614,18 @@ CREATE TABLE IF NOT EXISTS memories (
         }).optional().ok().flatten()
     }
 
-    pub fn mcp_save(&self, id: Option<&str>, label: &str, transport: &str, url: Option<&str>, command: Option<&str>, args: &Value, env: &Value, headers_present: bool, enabled: bool) -> Result<String, String> {
+    pub fn mcp_save(
+        &self,
+        id: Option<&str>,
+        label: &str,
+        transport: &str,
+        url: Option<&str>,
+        command: Option<&str>,
+        args: &Value,
+        env: &Value,
+        headers_present: bool,
+        enabled: bool,
+    ) -> Result<String, String> {
         let conn = self.conn()?;
         let now = now_ms();
         let id = match id {
@@ -498,21 +643,34 @@ CREATE TABLE IF NOT EXISTS memories (
 
     pub fn mcp_delete(&self, id: &str) -> Result<(), String> {
         let conn = self.conn()?;
-        conn.execute("DELETE FROM mcp_tools WHERE server_id=?1", params![id]).map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM mcp_servers WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM mcp_tools WHERE server_id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM mcp_servers WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn mcp_set_status(&self, id: &str, status: &str, error: Option<&str>) {
         if let Ok(conn) = self.conn() {
-            let _ = conn.execute("UPDATE mcp_servers SET status=?2,last_error=?3 WHERE id=?1", params![id, status, error]);
+            let _ = conn.execute(
+                "UPDATE mcp_servers SET status=?2,last_error=?3 WHERE id=?1",
+                params![id, status, error],
+            );
         }
     }
 
-    pub fn mcp_tools_replace(&self, server_id: &str, tools: &[(String, String, Value)]) -> Result<(), String> {
+    pub fn mcp_tools_replace(
+        &self,
+        server_id: &str,
+        tools: &[(String, String, Value)],
+    ) -> Result<(), String> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM mcp_tools WHERE server_id=?1", params![server_id]).map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM mcp_tools WHERE server_id=?1",
+            params![server_id],
+        )
+        .map_err(|e| e.to_string())?;
         for (name, description, schema) in tools {
             tx.execute("INSERT OR REPLACE INTO mcp_tools(server_id,name,description,schema) VALUES(?1,?2,?3,?4)", params![server_id, name, description, sv(schema)]).map_err(|e| e.to_string())?;
         }
@@ -521,18 +679,32 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     pub fn mcp_tools_all(&self, server_id: &str) -> Vec<(String, String, Value)> {
-        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
         let Ok(mut stmt) = conn.prepare("SELECT name,COALESCE(description,''),COALESCE(schema,'{}') FROM mcp_tools WHERE server_id=?1") else { return Vec::new() };
-        let rows = stmt.query_map(params![server_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, parse(r.get::<_, String>(2)?)))).ok();
-        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        let rows = stmt
+            .query_map(params![server_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    parse(r.get::<_, String>(2)?),
+                ))
+            })
+            .ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     }
 
     // ------------------------------------------------------------ skills
     pub fn skills_list(&self) -> Vec<Value> {
-        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
         let Ok(mut stmt) = conn.prepare("SELECT id,name,description,language,created_at,updated_at FROM skills ORDER BY name ASC") else { return Vec::new() };
         let rows = stmt.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?, "language": r.get::<_, String>(3)?, "createdAt": r.get::<_, i64>(4)?, "updatedAt": r.get::<_, i64>(5)?}))).ok();
-        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn skill_get(&self, name: &str) -> Option<Value> {
@@ -542,11 +714,24 @@ CREATE TABLE IF NOT EXISTS memories (
         }).optional().ok().flatten()
     }
 
-    pub fn skill_save(&self, name: &str, description: &str, language: &str, code: &str) -> Result<String, String> {
+    pub fn skill_save(
+        &self,
+        name: &str,
+        description: &str,
+        language: &str,
+        code: &str,
+    ) -> Result<String, String> {
         let conn = self.conn()?;
         let now = now_ms();
-        let existing_id: Option<String> = conn.query_row("SELECT id FROM skills WHERE name=?1", params![name], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
-        let id = existing_id.clone().unwrap_or_else(|| format!("skl_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let existing_id: Option<String> = conn
+            .query_row("SELECT id FROM skills WHERE name=?1", params![name], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let id = existing_id
+            .clone()
+            .unwrap_or_else(|| format!("skl_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
         conn.execute(
             "INSERT INTO skills(id,name,description,language,code,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)
              ON CONFLICT(name) DO UPDATE SET description=excluded.description,language=excluded.language,code=excluded.code,updated_at=excluded.updated_at",
@@ -557,13 +742,17 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     pub fn skill_delete(&self, id: &str) -> Result<(), String> {
-        self.conn()?.execute("DELETE FROM skills WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        self.conn()?
+            .execute("DELETE FROM skills WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     // ------------------------------------------------------------ goals
     pub fn goals_list(&self) -> Vec<Value> {
-        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
         let Ok(mut stmt) = conn.prepare("SELECT id,title,description,status,progress,milestones,created_at,updated_at FROM goals ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_at DESC") else { return Vec::new() };
         let rows = stmt.query_map([], |r| {
             Ok(json!({
@@ -572,14 +761,23 @@ CREATE TABLE IF NOT EXISTS memories (
                 "milestones": parse(r.get::<_, String>(5)?), "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?
             }))
         }).ok();
-        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn goal_get(&self, id: &str) -> Option<Value> {
         self.goals_list().into_iter().find(|g| g["id"] == id)
     }
 
-    pub fn goal_save(&self, id: Option<&str>, title: &str, description: &str, status: &str, progress: i64, milestones: &Value) -> Result<String, String> {
+    pub fn goal_save(
+        &self,
+        id: Option<&str>,
+        title: &str,
+        description: &str,
+        status: &str,
+        progress: i64,
+        milestones: &Value,
+    ) -> Result<String, String> {
         let conn = self.conn()?;
         let now = now_ms();
         let id = match id {
@@ -596,13 +794,17 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     pub fn goal_delete(&self, id: &str) -> Result<(), String> {
-        self.conn()?.execute("DELETE FROM goals WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        self.conn()?
+            .execute("DELETE FROM goals WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     // ------------------------------------------------------------ workflows
     pub fn workflows_list(&self) -> Vec<Value> {
-        let Ok(conn) = self.conn() else { return Vec::new() };
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
         let Ok(mut stmt) = conn.prepare("SELECT id,name,enabled,trigger_kind,trigger_config,prompt,session_id,trigger_state,last_run_at,last_status,last_error,created_at,updated_at FROM workflows ORDER BY created_at ASC") else { return Vec::new() };
         let rows = stmt.query_map([], |r| {
             Ok(json!({
@@ -613,7 +815,8 @@ CREATE TABLE IF NOT EXISTS memories (
                 "createdAt": r.get::<_, i64>(11)?, "updatedAt": r.get::<_, i64>(12)?
             }))
         }).ok();
-        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn workflow_get(&self, id: &str) -> Option<Value> {
@@ -629,7 +832,16 @@ CREATE TABLE IF NOT EXISTS memories (
         }).optional().ok().flatten()
     }
 
-    pub fn workflow_save(&self, id: Option<&str>, name: &str, enabled: bool, trigger_kind: &str, trigger_config: &Value, prompt: &str, session_id: Option<&str>) -> Result<String, String> {
+    pub fn workflow_save(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        enabled: bool,
+        trigger_kind: &str,
+        trigger_config: &Value,
+        prompt: &str,
+        session_id: Option<&str>,
+    ) -> Result<String, String> {
         let conn = self.conn()?;
         let now = now_ms();
         let id = match id {
@@ -646,44 +858,108 @@ CREATE TABLE IF NOT EXISTS memories (
     }
 
     pub fn workflow_delete(&self, id: &str) -> Result<(), String> {
-        self.conn()?.execute("DELETE FROM workflows WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        self.conn()?
+            .execute("DELETE FROM workflows WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn workflow_set_state(&self, id: &str, state: &Value) {
         if let Ok(conn) = self.conn() {
-            let _ = conn.execute("UPDATE workflows SET trigger_state=?2 WHERE id=?1", params![id, s(state.clone())]);
+            let _ = conn.execute(
+                "UPDATE workflows SET trigger_state=?2 WHERE id=?1",
+                params![id, s(state.clone())],
+            );
         }
     }
 
-    pub fn workflow_mark_run(&self, id: &str, status: &str, error: Option<&str>, state: Option<&Value>) {
+    pub fn workflow_mark_run(
+        &self,
+        id: &str,
+        status: &str,
+        error: Option<&str>,
+        state: Option<&Value>,
+    ) {
         if let Ok(conn) = self.conn() {
             if let Some(st) = state {
                 let _ = conn.execute("UPDATE workflows SET last_run_at=?2,last_status=?3,last_error=?4,trigger_state=?5 WHERE id=?1", params![id, now_ms(), status, error, s(st.clone())]);
             } else {
-                let _ = conn.execute("UPDATE workflows SET last_run_at=?2,last_status=?3,last_error=?4 WHERE id=?1", params![id, now_ms(), status, error]);
+                let _ = conn.execute(
+                    "UPDATE workflows SET last_run_at=?2,last_status=?3,last_error=?4 WHERE id=?1",
+                    params![id, now_ms(), status, error],
+                );
             }
         }
     }
 
     // ------------------------------------------------------------ memories
-    pub fn memory_add(&self, text: &str, tags: &str, embedding: Option<&[f32]>) -> Result<i64, String> {
+    pub fn memory_add(
+        &self,
+        text: &str,
+        tags: &str,
+        embedding: Option<&[f32]>,
+    ) -> Result<i64, String> {
         let conn = self.conn()?;
         let emb: Option<String> = embedding.map(|e| serde_json::to_string(e).unwrap_or_default());
-        conn.execute("INSERT INTO memories(ts,text,tags,embedding) VALUES(?1,?2,?3,?4)", params![now_ms(), text, tags, emb]).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO memories(ts,text,tags,embedding) VALUES(?1,?2,?3,?4)",
+            params![now_ms(), text, tags, emb],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(conn.last_insert_rowid())
     }
 
     pub fn memories_all(&self) -> Vec<Value> {
-        let Ok(conn) = self.conn() else { return Vec::new() };
-        let Ok(mut stmt) = conn.prepare("SELECT id,ts,text,tags,embedding FROM memories ORDER BY id DESC LIMIT 5000") else { return Vec::new() };
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn
+            .prepare("SELECT id,ts,text,tags,embedding FROM memories ORDER BY id DESC LIMIT 5000")
+        else {
+            return Vec::new();
+        };
         let rows = stmt.query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "text": r.get::<_, String>(2)?, "tags": r.get::<_, String>(3)?, "embedding": r.get::<_, Option<String>>(4)?.and_then(|s| serde_json::from_str::<Vec<f32>>(&s).ok())}))).ok();
-        rows.map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
     }
 
     pub fn memory_delete(&self, id: i64) -> Result<(), String> {
-        self.conn()?.execute("DELETE FROM memories WHERE id=?1", params![id]).map_err(|e| e.to_string())?;
+        self.conn()?
+            .execute("DELETE FROM memories WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Deletes messages/audit/runs older than `cutoff_ms` and empty old sessions. Returns counts.
+    pub fn prune_before(&self, cutoff_ms: i64, vacuum: bool) -> Result<Value, String> {
+        let conn = self.conn()?;
+        let messages = conn
+            .execute(
+                "DELETE FROM messages WHERE created_at < ?1",
+                params![cutoff_ms],
+            )
+            .map_err(|e| e.to_string())?;
+        let audit = conn
+            .execute("DELETE FROM audit WHERE ts < ?1", params![cutoff_ms])
+            .map_err(|e| e.to_string())?;
+        let runs = conn.execute("DELETE FROM runs WHERE COALESCE(ended_at, created_at) < ?1 AND status != 'running'", params![cutoff_ms]).map_err(|e| e.to_string())?;
+        let sessions = conn.execute("DELETE FROM sessions WHERE updated_at < ?1 AND id NOT IN (SELECT DISTINCT session_id FROM messages) AND id NOT IN (SELECT DISTINCT session_id FROM runs)", params![cutoff_ms]).map_err(|e| e.to_string())?;
+        if vacuum {
+            let _ = conn.execute_batch("VACUUM;");
+        }
+        Ok(json!({"messages": messages, "audit": audit, "runs": runs, "sessions": sessions}))
+    }
+
+    pub fn prune(&self, retention_days: i64) -> Result<Value, String> {
+        if retention_days <= 0 {
+            return Ok(
+                json!({"messages": 0, "audit": 0, "runs": 0, "sessions": 0, "retentionDays": 0}),
+            );
+        }
+        let cutoff = now_ms() - retention_days.clamp(1, 3650) * 86_400_000;
+        let mut res = self.prune_before(cutoff, true)?;
+        res["retentionDays"] = json!(retention_days);
+        Ok(res)
     }
 }
 
@@ -692,7 +968,11 @@ mod tests {
     use super::*;
 
     fn temp_store(tag: &str) -> AgentStore {
-        let base = std::env::temp_dir().join(format!("wroom-agentdb-{tag}-{}-{}", std::process::id(), now_ms()));
+        let base = std::env::temp_dir().join(format!(
+            "wroom-agentdb-{tag}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
         let store = AgentStore::new(&base);
         store.init().unwrap();
         store
@@ -702,19 +982,54 @@ mod tests {
     fn sessions_runs_messages_audit_and_policies_roundtrip() {
         let store = temp_store("crud");
         let sid = store.session_create("Ma session", None).unwrap();
-        let rid = store.run_create(&sid, "Objectif", "ui", None, None, None, None).unwrap();
-        store.message_add(&sid, Some(&rid), "user", "bonjour", None, None, None).unwrap();
-        store.message_add(&sid, Some(&rid), "assistant", "", Some(&json!([{"id": "c1", "name": "t", "arguments": {}}])), None, None).unwrap();
-        store.message_add(&sid, Some(&rid), "tool", "ok", None, Some("c1"), Some("t")).unwrap();
+        let rid = store
+            .run_create(&sid, "Objectif", "ui", None, None, None, None)
+            .unwrap();
+        store
+            .message_add(&sid, Some(&rid), "user", "bonjour", None, None, None)
+            .unwrap();
+        store
+            .message_add(
+                &sid,
+                Some(&rid),
+                "assistant",
+                "",
+                Some(&json!([{"id": "c1", "name": "t", "arguments": {}}])),
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .message_add(&sid, Some(&rid), "tool", "ok", None, Some("c1"), Some("t"))
+            .unwrap();
         let msgs = store.messages_list(&sid, Some(&rid)).unwrap();
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[2]["toolName"], "t");
         assert_eq!(store.run_cancelled(&rid), false);
-        store.run_update(&rid, &[("steps", json!(2)), ("status", json!("completed")), ("result", json!("fini"))]).unwrap();
+        store
+            .run_update(
+                &rid,
+                &[
+                    ("steps", json!(2)),
+                    ("status", json!("completed")),
+                    ("result", json!("fini")),
+                ],
+            )
+            .unwrap();
         let run = store.run_get(&rid).unwrap();
         assert_eq!(run["status"], "completed");
         assert_eq!(run["steps"], 2);
-        store.audit_add(Some(&rid), Some(&sid), "tool", Some("t"), Some(&json!({"a": 1})), Some("approved"), "ok", Some("résultat"), Some(12));
+        store.audit_add(
+            Some(&rid),
+            Some(&sid),
+            "tool",
+            Some("t"),
+            Some(&json!({"a": 1})),
+            Some("approved"),
+            "ok",
+            Some("résultat"),
+            Some(12),
+        );
         let audit = store.audit_list(10, Some("t"), Some("ok")).unwrap();
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0]["tool"], "t");
@@ -725,6 +1040,8 @@ mod tests {
         store.kv_set("maxSteps", "9").unwrap();
         assert_eq!(store.kv_get("maxSteps").as_deref(), Some("9"));
         assert!(store.run_cancel(&rid) == Ok(false));
+        let pruned = store.prune_before(now_ms() + 10_000, false).unwrap();
+        assert!(pruned["messages"].as_u64().unwrap_or(0) >= 3);
         store.session_delete(&sid).unwrap();
         assert!(store.session_get(&sid).is_none());
     }
@@ -732,17 +1049,49 @@ mod tests {
     #[test]
     fn goals_workflows_skills_and_memories_roundtrip() {
         let store = temp_store("gwsm");
-        let gid = store.goal_save(None, "Objectif test", "desc", "active", 25, &json!([{"text": "étape 1", "done": false}])).unwrap();
+        let gid = store
+            .goal_save(
+                None,
+                "Objectif test",
+                "desc",
+                "active",
+                25,
+                &json!([{"text": "étape 1", "done": false}]),
+            )
+            .unwrap();
         assert_eq!(store.goal_get(&gid).unwrap()["progress"], 25);
-        let wid = store.workflow_save(None, "Routine", true, "interval", &json!({"intervalMinutes": 15}), "Résume", None).unwrap();
+        let wid = store
+            .workflow_save(
+                None,
+                "Routine",
+                true,
+                "interval",
+                &json!({"intervalMinutes": 15}),
+                "Résume",
+                None,
+            )
+            .unwrap();
         assert_eq!(store.workflow_get(&wid).unwrap()["triggerKind"], "interval");
         store.workflow_set_state(&wid, &json!({"seen": ["a"]}));
-        assert_eq!(store.workflow_get(&wid).unwrap()["triggerState"]["seen"][0], "a");
-        store.skill_save("mon_outil", "desc", "bash", "echo ok").unwrap();
+        assert_eq!(
+            store.workflow_get(&wid).unwrap()["triggerState"]["seen"][0],
+            "a"
+        );
+        store
+            .skill_save("mon_outil", "desc", "bash", "echo ok")
+            .unwrap();
         assert_eq!(store.skill_get("mon_outil").unwrap()["language"], "bash");
-        store.skill_delete(&store.skill_get("mon_outil").unwrap()["id"].as_str().unwrap()).unwrap();
+        store
+            .skill_delete(
+                &store.skill_get("mon_outil").unwrap()["id"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(store.skill_get("mon_outil").is_none());
-        let mid = store.memory_add("Wroom est local-first", "notes", Some(&[1.0, 0.0])).unwrap();
+        let mid = store
+            .memory_add("Wroom est local-first", "notes", Some(&[1.0, 0.0]))
+            .unwrap();
         assert!(mid > 0);
         assert_eq!(store.memories_all().len(), 1);
         store.memory_delete(mid).unwrap();

@@ -426,6 +426,17 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       setBusyBrowser(false);
     }
   };
+  const openVisible = async () => {
+    setBusyBrowser(true);
+    try {
+      await call("browser.start", { visible: true, url: openUrl });
+      await refresh();
+    } catch {
+      // toast
+    } finally {
+      setBusyBrowser(false);
+    }
+  };
   const speak = async () => {
     setBusyVoice("speak");
     try {
@@ -471,6 +482,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   };
 
   const webhookUrl = settings && api ? `http://${api.access === "lan" ? location.hostname : "127.0.0.1"}:${api.port}/v1/hooks/${settings.inboundWebhookSecret}` : "";
+  const pwaUrl = settings && api ? `http://${api.access === "lan" ? location.hostname : "127.0.0.1"}:${api.port}/app` : "";
 
   return (
     <div className="flex flex-col gap-4">
@@ -478,9 +490,12 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-md font-semibold text-ink">{t("Navigateur piloté (Chromium / CDP)")}</h2>
-            <p className="mt-1 text-sm text-ink-2">{t("Navigateur isolé headless avec profil persistant : l'agent navigue, lit la page, clique, saisit et capture des écrans.")}</p>
+            <p className="mt-1 text-sm text-ink-2">{t("Navigateur isolé avec profil persistant : l'agent navigue, lit la page, clique, saisit et capture des écrans. Le mode « Fenêtre visible » ouvre Chromium à l'écran pour une prise en main manuelle pendant que l'agent pilote le même navigateur.")}</p>
           </div>
-          <Pill tone={browser?.running ? "ok" : "neutral"} icon={browser?.running ? <CheckCircle2 className="size-3.5" aria-hidden /> : <XCircle className="size-3.5" aria-hidden />}>{browser?.running ? t("En cours") : t("Arrêté")}</Pill>
+          <div className="flex flex-wrap items-center gap-2">
+            {browser?.visible && <Pill tone="attention">{t("Fenêtre visible")}</Pill>}
+            <Pill tone={browser?.running ? "ok" : "neutral"} icon={browser?.running ? <CheckCircle2 className="size-3.5" aria-hidden /> : <XCircle className="size-3.5" aria-hidden />}>{browser?.running ? t("En cours") : t("Arrêté")}</Pill>
+          </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-ink-2">
           {browser?.browser && <span>{browser.browser}</span>}
@@ -491,9 +506,10 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           <Button size="sm" icon={<Play className="size-3.5" />} loading={busyBrowser && !browser?.running} disabled={!!browser?.running} onClick={() => void startBrowser()}>{t("Démarrer")}</Button>
           <Button size="sm" variant="ghost" disabled={!browser?.running} onClick={() => void stopBrowser()}>{t("Arrêter")}</Button>
           <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
-          <div className="flex min-w-[260px] flex-1 items-center gap-2">
-            <TextInput value={openUrl} onChange={(e) => setOpenUrl(e.target.value)} placeholder="https://…" className="h-9" />
+          <div className="flex min-w-[260px] flex-1 flex-wrap items-center gap-2">
+            <TextInput value={openUrl} onChange={(e) => setOpenUrl(e.target.value)} placeholder="https://…" className="h-9 min-w-[160px] flex-1" />
             <Button size="sm" variant="secondary" icon={<Globe className="size-3.5" />} loading={busyBrowser} onClick={() => void openPage()}>{t("Ouvrir")}</Button>
+            <Button size="sm" variant="ghost" loading={busyBrowser} onClick={() => void openVisible()} title={t("Ouvrir Chromium dans une fenêtre visible pour prendre la main ; l'agent continue de piloter le même navigateur.")}>{t("Fenêtre visible")}</Button>
           </div>
         </div>
         {!browser?.binary && <p className="mt-2 text-sm text-danger-ink">{t("Chromium introuvable : installez chromium (pacman -S chromium).")}</p>}
@@ -564,6 +580,9 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Modèle Whisper (chemin ggml)")} htmlFor="set-vmodel">
               <TextInput id="set-vmodel" value={draft.voiceModelPath} onChange={(e) => setDraft({ ...draft, voiceModelPath: e.target.value })} placeholder={voice?.defaultModelPath} />
             </Field>
+            <Field label={t("Rétention messages/audit (jours, 0 = illimité)")} htmlFor="set-retention">
+              <TextInput id="set-retention" type="number" min={0} max={3650} value={draft.retentionDays} onChange={(e) => setDraft({ ...draft, retentionDays: Number(e.target.value) })} />
+            </Field>
             <Field label={t("Modèle Piper (chemin .onnx, optionnel)")} htmlFor="set-piper">
               <TextInput id="set-piper" value={draft.voicePiperModel} onChange={(e) => setDraft({ ...draft, voicePiperModel: e.target.value })} />
             </Field>
@@ -597,6 +616,14 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <p className="mt-1">{t("Activez l'API (Réglages › API & agent), puis POSTez {prompt} ou {workflow_id} sur cette URL.")}</p>
             <code className="mt-2 block break-all rounded bg-surface px-2 py-1.5 font-mono text-xs text-ink">{webhookUrl || "(API désactivée)"}</code>
             <p className="mt-1.5 text-xs text-ink-3">{t("Signature optionnelle : en-tête X-Wroom-Signature = HMAC-SHA256(secret, corps JSON brut) en hexadécimal.")}</p>
+            <div className="mt-4 border-t border-line/60 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium text-ink">{t("Interface mobile / PWA")}</div>
+                <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} disabled={!pwaUrl} onClick={() => copyText(pwaUrl, t("URL copiée"))}>{t("Copier")}</Button>
+              </div>
+              <p className="mt-1">{t("Ouvrez cette adresse sur votre téléphone (même réseau ou VPN) pour installer Wroom comme application web et discuter avec l'agent avec une clé API staff.")}</p>
+              <code className="mt-2 block break-all rounded bg-surface px-2 py-1.5 font-mono text-xs text-ink">{pwaUrl || "(API désactivée)"}</code>
+            </div>
           </div>
         </section>
       )}

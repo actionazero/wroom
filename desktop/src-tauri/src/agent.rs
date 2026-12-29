@@ -2,7 +2,7 @@
 //! and IPC command handlers for the agent platform.
 use crate::agent_db::AgentStore;
 use crate::agent_tools::ToolCtx;
-use crate::models::{now_ms, CommandResult, EventItem};
+use crate::models::{now_ms, CommandResult, EventItem, Provider};
 use crate::store::AppState;
 use chrono::{Datelike, TimeZone, Timelike};
 use serde_json::{json, Value};
@@ -11,18 +11,40 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-pub const HOME_FILES: [&str; 8] = ["IDENTITY.md", "SOUL.md", "MEMORY.md", "USER.md", "AGENTS.md", "TOOLS.md", "HEARTBEAT.md", "PROACTIVE_PREFERENCES.md"];
+pub const HOME_FILES: [&str; 8] = [
+    "IDENTITY.md",
+    "SOUL.md",
+    "MEMORY.md",
+    "USER.md",
+    "AGENTS.md",
+    "TOOLS.md",
+    "HEARTBEAT.md",
+    "PROACTIVE_PREFERENCES.md",
+];
 
 pub fn emit_agent(app: &AppHandle, kind: &str, payload: Value) {
-    let _ = app.emit("muse:events", &vec![EventItem { kind: kind.into(), payload, rev: 0 }]);
+    let _ = app.emit(
+        "muse:events",
+        &vec![EventItem {
+            kind: kind.into(),
+            payload,
+            rev: 0,
+        }],
+    );
 }
 
 fn kv_bool(store: &AgentStore, key: &str, default: bool) -> bool {
-    store.kv_get(key).map(|v| v == "true" || v == "1").unwrap_or(default)
+    store
+        .kv_get(key)
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(default)
 }
 
 fn kv_i64(store: &AgentStore, key: &str, default: i64) -> i64 {
-    store.kv_get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
+    store
+        .kv_get(key)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn kv_str(store: &AgentStore, key: &str, default: &str) -> String {
@@ -30,7 +52,10 @@ fn kv_str(store: &AgentStore, key: &str, default: &str) -> String {
 }
 
 pub fn inbound_secret(store: &AgentStore) -> String {
-    if let Some(s) = store.kv_get("inboundWebhookSecret").filter(|s| s.len() >= 12) {
+    if let Some(s) = store
+        .kv_get("inboundWebhookSecret")
+        .filter(|s| s.len() >= 12)
+    {
         return s;
     }
     let s = uuid::Uuid::new_v4().simple().to_string()[..24].to_string();
@@ -53,6 +78,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "browserPort": kv_i64(store, "browserPort", crate::browser::DEFAULT_PORT as i64),
         "allowUnsandboxed": kv_bool(store, "allowUnsandboxed", false),
         "allowPrivateNetwork": kv_bool(store, "allowPrivateNetwork", false),
+        "retentionDays": kv_i64(store, "retentionDays", 90).clamp(0, 3650),
         "inboundWebhookSecret": inbound_secret(store),
     })
 }
@@ -86,7 +112,12 @@ async fn wait_cancelled(mut rx: tokio::sync::watch::Receiver<bool>) {
     }
 }
 
-pub async fn request_approval(app: &AppHandle, approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>, tool: &str, arguments: &Value) -> Result<(), String> {
+pub async fn request_approval(
+    app: &AppHandle,
+    approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    tool: &str,
+    arguments: &Value,
+) -> Result<(), String> {
     let id = format!("apr_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     let (tx, rx) = tokio::sync::oneshot::channel();
     approvals.lock().await.insert(id.clone(), tx);
@@ -105,7 +136,11 @@ pub async fn request_approval(app: &AppHandle, approvals: &Arc<tokio::sync::Mute
     }
 }
 
-pub async fn resolve_approval(approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>, id: &str, allow: bool) -> bool {
+pub async fn resolve_approval(
+    approvals: &Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    id: &str,
+    allow: bool,
+) -> bool {
     match approvals.lock().await.remove(id) {
         Some(tx) => tx.send(allow).is_ok(),
         None => false,
@@ -126,7 +161,10 @@ fn to_llm_history(rows: &[Value], current_run_id: &str) -> Vec<Value> {
             continue;
         }
         if role == "user" || role == "assistant" {
-            let has_calls = m["toolCalls"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
+            let has_calls = m["toolCalls"]
+                .as_array()
+                .map(|a| !a.is_empty())
+                .unwrap_or(false);
             if role == "assistant" && has_calls {
                 continue;
             }
@@ -136,7 +174,12 @@ fn to_llm_history(rows: &[Value], current_run_id: &str) -> Vec<Value> {
     out
 }
 
-fn build_system_prompt(paths: &crate::store::AppPaths, employee_id: Option<&str>, computer_enabled: bool, tools: &[Value]) -> String {
+fn build_system_prompt(
+    paths: &crate::store::AppPaths,
+    employee_id: Option<&str>,
+    computer_enabled: bool,
+    tools: &[Value],
+) -> String {
     let date = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     let ws = crate::sandbox::workspace_dir(&paths.data_dir);
     let mut sys = format!(
@@ -154,7 +197,10 @@ Règles :\n\
         if computer_enabled { "activé (outils computer_* disponibles)" } else { "désactivé (Réglages › Computer Use)" },
         ws.display()
     );
-    let names: Vec<String> = tools.iter().filter_map(|t| t["name"].as_str().map(|s| s.to_string())).collect();
+    let names: Vec<String> = tools
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
+        .collect();
     if !names.is_empty() {
         sys.push_str(&format!("Outils disponibles : {}.\n", names.join(", ")));
     }
@@ -165,7 +211,10 @@ Règles :\n\
             if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
                 let t = text.trim();
                 if !t.is_empty() {
-                    parts.push(format!("## {name}\n{}", crate::sandbox::truncate_chars(t, 3000)));
+                    parts.push(format!(
+                        "## {name}\n{}",
+                        crate::sandbox::truncate_chars(t, 3000)
+                    ));
                 }
             }
         }
@@ -179,7 +228,13 @@ Règles :\n\
 }
 
 pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> {
-    let prompt = input.get("prompt").or_else(|| input.get("goal")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let prompt = input
+        .get("prompt")
+        .or_else(|| input.get("goal"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if prompt.is_empty() {
         return Err("Le prompt est vide.".into());
     }
@@ -188,8 +243,16 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
     }
     let state = app.state::<AppState>();
     let store = state.agent.clone();
-    let source = input.get("source").and_then(|v| v.as_str()).unwrap_or("ui").to_string();
-    let session_id = match input.get("sessionId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    let source = input
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ui")
+        .to_string();
+    let session_id = match input
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         Some(id) => {
             if store.session_get(id).is_none() {
                 return Err("Session introuvable.".into());
@@ -205,9 +268,21 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
     let model = input.get("model").and_then(|v| v.as_str());
     let reply_to = input.get("replyTo").filter(|v| !v.is_null());
     let origin = input.get("origin").and_then(|v| v.as_str());
-    let run_id = store.run_create(&session_id, &prompt, &source, provider_id, model, reply_to, origin)?;
+    let run_id = store.run_create(
+        &session_id,
+        &prompt,
+        &source,
+        provider_id,
+        model,
+        reply_to,
+        origin,
+    )?;
     let run = store.run_get(&run_id).unwrap_or(Value::Null);
-    emit_agent(app, "agent.run", json!({"run": run, "sessionId": session_id}));
+    emit_agent(
+        app,
+        "agent.run",
+        json!({"run": run, "sessionId": session_id}),
+    );
     let app2 = app.clone();
     let run2 = run_id.clone();
     tauri::async_runtime::spawn(async move {
@@ -220,11 +295,24 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     let (store, paths, providers, notifications, language, computer_enabled) = {
         let state = app.state::<AppState>();
         let db = state.db.lock().await;
-        (state.agent.clone(), state.paths.clone(), db.providers.clone(), db.settings.notifications, db.settings.language.clone(), db.settings.computer_enabled)
+        (
+            state.agent.clone(),
+            state.paths.clone(),
+            db.providers.clone(),
+            db.settings.notifications,
+            db.settings.language.clone(),
+            db.settings.computer_enabled,
+        )
     };
-    let Some(run) = store.run_get(&run_id) else { return };
+    let Some(run) = store.run_get(&run_id) else {
+        return;
+    };
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    app.state::<AppState>().run_cancels.lock().await.insert(run_id.clone(), cancel_tx);
+    app.state::<AppState>()
+        .run_cancels
+        .lock()
+        .await
+        .insert(run_id.clone(), cancel_tx);
     let session_id = run["sessionId"].as_str().unwrap_or("").to_string();
     let goal = run["goal"].as_str().unwrap_or("").to_string();
     let session = store.session_get(&session_id).unwrap_or(Value::Null);
@@ -232,9 +320,14 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     let provider_id = run["providerId"].as_str().map(|s| s.to_string());
     let mut model = run["model"].as_str().map(|s| s.to_string());
 
-    let user_msg = json!({"role": "user", "content": goal, "sessionId": session_id, "runId": run_id});
+    let user_msg =
+        json!({"role": "user", "content": goal, "sessionId": session_id, "runId": run_id});
     let _ = store.message_add(&session_id, Some(&run_id), "user", &goal, None, None, None);
-    emit_agent(&app, "agent.message", json!({"runId": run_id, "sessionId": session_id, "message": user_msg}));
+    emit_agent(
+        &app,
+        "agent.message",
+        json!({"runId": run_id, "sessionId": session_id, "message": user_msg}),
+    );
 
     let all_rows = store.messages_list(&session_id, None).unwrap_or_default();
     let mut llm_messages = to_llm_history(&all_rows, &run_id);
@@ -259,9 +352,20 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             cancelled = true;
             break;
         }
-        emit_agent(&app, "agent.status", json!({"runId": run_id, "sessionId": session_id, "status": "thinking"}));
+        emit_agent(
+            &app,
+            "agent.status",
+            json!({"runId": run_id, "sessionId": session_id, "status": "thinking"}),
+        );
+        let on_delta = |delta: &str| {
+            emit_agent(
+                &app,
+                "agent.delta",
+                json!({"runId": run_id, "sessionId": session_id, "delta": delta}),
+            );
+        };
         let reply = tokio::select! {
-            r = crate::agent_llm::chat_with_tools(&providers, provider_id.as_deref(), model.as_deref(), &llm_messages, &tool_specs) => r,
+            r = crate::agent_llm::chat_with_tools_stream(&providers, provider_id.as_deref(), model.as_deref(), &llm_messages, &tool_specs, &on_delta) => r,
             _ = wait_cancelled(cancel_rx.clone()) => {
                 cancelled = true;
                 break;
@@ -289,33 +393,75 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                 break;
             }
             let content = reply.content.trim().to_string();
-            let _ = store.message_add(&session_id, Some(&run_id), "assistant", &content, None, None, None);
+            let _ = store.message_add(
+                &session_id,
+                Some(&run_id),
+                "assistant",
+                &content,
+                None,
+                None,
+                None,
+            );
             let _ = store.session_touch(&session_id, Some(&goal));
             let msg = json!({"role": "assistant", "content": content, "sessionId": session_id, "runId": run_id});
-            emit_agent(&app, "agent.message", json!({"runId": run_id, "sessionId": session_id, "message": msg}));
+            emit_agent(
+                &app,
+                "agent.message",
+                json!({"runId": run_id, "sessionId": session_id, "message": msg}),
+            );
             final_result = Some(content);
             break;
         }
-        let calls_json: Vec<Value> = reply.tool_calls.iter().map(|c| json!({"id": c.id, "name": c.name, "arguments": c.arguments})).collect();
-        let _ = store.message_add(&session_id, Some(&run_id), "assistant", &reply.content, Some(&Value::Array(calls_json.clone())), None, None);
-        emit_agent(&app, "agent.message", json!({"runId": run_id, "sessionId": session_id, "message": {"role": "assistant", "content": reply.content, "toolCalls": calls_json}}));
-        llm_messages.push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
+        let calls_json: Vec<Value> = reply
+            .tool_calls
+            .iter()
+            .map(|c| json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
+            .collect();
+        let _ = store.message_add(
+            &session_id,
+            Some(&run_id),
+            "assistant",
+            &reply.content,
+            Some(&Value::Array(calls_json.clone())),
+            None,
+            None,
+        );
+        emit_agent(
+            &app,
+            "agent.message",
+            json!({"runId": run_id, "sessionId": session_id, "message": {"role": "assistant", "content": reply.content, "toolCalls": calls_json}}),
+        );
+        llm_messages
+            .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
         'calls: for call in &reply.tool_calls {
             if store.run_cancelled(&run_id) {
                 cancelled = true;
                 break;
             }
-            let policy = store.policy_get(&call.name).unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
+            let policy = store
+                .policy_get(&call.name)
+                .unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
             let mut decision = "allowed";
             let mut allowed = true;
             let mut denied_reason: Option<String> = None;
-            emit_agent(&app, "agent.tool", json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "policy": policy}));
+            emit_agent(
+                &app,
+                "agent.tool",
+                json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "policy": policy}),
+            );
             if policy == "deny" {
                 allowed = false;
                 decision = "denied_policy";
-                denied_reason = Some("Action refusée par la politique d'outils (Réglages › Connecteurs › Outils).".into());
+                denied_reason = Some(
+                    "Action refusée par la politique d'outils (Réglages › Connecteurs › Outils)."
+                        .into(),
+                );
             } else if policy == "ask" {
-                emit_agent(&app, "agent.status", json!({"runId": run_id, "sessionId": session_id, "status": "approval", "tool": call.name}));
+                emit_agent(
+                    &app,
+                    "agent.status",
+                    json!({"runId": run_id, "sessionId": session_id, "status": "approval", "tool": call.name}),
+                );
                 let approvals = app.state::<AppState>().approvals.clone();
                 let started = std::time::Instant::now();
                 match request_approval(&app, &approvals, &call.name, &call.arguments).await {
@@ -332,17 +478,46 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             }
             if !allowed {
                 let reason = denied_reason.unwrap_or_else(|| "Action refusée.".into());
-                store.audit_add(Some(&run_id), Some(&session_id), "approval", Some(&call.name), Some(&call.arguments), Some(decision), "denied", Some(&reason), None);
+                store.audit_add(
+                    Some(&run_id),
+                    Some(&session_id),
+                    "approval",
+                    Some(&call.name),
+                    Some(&call.arguments),
+                    Some(decision),
+                    "denied",
+                    Some(&reason),
+                    None,
+                );
                 let tool_msg = json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": format!("Action non exécutée : {reason}")});
-                let _ = store.message_add_status(&session_id, Some(&run_id), "tool", &format!("Action non exécutée : {reason}"), None, Some(&call.id), Some(&call.name), Some(false));
+                let _ = store.message_add_status(
+                    &session_id,
+                    Some(&run_id),
+                    "tool",
+                    &format!("Action non exécutée : {reason}"),
+                    None,
+                    Some(&call.id),
+                    Some(&call.name),
+                    Some(false),
+                );
                 llm_messages.push(tool_msg);
                 steps_done += 1;
                 let _ = store.run_update(&run_id, &[("steps", json!(steps_done))]);
-                emit_agent(&app, "agent.tool_result", json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": false, "error": reason}));
+                emit_agent(
+                    &app,
+                    "agent.tool_result",
+                    json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": false, "error": reason}),
+                );
                 continue;
             }
             let started = std::time::Instant::now();
-            let ctx = ToolCtx { app: &app, store: &store, data_dir: &paths.data_dir, providers: &providers, run_id: &run_id };
+            let ctx = ToolCtx {
+                app: &app,
+                store: &store,
+                data_dir: &paths.data_dir,
+                providers: &providers,
+                run_id: &run_id,
+            };
             let outcome = tokio::select! {
                 r = tokio::time::timeout(Duration::from_secs(200), crate::agent_tools::execute(&ctx, &call.name, &call.arguments)) => r,
                 _ = wait_cancelled(cancel_rx.clone()) => {
@@ -353,20 +528,57 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             let (ok, value) = match outcome {
                 Ok(Ok(v)) => (true, v),
                 Ok(Err(e)) => (false, json!({"error": e})),
-                Err(_) => (false, json!({"error": "Outil interrompu : délai dépassé (200 s)."})),
+                Err(_) => (
+                    false,
+                    json!({"error": "Outil interrompu : délai dépassé (200 s)."}),
+                ),
             };
-            let result_text = if ok { value.to_string() } else { value["error"].as_str().unwrap_or("Erreur inconnue").to_string() };
+            let result_text = if ok {
+                value.to_string()
+            } else {
+                value["error"]
+                    .as_str()
+                    .unwrap_or("Erreur inconnue")
+                    .to_string()
+            };
             let result_text = crate::sandbox::truncate_chars(&result_text, 12_000);
             let dur = started.elapsed().as_millis() as i64;
-            store.audit_add(Some(&run_id), Some(&session_id), "tool", Some(&call.name), Some(&call.arguments), Some(decision), if ok { "ok" } else { "error" }, Some(&result_text), Some(dur));
-            let _ = store.message_add_status(&session_id, Some(&run_id), "tool", &result_text, None, Some(&call.id), Some(&call.name), Some(ok));
+            store.audit_add(
+                Some(&run_id),
+                Some(&session_id),
+                "tool",
+                Some(&call.name),
+                Some(&call.arguments),
+                Some(decision),
+                if ok { "ok" } else { "error" },
+                Some(&result_text),
+                Some(dur),
+            );
+            let _ = store.message_add_status(
+                &session_id,
+                Some(&run_id),
+                "tool",
+                &result_text,
+                None,
+                Some(&call.id),
+                Some(&call.name),
+                Some(ok),
+            );
             llm_messages.push(json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": result_text}));
             steps_done += 1;
             let _ = store.run_update(&run_id, &[("steps", json!(steps_done))]);
-            emit_agent(&app, "agent.tool_result", json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": ok, "durationMs": dur, "result": crate::sandbox::truncate_chars(&result_text, 6000)}));
+            emit_agent(
+                &app,
+                "agent.tool_result",
+                json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": ok, "durationMs": dur, "result": crate::sandbox::truncate_chars(&result_text, 6000)}),
+            );
             if call.name == "update_plan" && ok {
                 if let Some(plan) = value.get("plan") {
-                    emit_agent(&app, "agent.plan", json!({"runId": run_id, "sessionId": session_id, "plan": plan}));
+                    emit_agent(
+                        &app,
+                        "agent.plan",
+                        json!({"runId": run_id, "sessionId": session_id, "plan": plan}),
+                    );
                 }
             }
         }
@@ -378,26 +590,69 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     if !cancelled && final_result.is_none() && final_error.is_none() {
         final_error = Some(format!("Nombre maximal d'étapes atteint ({max_steps})."));
     }
-    let status = if cancelled { "cancelled" } else if final_result.is_some() { "completed" } else { "failed" };
+    let status = if cancelled {
+        "cancelled"
+    } else if final_result.is_some() {
+        "completed"
+    } else {
+        "failed"
+    };
     let ended = now_ms();
     let _ = store.run_update(
         &run_id,
         &[
             ("status", json!(status)),
-            ("result", final_result.clone().map(|s| json!(s)).unwrap_or(Value::Null)),
-            ("error", final_error.clone().map(|s| json!(s)).unwrap_or(Value::Null)),
+            (
+                "result",
+                final_result
+                    .clone()
+                    .map(|s| json!(s))
+                    .unwrap_or(Value::Null),
+            ),
+            (
+                "error",
+                final_error.clone().map(|s| json!(s)).unwrap_or(Value::Null),
+            ),
             ("steps", json!(steps_done)),
             ("ended_at", json!(ended)),
         ],
     );
     if let Some(err) = &final_error {
-        store.audit_add(Some(&run_id), Some(&session_id), "run", None, None, Some(status), "error", Some(err), None);
+        store.audit_add(
+            Some(&run_id),
+            Some(&session_id),
+            "run",
+            None,
+            None,
+            Some(status),
+            "error",
+            Some(err),
+            None,
+        );
     } else {
-        store.audit_add(Some(&run_id), Some(&session_id), "run", None, None, Some(status), status, final_result.as_deref(), None);
+        store.audit_add(
+            Some(&run_id),
+            Some(&session_id),
+            "run",
+            None,
+            None,
+            Some(status),
+            status,
+            final_result.as_deref(),
+            None,
+        );
     }
-    app.state::<AppState>().run_cancels.lock().await.remove(&run_id);
+    app.state::<AppState>()
+        .run_cancels
+        .lock()
+        .await
+        .remove(&run_id);
     let run_json = store.run_get(&run_id).unwrap_or(Value::Null);
-    emit_agent(&app, "agent.run", json!({"run": run_json, "sessionId": session_id}));
+    emit_agent(
+        &app,
+        "agent.run",
+        json!({"run": run_json, "sessionId": session_id}),
+    );
     if let Some(origin) = run_json["origin"].as_str() {
         if origin.starts_with("wf_") {
             store.workflow_mark_run(origin, status, final_error.as_deref(), None);
@@ -405,19 +660,204 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     }
     if notifications {
         if let Some(detail) = final_result.as_ref().or(final_error.as_ref()) {
-            crate::engine::desktop_notify(true, &language, if final_result.is_some() { "done" } else { "error" }, detail);
+            crate::engine::desktop_notify(
+                true,
+                &language,
+                if final_result.is_some() {
+                    "done"
+                } else {
+                    "error"
+                },
+                detail,
+            );
         }
     }
     // Telegram reply for runs started from Telegram messages.
     if status == "completed" {
-        if let (Some(result), Some(reply_to)) = (final_result.as_ref(), run_json.get("replyTo").and_then(|v| v.as_object())) {
+        if let (Some(result), Some(reply_to)) = (
+            final_result.as_ref(),
+            run_json.get("replyTo").and_then(|v| v.as_object()),
+        ) {
             if reply_to.get("kind").and_then(|v| v.as_str()) == Some("telegram") {
-                let connector = reply_to.get("connectorId").and_then(|v| v.as_str()).unwrap_or("");
-                let chat = reply_to.get("chatId").and_then(|v| v.as_str()).unwrap_or("");
+                let connector = reply_to
+                    .get("connectorId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let chat = reply_to
+                    .get("chatId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let _ = crate::connectors::call_tool(&store, &paths.data_dir, "telegram_send_message", &json!({"text": crate::sandbox::truncate_chars(result, 3800), "chat_id": chat, "connector": connector})).await;
+            }
+            if reply_to.get("kind").and_then(|v| v.as_str()) == Some("whatsapp") {
+                let connector = reply_to
+                    .get("connectorId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let to = reply_to.get("to").and_then(|v| v.as_str()).unwrap_or("");
+                let _ = crate::connectors::call_tool(&store, &paths.data_dir, "whatsapp_send_message", &json!({"text": crate::sandbox::truncate_chars(result, 3800), "to": to, "connector": connector})).await;
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- employee tasks (tool-enabled loop)
+
+/// Runs an employee task job through the tool-calling loop (same tools/policies/approval/audit as the Agent).
+pub async fn run_employee_loop(
+    app: &AppHandle,
+    job: &crate::models::Job,
+    providers: &[Provider],
+    base_messages: &[Value],
+) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let store = state.agent.clone();
+    let paths = state.paths.clone();
+    let computer_enabled = { state.db.lock().await.settings.computer_enabled };
+    let mut defs = crate::agent_tools::all_defs(&store);
+    if !computer_enabled {
+        defs.retain(|d| !d["name"].as_str().unwrap_or("").starts_with("computer_"));
+    }
+    let tool_specs: Vec<Value> = defs.iter().map(crate::agent_llm::tool_to_openai).collect();
+    let mut messages = base_messages.to_vec();
+    let guidance = format!(
+        "\n\nTu disposes d'outils réels (fichiers, sandbox, web, navigateur, documents, connecteurs, mémoire…). Utilise-les pour accomplir la tâche confiée et vérifie le résultat. Dossier de travail : {}. Date : {}. Les actions sensibles demandent l'approbation de l'utilisateur.\n",
+        crate::sandbox::workspace_dir(&paths.data_dir).display(),
+        chrono::Local::now().format("%Y-%m-%d %H:%M")
+    );
+    if let Some(first) = messages.first_mut() {
+        if first["role"] == "system" {
+            let combined = format!("{}{}", first["content"].as_str().unwrap_or(""), guidance);
+            first["content"] = json!(combined);
+        } else {
+            messages.insert(0, json!({"role": "system", "content": guidance}));
+        }
+    } else {
+        messages.push(json!({"role": "system", "content": guidance}));
+    }
+    let max_steps = kv_i64(&store, "maxSteps", 12).clamp(1, 40);
+    let audit_ref = format!("task:{}", job.id);
+    for _ in 0..max_steps {
+        {
+            let db = state.db.lock().await;
+            if let Some(j) = db.jobs.iter().find(|j| j.id == job.id) {
+                if j.state == "cancelled" {
+                    return Err("Tâche annulée.".into());
+                }
+            }
+        }
+        let (reply, _label, _model) =
+            crate::agent_llm::chat_with_tools(providers, None, None, &messages, &tool_specs)
+                .await?;
+        if reply.tool_calls.is_empty() {
+            let content = if reply.content.trim().is_empty() {
+                "Terminé.".to_string()
+            } else {
+                reply.content.trim().to_string()
+            };
+            store.audit_add(
+                Some(&audit_ref),
+                None,
+                "task",
+                None,
+                None,
+                Some("completed"),
+                "completed",
+                Some(&content),
+                None,
+            );
+            return Ok(content);
+        }
+        let calls_json: Vec<Value> = reply
+            .tool_calls
+            .iter()
+            .map(|c| json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
+            .collect();
+        messages
+            .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
+        for call in &reply.tool_calls {
+            let policy = store
+                .policy_get(&call.name)
+                .unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
+            let mut allowed = true;
+            let mut decision = "allowed";
+            let mut denied: Option<String> = None;
+            if policy == "deny" {
+                allowed = false;
+                decision = "denied_policy";
+                denied = Some("Action refusée par la politique d'outils.".into());
+            } else if policy == "ask" {
+                let approvals = app.state::<AppState>().approvals.clone();
+                match request_approval(app, &approvals, &call.name, &call.arguments).await {
+                    Ok(()) => decision = "approved",
+                    Err(e) => {
+                        allowed = false;
+                        decision = "denied_user";
+                        denied = Some(e);
+                    }
+                }
+            }
+            if !allowed {
+                let reason = denied.unwrap_or_else(|| "Action refusée.".into());
+                store.audit_add(
+                    Some(&audit_ref),
+                    None,
+                    "approval",
+                    Some(&call.name),
+                    Some(&call.arguments),
+                    Some(decision),
+                    "denied",
+                    Some(&reason),
+                    None,
+                );
+                messages.push(json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": format!("Action non exécutée : {reason}")}));
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let ctx = ToolCtx {
+                app,
+                store: &store,
+                data_dir: &paths.data_dir,
+                providers,
+                run_id: &job.id,
+            };
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(200),
+                crate::agent_tools::execute(&ctx, &call.name, &call.arguments),
+            )
+            .await;
+            let (ok, value) = match outcome {
+                Ok(Ok(v)) => (true, v),
+                Ok(Err(e)) => (false, json!({"error": e})),
+                Err(_) => (
+                    false,
+                    json!({"error": "Outil interrompu : délai dépassé (200 s)."}),
+                ),
+            };
+            let text = if ok {
+                value.to_string()
+            } else {
+                value["error"]
+                    .as_str()
+                    .unwrap_or("Erreur inconnue")
+                    .to_string()
+            };
+            let text = crate::sandbox::truncate_chars(&text, 12_000);
+            store.audit_add(
+                Some(&audit_ref),
+                None,
+                "tool",
+                Some(&call.name),
+                Some(&call.arguments),
+                Some(decision),
+                if ok { "ok" } else { "error" },
+                Some(&text),
+                Some(started.elapsed().as_millis() as i64),
+            );
+            messages.push(json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": text}));
+        }
+    }
+    Err(format!("Nombre maximal d'étapes atteint ({max_steps})."))
 }
 
 // ---------------------------------------------------------------- scheduler helpers
@@ -426,7 +866,11 @@ fn parse_hhmm(s: &str) -> Option<(u32, u32)> {
     let (h, m) = s.trim().split_once(':')?;
     let h: u32 = h.trim().parse().ok()?;
     let m: u32 = m.trim().parse().ok()?;
-    if h < 24 && m < 60 { Some((h, m)) } else { None }
+    if h < 24 && m < 60 {
+        Some((h, m))
+    } else {
+        None
+    }
 }
 
 fn cron_field_match(field: &str, value: u32, min: u32, max: u32) -> bool {
@@ -516,21 +960,39 @@ pub fn cron_valid(expr: &str) -> bool {
 pub fn workflow_due(kind: &str, config: &Value, last_run: Option<i64>, now_ms: i64) -> bool {
     match kind {
         "interval" => {
-            let mins = config.get("intervalMinutes").and_then(|v| v.as_i64()).unwrap_or(60).clamp(1, 10080);
+            let mins = config
+                .get("intervalMinutes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(60)
+                .clamp(1, 10080);
             match last_run {
                 None => true,
                 Some(last) => now_ms - last >= mins * 60_000,
             }
         }
         "daily" => {
-            let Some((h, m)) = config.get("time").and_then(|v| v.as_str()).and_then(parse_hhmm) else { return false };
-            let Some(now) = chrono::Local.timestamp_millis_opt(now_ms).single() else { return false };
+            let Some((h, m)) = config
+                .get("time")
+                .and_then(|v| v.as_str())
+                .and_then(parse_hhmm)
+            else {
+                return false;
+            };
+            let Some(now) = chrono::Local.timestamp_millis_opt(now_ms).single() else {
+                return false;
+            };
             let now_min = now.hour() * 60 + now.minute();
             if now_min < h * 60 + m {
                 return false;
             }
-            let Some(target) = now.date_naive().and_hms_opt(h, m, 0) else { return false };
-            let target_ms = chrono::Local.from_local_datetime(&target).single().map(|d| d.timestamp_millis()).unwrap_or(0);
+            let Some(target) = now.date_naive().and_hms_opt(h, m, 0) else {
+                return false;
+            };
+            let target_ms = chrono::Local
+                .from_local_datetime(&target)
+                .single()
+                .map(|d| d.timestamp_millis())
+                .unwrap_or(0);
             match last_run {
                 None => true,
                 Some(last) => last < target_ms,
@@ -538,8 +1000,17 @@ pub fn workflow_due(kind: &str, config: &Value, last_run: Option<i64>, now_ms: i
         }
         "cron" => {
             let expr = config.get("cron").and_then(|v| v.as_str()).unwrap_or("");
-            let Some(now) = chrono::Local.timestamp_millis_opt(now_ms).single() else { return false };
-            if !cron_matches(expr, now.minute(), now.hour(), now.day(), now.month(), now.weekday().num_days_from_sunday()) {
+            let Some(now) = chrono::Local.timestamp_millis_opt(now_ms).single() else {
+                return false;
+            };
+            if !cron_matches(
+                expr,
+                now.minute(),
+                now.hour(),
+                now.day(),
+                now.month(),
+                now.weekday().num_days_from_sunday(),
+            ) {
                 return false;
             }
             let minute_start = now_ms - (now_ms % 60_000);
@@ -553,7 +1024,9 @@ pub fn workflow_due(kind: &str, config: &Value, last_run: Option<i64>, now_ms: i
 }
 
 fn in_quiet_hours(start: &str, end: &str, now: &chrono::DateTime<chrono::Local>) -> bool {
-    let (Some((sh, sm)), Some((eh, em))) = (parse_hhmm(start), parse_hhmm(end)) else { return false };
+    let (Some((sh, sm)), Some((eh, em))) = (parse_hhmm(start), parse_hhmm(end)) else {
+        return false;
+    };
     let now_m = now.hour() * 60 + now.minute();
     let s = sh * 60 + sm;
     let e = eh * 60 + em;
@@ -571,12 +1044,40 @@ pub fn spawn_scheduler(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
         loop {
+            tick_maintenance(&app).await;
             tick_workflows(&app).await;
             tick_telegram(&app).await;
             tick_heartbeat(&app).await;
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
+}
+
+async fn tick_maintenance(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let store = state.agent.clone();
+    let now = now_ms();
+    let last = kv_i64(&store, "lastPrune", 0);
+    if now - last < 86_400_000 {
+        return;
+    }
+    let _ = store.kv_set("lastPrune", &now.to_string());
+    let days = kv_i64(&store, "retentionDays", 90).clamp(0, 3650);
+    if days > 0 {
+        if let Ok(res) = store.prune(days) {
+            store.audit_add(
+                None,
+                None,
+                "maintenance",
+                None,
+                None,
+                None,
+                "ok",
+                Some(&res.to_string()),
+                None,
+            );
+        }
+    }
 }
 
 async fn tick_workflows(app: &AppHandle) {
@@ -610,20 +1111,52 @@ async fn tick_workflows(app: &AppHandle) {
             }
             "rss" => {
                 let check_key = format!("rssCheck:{id}");
-                let mins = config.get("intervalMinutes").and_then(|v| v.as_i64()).unwrap_or(15).clamp(1, 1440);
-                let last_check = store.kv_get(&check_key).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                let mins = config
+                    .get("intervalMinutes")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(15)
+                    .clamp(1, 1440);
+                let last_check = store
+                    .kv_get(&check_key)
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0);
                 if now - last_check < mins * 60_000 {
                     continue;
                 }
                 let _ = store.kv_set(&check_key, &now.to_string());
                 let args = json!({"url": config.get("url"), "connector": config.get("connector"), "limit": 15});
-                let Ok(feed) = crate::connectors::call_tool(&store, &state.paths.data_dir, "rss_latest", &args).await else { continue };
+                let Ok(feed) = crate::connectors::call_tool(
+                    &store,
+                    &state.paths.data_dir,
+                    "rss_latest",
+                    &args,
+                )
+                .await
+                else {
+                    continue;
+                };
                 let items = feed["items"].as_array().cloned().unwrap_or_default();
-                let prev_state = store.workflow_get(&id).and_then(|w| w.get("triggerState").cloned()).unwrap_or(Value::Null);
-                let mut seen: Vec<String> = prev_state.get("seen").and_then(|s| s.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+                let prev_state = store
+                    .workflow_get(&id)
+                    .and_then(|w| w.get("triggerState").cloned())
+                    .unwrap_or(Value::Null);
+                let mut seen: Vec<String> = prev_state
+                    .get("seen")
+                    .and_then(|s| s.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let mut new_items = Vec::new();
                 for item in &items {
-                    let key = item["guid"].as_str().filter(|s| !s.is_empty()).or_else(|| item["link"].as_str()).unwrap_or("").to_string();
+                    let key = item["guid"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| item["link"].as_str())
+                        .unwrap_or("")
+                        .to_string();
                     if key.is_empty() || seen.iter().any(|s| s == &key) {
                         continue;
                     }
@@ -642,11 +1175,18 @@ async fn tick_workflows(app: &AppHandle) {
                     let details = new_items
                         .iter()
                         .take(10)
-                        .map(|i| format!("- {} ({})", i["title"].as_str().unwrap_or(""), i["link"].as_str().unwrap_or("")))
+                        .map(|i| {
+                            format!(
+                                "- {} ({})",
+                                i["title"].as_str().unwrap_or(""),
+                                i["link"].as_str().unwrap_or("")
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join("\n");
                     let full_prompt = format!("{prompt}\n\nNouveaux éléments du flux :\n{details}");
-                    let mut input = json!({"prompt": full_prompt, "source": "workflow", "origin": id});
+                    let mut input =
+                        json!({"prompt": full_prompt, "source": "workflow", "origin": id});
                     if let Some(s) = session_id {
                         if store.session_get(&s).is_some() {
                             input["sessionId"] = json!(s);
@@ -668,7 +1208,10 @@ async fn tick_telegram(app: &AppHandle) {
     let messages = crate::connectors::telegram_poll(&store).await;
     for (connector_id, chat_id, text) in messages {
         let key = format!("telegramSession:{connector_id}:{chat_id}");
-        let session_id = match store.kv_get(&key).filter(|s| store.session_get(s).is_some()) {
+        let session_id = match store
+            .kv_get(&key)
+            .filter(|s| store.session_get(s).is_some())
+        {
             Some(s) => s,
             None => {
                 let title = format!("Telegram · {}", crate::sandbox::truncate_chars(&text, 40));
@@ -709,15 +1252,32 @@ async fn tick_heartbeat(app: &AppHandle) {
     }
     let _ = store.kv_set("heartbeatLast", &now.to_string());
     let goals = store.goals_list();
-    let active: Vec<String> = goals.iter().filter(|g| g["status"].as_str() == Some("active")).map(|g| format!("- {} ({}%, {}) : {}", g["title"].as_str().unwrap_or(""), g["progress"].as_i64().unwrap_or(0), g["id"].as_str().unwrap_or(""), g["description"].as_str().unwrap_or(""))).collect();
+    let active: Vec<String> = goals
+        .iter()
+        .filter(|g| g["status"].as_str() == Some("active"))
+        .map(|g| {
+            format!(
+                "- {} ({}%, {}) : {}",
+                g["title"].as_str().unwrap_or(""),
+                g["progress"].as_i64().unwrap_or(0),
+                g["id"].as_str().unwrap_or(""),
+                g["description"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
     let prompt = format!(
         "Bilan proactif (heartbeat) : examine les objectifs actifs ci-dessous et l'activité récente. Propose une action concrète ou accomplis la prochaine étape utile avec tes outils, puis résume brièvement pour l'utilisateur.\n\nObjectifs actifs :\n{}\n\nSi aucun objectif n'est actif, propose une amélioration utile ou un rappel sans entreprendre d'action risquée sans nécessité.",
         if active.is_empty() { "(aucun objectif actif)".to_string() } else { active.join("\n") }
     );
-    let session_id = match store.kv_get("heartbeatSessionId").filter(|s| store.session_get(s).is_some()) {
+    let session_id = match store
+        .kv_get("heartbeatSessionId")
+        .filter(|s| store.session_get(s).is_some())
+    {
         Some(s) => s,
         None => {
-            let sid = store.session_create("Proactivité", None).unwrap_or_default();
+            let sid = store
+                .session_create("Proactivité", None)
+                .unwrap_or_default();
             if !sid.is_empty() {
                 let _ = store.kv_set("heartbeatSessionId", &sid);
             }
@@ -737,7 +1297,12 @@ fn ok(v: Result<Value, String>) -> CommandResult {
     }
 }
 
-pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, input: &Value) -> Option<CommandResult> {
+pub async fn handle_command(
+    app: AppHandle,
+    state: &AppState,
+    command: &str,
+    input: &Value,
+) -> Option<CommandResult> {
     let store = state.agent.clone();
     let data_dir = state.paths.data_dir.clone();
     match command {
@@ -752,34 +1317,61 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         }
         "agent.resolveApproval" => {
             let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let allow = input.get("allow").and_then(|v| v.as_bool()).unwrap_or(false);
+            let allow = input
+                .get("allow")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let resolved = resolve_approval(&state.approvals, id, allow).await;
             Some(ok(Ok(json!({"resolved": resolved}))))
         }
         "agent.sessions" => {
             let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
-            Some(ok(store.sessions_list(limit).map(|items| json!({"items": items}))))
+            Some(ok(store
+                .sessions_list(limit)
+                .map(|items| json!({"items": items}))))
         }
         "agent.session" => {
-            let id = input.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
-            let Some(session) = store.session_get(id) else { return Some(ok(Err("Session introuvable.".into()))) };
+            let id = input
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let Some(session) = store.session_get(id) else {
+                return Some(ok(Err("Session introuvable.".into())));
+            };
             let messages = store.messages_list(id, None).unwrap_or_default();
             let runs = store.runs_list(Some(id), 50, false).unwrap_or_default();
-            Some(ok(Ok(json!({"session": session, "messages": messages, "runs": runs}))))
+            Some(ok(Ok(
+                json!({"session": session, "messages": messages, "runs": runs}),
+            )))
         }
         "agent.sessionCreate" => {
-            let title = input.get("title").and_then(|v| v.as_str()).unwrap_or("Nouvelle conversation");
-            Some(ok(store.session_create(title, input.get("employeeId").and_then(|v| v.as_str())).map(|id| json!({"id": id}))))
+            let title = input
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Nouvelle conversation");
+            Some(ok(store
+                .session_create(title, input.get("employeeId").and_then(|v| v.as_str()))
+                .map(|id| json!({"id": id}))))
         }
         "agent.sessionDelete" => {
-            let id = input.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
-            Some(ok(store.session_delete(id).map(|_| json!({"deleted": true}))))
+            let id = input
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some(ok(store
+                .session_delete(id)
+                .map(|_| json!({"deleted": true}))))
         }
         "agent.runs" => {
             let sid = input.get("sessionId").and_then(|v| v.as_str());
             let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
-            let active = input.get("activeOnly").and_then(|v| v.as_bool()).unwrap_or(false);
-            Some(ok(store.runs_list(sid, limit, active).map(|items| json!({"items": items}))))
+            let active = input
+                .get("activeOnly")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Some(ok(store
+                .runs_list(sid, limit, active)
+                .map(|items| json!({"items": items}))))
         }
         "agent.run" => {
             let id = input.get("runId").and_then(|v| v.as_str()).unwrap_or("");
@@ -794,13 +1386,22 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         }
         "agent.audit" => {
             let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(200);
-            let tool = input.get("tool").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-            let status = input.get("status").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
-            Some(ok(store.audit_list(limit, tool, status).map(|items| json!({"items": items}))))
+            let tool = input
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            let status = input
+                .get("status")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            Some(ok(store
+                .audit_list(limit, tool, status)
+                .map(|items| json!({"items": items}))))
         }
         "agent.auditExport" => Some(ok((|| {
             let items = store.audit_list(5000, None, None)?;
-            let mut csv = String::from("id,ts,kind,tool,decision,status,duration_ms,arguments,result\n");
+            let mut csv =
+                String::from("id,ts,kind,tool,decision,status,duration_ms,arguments,result\n");
             for it in &items {
                 let cell = |v: &Value| -> String {
                     let s = match v {
@@ -812,7 +1413,15 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                 };
                 csv.push_str(&format!(
                     "{},{},{},{},{},{},{},{},{}\n",
-                    it["id"], it["ts"], cell(&it["kind"]), cell(&it["tool"]), cell(&it["decision"]), cell(&it["status"]), it["durationMs"], cell(&it["arguments"]), cell(&it["result"])
+                    it["id"],
+                    it["ts"],
+                    cell(&it["kind"]),
+                    cell(&it["tool"]),
+                    cell(&it["decision"]),
+                    cell(&it["status"]),
+                    it["durationMs"],
+                    cell(&it["arguments"]),
+                    cell(&it["result"])
                 ));
             }
             let path = data_dir.join(format!("audit-{}.csv", now_ms()));
@@ -831,9 +1440,22 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
             let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
             Ok(json!({"path": dest.to_string_lossy(), "bytes": size}))
         })())),
-        "memory.list" => Some(ok(Ok(json!({"items": store.memories_all().into_iter().map(|m| json!({"id": m["id"], "ts": m["ts"], "text": m["text"], "tags": m["tags"], "embedded": m["embedding"].is_array()})).collect::<Vec<_>>()})))),
+        "agent.prune" => Some(ok((|| {
+            let days = input
+                .get("days")
+                .and_then(|v| v.as_i64())
+                .map(|d| d.clamp(0, 3650))
+                .unwrap_or_else(|| kv_i64(&store, "retentionDays", 90));
+            store.prune(days)
+        })())),
+        "memory.list" => Some(ok(Ok(
+            json!({"items": store.memories_all().into_iter().map(|m| json!({"id": m["id"], "ts": m["ts"], "text": m["text"], "tags": m["tags"], "embedded": m["embedding"].is_array()})).collect::<Vec<_>>()}),
+        ))),
         "memory.delete" => Some(ok((|| {
-            let id = input.get("id").and_then(|v| v.as_i64()).ok_or("Identifiant mémoire manquant.")?;
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_i64())
+                .ok_or("Identifiant mémoire manquant.")?;
             store.memory_delete(id)?;
             Ok(json!({"deleted": true}))
         })())),
@@ -842,8 +1464,15 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
             Some(ok(Ok(json!({"items": defs}))))
         }
         "agent.policySet" => Some(ok((|| {
-            let tool = input.get("tool").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let policy = input.get("policy").and_then(|v| v.as_str()).unwrap_or("default");
+            let tool = input
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let policy = input
+                .get("policy")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
             if tool.is_empty() {
                 return Err("Outil manquant.".into());
             }
@@ -851,7 +1480,9 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                 return Err("Politique invalide (allow, ask, deny ou default).".into());
             }
             store.policy_set(tool, policy)?;
-            Ok(json!({"tool": tool, "policy": if policy == "default" { crate::agent_tools::default_policy(tool) } else { policy }}))
+            Ok(
+                json!({"tool": tool, "policy": if policy == "default" { crate::agent_tools::default_policy(tool) } else { policy }}),
+            )
         })())),
         "agent.settings" => Some(ok(Ok(settings_view(&store)))),
         "agent.settingsSet" => Some(ok((|| {
@@ -863,7 +1494,11 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
             };
             match key {
                 "maxSteps" => {
-                    let n = value.as_i64().or_else(|| sval.parse().ok()).unwrap_or(12).clamp(1, 40);
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(12)
+                        .clamp(1, 40);
                     store.kv_set(key, &n.to_string())?;
                 }
                 "heartbeatEnabled" | "allowUnsandboxed" | "allowPrivateNetwork" => {
@@ -871,7 +1506,11 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                     store.kv_set(key, if b { "true" } else { "false" })?;
                 }
                 "heartbeatIntervalMin" => {
-                    let n = value.as_i64().or_else(|| sval.parse().ok()).unwrap_or(60).clamp(5, 1440);
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(60)
+                        .clamp(5, 1440);
                     store.kv_set(key, &n.to_string())?;
                 }
                 "heartbeatQuietStart" | "heartbeatQuietEnd" => {
@@ -889,8 +1528,20 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                     }
                     store.kv_set(key, &sval)?;
                 }
+                "retentionDays" => {
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(90)
+                        .clamp(0, 3650);
+                    store.kv_set(key, &n.to_string())?;
+                }
                 "browserPort" => {
-                    let n = value.as_i64().or_else(|| sval.parse().ok()).unwrap_or(9333).clamp(1024, 65535);
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(9333)
+                        .clamp(1024, 65535);
                     store.kv_set(key, &n.to_string())?;
                 }
                 _ => return Err("Clé de réglage inconnue.".into()),
@@ -900,18 +1551,38 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         "goal.list" => Some(ok(Ok(json!({"items": store.goals_list()})))),
         "goal.save" => Some(ok((|| {
             let id = input.get("id").and_then(|v| v.as_str());
-            let title = input.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let title = input
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if title.is_empty() {
                 return Err("Titre d'objectif manquant.".into());
             }
-            let desc = input.get("description").and_then(|v| v.as_str()).unwrap_or("");
-            let status = input.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+            let desc = input
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let status = input
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("active");
             if !matches!(status, "active" | "paused" | "done" | "archived") {
                 return Err("Statut invalide.".into());
             }
             let progress = input.get("progress").and_then(|v| v.as_i64()).unwrap_or(0);
             let milestones = match input.get("milestones") {
-                Some(Value::Array(arr)) => Value::Array(arr.iter().map(|m| if let Some(s) = m.as_str() { json!({"text": s, "done": false}) } else { m.clone() }).collect()),
+                Some(Value::Array(arr)) => Value::Array(
+                    arr.iter()
+                        .map(|m| {
+                            if let Some(s) = m.as_str() {
+                                json!({"text": s, "done": false})
+                            } else {
+                                m.clone()
+                            }
+                        })
+                        .collect(),
+                ),
                 _ => json!([]),
             };
             let gid = store.goal_save(id, title, desc, status, progress, &milestones)?;
@@ -939,30 +1610,68 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         }
         "workflow.list" => Some(ok(Ok(json!({"items": store.workflows_list()})))),
         "workflow.save" => Some(ok((|| {
-            let name = input.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let prompt = input.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let name = input
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let prompt = input
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if name.is_empty() || prompt.is_empty() {
                 return Err("Nom et prompt requis.".into());
             }
-            let kind = input.get("triggerKind").and_then(|v| v.as_str()).unwrap_or("manual");
-            if !matches!(kind, "manual" | "interval" | "daily" | "cron" | "rss" | "webhook") {
+            let kind = input
+                .get("triggerKind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("manual");
+            if !matches!(
+                kind,
+                "manual" | "interval" | "daily" | "cron" | "rss" | "webhook"
+            ) {
                 return Err("Type de déclencheur invalide.".into());
             }
-            let config = input.get("triggerConfig").cloned().unwrap_or_else(|| json!({}));
+            let config = input
+                .get("triggerConfig")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             if kind == "interval" {
-                let m = config.get("intervalMinutes").and_then(|v| v.as_i64()).unwrap_or(0);
+                let m = config
+                    .get("intervalMinutes")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 if m < 1 {
                     return Err("intervalMinutes doit être ≥ 1.".into());
                 }
             }
-            if kind == "daily" && parse_hhmm(config.get("time").and_then(|v| v.as_str()).unwrap_or("")).is_none() {
+            if kind == "daily"
+                && parse_hhmm(config.get("time").and_then(|v| v.as_str()).unwrap_or("")).is_none()
+            {
                 return Err("Heure quotidienne invalide (HH:MM).".into());
             }
-            if kind == "cron" && !cron_valid(config.get("cron").and_then(|v| v.as_str()).unwrap_or("")) {
-                return Err("Expression cron invalide (5 champs : min heure jour mois jour-semaine).".into());
+            if kind == "cron"
+                && !cron_valid(config.get("cron").and_then(|v| v.as_str()).unwrap_or(""))
+            {
+                return Err(
+                    "Expression cron invalide (5 champs : min heure jour mois jour-semaine)."
+                        .into(),
+                );
             }
-            let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            let id = store.workflow_save(input.get("id").and_then(|v| v.as_str()), name, enabled, kind, &config, prompt, input.get("sessionId").and_then(|v| v.as_str()))?;
+            let enabled = input
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let id = store.workflow_save(
+                input.get("id").and_then(|v| v.as_str()),
+                name,
+                enabled,
+                kind,
+                &config,
+                prompt,
+                input.get("sessionId").and_then(|v| v.as_str()),
+            )?;
             Ok(json!({"id": id}))
         })())),
         "workflow.remove" => Some(ok((|| {
@@ -971,9 +1680,22 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         })())),
         "workflow.toggle" => Some(ok((|| {
             let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let Some(wf) = store.workflow_get(id) else { return Err("Automatisation introuvable.".into()) };
-            let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            store.workflow_save(Some(id), wf["name"].as_str().unwrap_or(""), enabled, wf["triggerKind"].as_str().unwrap_or("manual"), &wf["triggerConfig"], wf["prompt"].as_str().unwrap_or(""), wf["sessionId"].as_str())?;
+            let Some(wf) = store.workflow_get(id) else {
+                return Err("Automatisation introuvable.".into());
+            };
+            let enabled = input
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            store.workflow_save(
+                Some(id),
+                wf["name"].as_str().unwrap_or(""),
+                enabled,
+                wf["triggerKind"].as_str().unwrap_or("manual"),
+                &wf["triggerConfig"],
+                wf["prompt"].as_str().unwrap_or(""),
+                wf["sessionId"].as_str(),
+            )?;
             Ok(json!({"id": id, "enabled": enabled}))
         })())),
         "workflow.run" => {
@@ -997,10 +1719,17 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
             }
         }
         "connector.kinds" => Some(ok(Ok(json!({"items": crate::connectors::kind_schema()})))),
-        "connector.list" => Some(ok(Ok(json!({"items": crate::connectors::list_public(&store)})))),
-        "connector.save" => Some(ok(crate::connectors::save_connector(&store, input).map(|c| json!({"connector": c})))),
+        "connector.list" => Some(ok(Ok(
+            json!({"items": crate::connectors::list_public(&store)}),
+        ))),
+        "connector.save" => Some(ok(
+            crate::connectors::save_connector(&store, input).map(|c| json!({"connector": c}))
+        )),
         "connector.remove" => Some(ok((|| {
-            crate::connectors::delete_connector(&store, input.get("id").and_then(|v| v.as_str()).unwrap_or(""))?;
+            crate::connectors::delete_connector(
+                &store,
+                input.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+            )?;
             Ok(json!({"deleted": true}))
         })())),
         "connector.test" => {
@@ -1022,18 +1751,39 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
             let input = input.clone();
             let store2 = store.clone();
             Some(ok((async move {
-                let existing_id = input.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string());
-                let id = existing_id.clone().unwrap_or_else(|| format!("mcp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
-                let label = input.get("label").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let existing_id = input
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let id = existing_id.clone().unwrap_or_else(|| {
+                    format!("mcp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10])
+                });
+                let label = input
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
                 if label.is_empty() {
                     return Err("Nom du serveur MCP requis.".into());
                 }
-                let transport = input.get("transport").and_then(|v| v.as_str()).unwrap_or("http");
+                let transport = input
+                    .get("transport")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("http");
                 if !matches!(transport, "http" | "stdio") {
                     return Err("Transport invalide (http ou stdio).".into());
                 }
-                let url = input.get("url").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                let command = input.get("command").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                let url = input
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let command = input
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 if transport == "http" && url.is_none() {
                     return Err("URL requise pour un serveur MCP HTTP.".into());
                 }
@@ -1042,15 +1792,36 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                 }
                 let mut args_val = input.get("args").cloned().unwrap_or_else(|| json!([]));
                 if let Some(s) = args_val.as_str() {
-                    args_val = serde_json::from_str(s).unwrap_or_else(|_| json!(s.split_whitespace().map(|x| json!(x)).collect::<Vec<_>>()));
+                    args_val = serde_json::from_str(s).unwrap_or_else(|_| {
+                        json!(s.split_whitespace().map(|x| json!(x)).collect::<Vec<_>>())
+                    });
                 }
                 let env_in = input.get("env").cloned().unwrap_or_else(|| json!({}));
-                let existing_env = if existing_id.is_some() { store2.mcp_get(&id).map(|s| s["env"].clone()) } else { None };
+                let existing_env = if existing_id.is_some() {
+                    store2.mcp_get(&id).map(|s| s["env"].clone())
+                } else {
+                    None
+                };
                 let env_val = crate::mcp_client::save_env(&id, &env_in, existing_env.as_ref())?;
                 let headers = input.get("headers");
                 let has_headers = crate::mcp_client::save_headers(&id, headers)?;
-                let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                store2.mcp_save(Some(&id), label, transport, url.as_deref(), command.as_deref(), &args_val, &env_val, has_headers, enabled)?;
+                let enabled = input
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                crate::mcp_client::clear_http_session(&id).await;
+                crate::mcp_client::stop_stdio(&id).await;
+                store2.mcp_save(
+                    Some(&id),
+                    label,
+                    transport,
+                    url.as_deref(),
+                    command.as_deref(),
+                    &args_val,
+                    &env_val,
+                    has_headers,
+                    enabled,
+                )?;
                 let mut out = json!({"id": id});
                 if enabled {
                     match crate::mcp_client::refresh(&store2, &id).await {
@@ -1059,40 +1830,88 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                     }
                 }
                 Ok(out)
-            }).await))
+            })
+            .await))
         }
-        "mcpServer.remove" => Some(ok((|| {
-            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            crate::secrets::delete_secret(&crate::mcp_client::headers_secret_id(id));
-            crate::secrets::delete_secret(&crate::mcp_client::env_secret_id(id));
-            store.mcp_delete(id)?;
-            Ok(json!({"deleted": true}))
-        })())),
+        "mcpServer.remove" => {
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            crate::secrets::delete_secret(&crate::mcp_client::headers_secret_id(&id));
+            crate::secrets::delete_secret(&crate::mcp_client::env_secret_id(&id));
+            crate::mcp_client::clear_http_session(&id).await;
+            crate::mcp_client::stop_stdio(&id).await;
+            Some(ok(store.mcp_delete(&id).map(|_| json!({"deleted": true}))))
+        }
         "mcpServer.refresh" => {
-            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            Some(ok(crate::mcp_client::refresh(&store, &id).await.map(|tools| json!({"tools": tools}))))
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            Some(ok(crate::mcp_client::refresh(&store, &id)
+                .await
+                .map(|tools| json!({"tools": tools}))))
         }
         "mcpServer.toggle" => {
-            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let enabled = input
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             let store2 = store.clone();
             Some(ok((async move {
                 let srv = store2.mcp_get(&id).ok_or("Serveur MCP introuvable")?;
-                store2.mcp_save(Some(&id), srv["label"].as_str().unwrap_or(""), srv["transport"].as_str().unwrap_or("http"), srv["url"].as_str(), srv["command"].as_str(), &srv["args"], &srv["env"], srv["hasHeaders"].as_bool().unwrap_or(false), enabled)?;
+                crate::mcp_client::clear_http_session(&id).await;
+                crate::mcp_client::stop_stdio(&id).await;
+                store2.mcp_save(
+                    Some(&id),
+                    srv["label"].as_str().unwrap_or(""),
+                    srv["transport"].as_str().unwrap_or("http"),
+                    srv["url"].as_str(),
+                    srv["command"].as_str(),
+                    &srv["args"],
+                    &srv["env"],
+                    srv["hasHeaders"].as_bool().unwrap_or(false),
+                    enabled,
+                )?;
                 if enabled {
                     let _ = crate::mcp_client::refresh(&store2, &id).await;
                 }
                 Ok(json!({"id": id, "enabled": enabled}))
-            }).await))
+            })
+            .await))
         }
         "skill.list" => Some(ok(Ok(json!({"items": store.skills_list()})))),
         "skill.save" => Some(ok((|| {
-            let name = input.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
-            if name.len() < 2 || name.len() > 40 || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            let name = input
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if name.len() < 2
+                || name.len() > 40
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            {
                 return Err("Nom invalide (2–40 caractères : a-z, 0-9, _).".into());
             }
-            let description = input.get("description").and_then(|v| v.as_str()).unwrap_or("");
-            let language = input.get("language").and_then(|v| v.as_str()).unwrap_or("bash");
+            let description = input
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let language = input
+                .get("language")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bash");
             if !matches!(language, "bash" | "python") {
                 return Err("Langage invalide (bash ou python).".into());
             }
@@ -1109,8 +1928,22 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         })())),
         "browser.status" => Some(ok(Ok(crate::browser::status(&data_dir).await))),
         "browser.start" => {
-            let port = input.get("port").and_then(|v| v.as_i64()).map(|p| p.clamp(1024, 65535) as u16);
-            Some(ok(crate::browser::start(&data_dir, port).await))
+            let port = input
+                .get("port")
+                .and_then(|v| v.as_i64())
+                .map(|p| p.clamp(1024, 65535) as u16);
+            let visible = input.get("visible").and_then(|v| v.as_bool());
+            let url = input.get("url").and_then(|v| v.as_str());
+            if let Some(u) = url.filter(|u| !u.trim().is_empty()) {
+                let allow_private = crate::net_guard::allow_private(&store);
+                if let Err(e) = crate::net_guard::check_url(u, allow_private).await {
+                    return Some(ok(Err(e)));
+                }
+            }
+            Some(ok(crate::browser::start_full(
+                &data_dir, port, visible, url,
+            )
+            .await))
         }
         "browser.stop" => {
             crate::browser::stop().await;
@@ -1130,32 +1963,57 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
         }
         "voice.speak" => {
             let text = input.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let lang = input.get("lang").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| store.kv_get("voiceLang")).unwrap_or_else(|| "fr".into());
+            let lang = input
+                .get("lang")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| store.kv_get("voiceLang"))
+                .unwrap_or_else(|| "fr".into());
             let piper = store.kv_get("voicePiperModel");
-            Some(ok(crate::voice::speak(text, &lang, piper.as_deref()).await.map(|m| json!({"message": m}))))
+            Some(ok(crate::voice::speak(text, &lang, piper.as_deref())
+                .await
+                .map(|m| json!({"message": m}))))
         }
         "voice.downloadModel" => {
             let dest = crate::voice::default_model_path(&data_dir);
             let res: Result<Value, String> = async {
-                if dest.is_file() && std::fs::metadata(&dest).map(|m| m.len() > 10_000_000).unwrap_or(false) {
+                if dest.is_file()
+                    && std::fs::metadata(&dest)
+                        .map(|m| m.len() > 10_000_000)
+                        .unwrap_or(false)
+                {
                     return Ok(json!({"path": dest.to_string_lossy(), "already": true}));
                 }
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| format!("Dossier modèle : {e}"))?;
                 }
-                let client = reqwest::Client::builder().timeout(Duration::from_secs(600)).user_agent("Wroom/0.6").build().map_err(|e| e.to_string())?;
-                let resp = client.get("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin").send().await.map_err(|e| format!("Téléchargement Whisper : {e}"))?;
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(600))
+                    .user_agent("Wroom/0.6")
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let resp = client
+                    .get("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin")
+                    .send()
+                    .await
+                    .map_err(|e| format!("Téléchargement Whisper : {e}"))?;
                 if !resp.status().is_success() {
-                    return Err(format!("Téléchargement Whisper HTTP {}", resp.status().as_u16()));
+                    return Err(format!(
+                        "Téléchargement Whisper HTTP {}",
+                        resp.status().as_u16()
+                    ));
                 }
                 let tmp = dest.with_extension("bin.part");
-                let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| format!("Fichier modèle : {e}"))?;
+                let mut file = tokio::fs::File::create(&tmp)
+                    .await
+                    .map_err(|e| format!("Fichier modèle : {e}"))?;
                 use futures_util::StreamExt;
                 use tokio::io::AsyncWriteExt;
                 let mut stream = resp.bytes_stream();
                 let mut total: u64 = 0;
                 while let Some(chunk) = stream.next().await {
-                    let bytes = chunk.map_err(|e| format!("Téléchargement Whisper interrompu : {e}"))?;
+                    let bytes =
+                        chunk.map_err(|e| format!("Téléchargement Whisper interrompu : {e}"))?;
                     file.write_all(&bytes).await.map_err(|e| e.to_string())?;
                     total += bytes.len() as u64;
                 }
@@ -1165,15 +2023,27 @@ pub async fn handle_command(app: AppHandle, state: &AppState, command: &str, inp
                     let _ = std::fs::remove_file(&tmp);
                     return Err("Modèle Whisper invalide ou incomplet.".into());
                 }
-                std::fs::rename(&tmp, &dest).map_err(|e| format!("Installation du modèle : {e}"))?;
+                std::fs::rename(&tmp, &dest)
+                    .map_err(|e| format!("Installation du modèle : {e}"))?;
                 Ok(json!({"path": dest.to_string_lossy(), "bytes": total}))
-            }.await;
+            }
+            .await;
             Some(ok(res))
         }
         "voice.listen" => {
-            let seconds = input.get("seconds").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 60) as u32;
+            let seconds = input
+                .get("seconds")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(5)
+                .clamp(1, 60) as u32;
             let model = store.kv_get("voiceModelPath");
-            Some(ok(crate::voice::record_and_transcribe(seconds, &data_dir, model.as_deref()).await.map(|text| json!({"text": text}))))
+            Some(ok(crate::voice::record_and_transcribe(
+                seconds,
+                &data_dir,
+                model.as_deref(),
+            )
+            .await
+            .map(|text| json!({"text": text}))))
         }
         _ => None,
     }
@@ -1198,19 +2068,50 @@ mod tests {
     #[test]
     fn workflow_due_interval_daily_and_cron() {
         let now = 1_800_000_000_000i64; // arbitrary reference
-        assert!(workflow_due("interval", &json!({"intervalMinutes": 15}), None, now));
-        assert!(!workflow_due("interval", &json!({"intervalMinutes": 15}), Some(now - 60_000), now));
-        assert!(workflow_due("interval", &json!({"intervalMinutes": 15}), Some(now - 16 * 60_000), now));
+        assert!(workflow_due(
+            "interval",
+            &json!({"intervalMinutes": 15}),
+            None,
+            now
+        ));
+        assert!(!workflow_due(
+            "interval",
+            &json!({"intervalMinutes": 15}),
+            Some(now - 60_000),
+            now
+        ));
+        assert!(workflow_due(
+            "interval",
+            &json!({"intervalMinutes": 15}),
+            Some(now - 16 * 60_000),
+            now
+        ));
         assert!(!workflow_due("manual", &json!({}), None, now));
-        assert!(workflow_due("cron", &json!({"cron": "* * * * *"}), None, now));
-        assert!(!workflow_due("cron", &json!({"cron": "* * * * *"}), Some(now), now));
+        assert!(workflow_due(
+            "cron",
+            &json!({"cron": "* * * * *"}),
+            None,
+            now
+        ));
+        assert!(!workflow_due(
+            "cron",
+            &json!({"cron": "* * * * *"}),
+            Some(now),
+            now
+        ));
     }
 
     #[test]
     fn quiet_hours_detect_wraparound() {
-        let t = chrono::Local.with_ymd_and_hms(2026, 12, 29, 23, 30, 0).single().unwrap();
+        let t = chrono::Local
+            .with_ymd_and_hms(2026, 12, 29, 23, 30, 0)
+            .single()
+            .unwrap();
         assert!(in_quiet_hours("22:00", "08:00", &t));
-        let d = chrono::Local.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).single().unwrap();
+        let d = chrono::Local
+            .with_ymd_and_hms(2026, 12, 29, 12, 0, 0)
+            .single()
+            .unwrap();
         assert!(!in_quiet_hours("22:00", "08:00", &d));
         assert!(in_quiet_hours("12:00", "14:00", &d));
     }

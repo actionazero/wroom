@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, CircleStop, Mic, Plus, RefreshCw, Send, Settings2, Sparkles, Trash2, Wrench } from "lucide-react";
+import { Bot, CircleStop, Mic, Plus, RefreshCw, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
 import type { AgentMessage, AgentRun, AgentSession, AgentToolCall } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
@@ -70,6 +70,8 @@ function MessageBubble({ msg, calls }: { msg: AgentMessage; calls: Map<string, A
 export function Agent() {
   const employees = useUi((s) => s.snap?.employees) ?? [];
   const providers = useUi((s) => s.snap?.providers) ?? [];
+  const streamText = useUi((s) => s.streamText);
+  const streamRunId = useUi((s) => s.streamRunId);
   const chatProviders = useMemo(() => providers.filter((p) => p.enabled && p.chatModel), [providers]);
   const [providerId, setProviderId] = useState("");
   const selectedProvider = chatProviders.find((p) => p.id === providerId);
@@ -81,6 +83,12 @@ export function Agent() {
   const [employeeId, setEmployeeId] = useState("");
   const [sending, setSending] = useState(false);
   const [dictating, setDictating] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [listening, setListening] = useState(false);
+  const voiceModeRef = useRef(false);
+  const listeningRef = useRef(false);
+  const listenOnceRef = useRef<() => Promise<void>>(async () => undefined);
+  const prevActiveRunRef = useRef<string | null>(null);
   const [statusLine, setStatusLine] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -187,6 +195,62 @@ export function Agent() {
       setSending(false);
     }
   };
+
+  const listenOnce = async () => {
+    if (listeningRef.current || !voiceModeRef.current) return;
+    listeningRef.current = true;
+    setListening(true);
+    try {
+      const r = await call<{ text: string }>("voice.listen", { seconds: 5 }, { quiet: true });
+      const text = (r.text || "").trim();
+      if (text && voiceModeRef.current) await send(text);
+    } catch (e) {
+      pushToast({ tone: "danger", title: (e as Error).message }, 5000);
+      if (voiceModeRef.current) {
+        setTimeout(() => {
+          if (voiceModeRef.current) void listenOnceRef.current();
+        }, 1500);
+      }
+    } finally {
+      listeningRef.current = false;
+      setListening(false);
+    }
+  };
+  listenOnceRef.current = listenOnce;
+
+  const toggleVoiceMode = () => {
+    const next = !voiceMode;
+    setVoiceMode(next);
+    voiceModeRef.current = next;
+    if (next) {
+      setStatusLine(t("Écoute…"));
+      void listenOnceRef.current();
+    } else {
+      setStatusLine("");
+    }
+  };
+
+  useEffect(() => {
+    const activeId = activeRun?.id ?? null;
+    if (prevActiveRunRef.current && !activeId && voiceModeRef.current) {
+      const latest = runs[0];
+      if (latest && latest.status === "completed" && latest.result) {
+        const text = latest.result;
+        void (async () => {
+          try {
+            await call("voice.speak", { text: text.slice(0, 1200) }, { quiet: true });
+          } catch (e) {
+            pushToast({ tone: "danger", title: (e as Error).message }, 5000);
+          }
+          if (voiceModeRef.current) {
+            await new Promise((r) => setTimeout(r, 400));
+            void listenOnceRef.current();
+          }
+        })();
+      }
+    }
+    prevActiveRunRef.current = activeId;
+  }, [activeRun?.id, runs]);
 
   const stop = async () => {
     if (!activeRun) return;
@@ -304,6 +368,13 @@ export function Agent() {
                   {messages.map((m, i) => (
                     <MessageBubble key={m.id ?? i} msg={m} calls={calls} />
                   ))}
+                  {streamText && activeRun && streamRunId === activeRun.id && (
+                    <div className="flex justify-start">
+                      <div className="max-w-[88%] rounded-[16px] bg-surface/80 px-4 py-2.5 text-base text-ink shadow-sm">
+                        <AnswerBody text={streamText} clamp={false} />
+                      </div>
+                    </div>
+                  )}
                   {(statusLine || activeRun) && (
                     <div className="flex items-center gap-2 text-sm text-ink-2">
                       <Spinner label={t("En cours")} />
@@ -345,7 +416,16 @@ export function Agent() {
                 </div>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-ink-3">
-                <button type="button" onClick={() => void dictate()} disabled={dictating} className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2.5 py-1 text-ink-2 hover:text-ink disabled:opacity-50">
+                <button
+                  type="button"
+                  onClick={toggleVoiceMode}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 disabled:opacity-50 ${voiceMode ? "bg-accent/15 font-medium text-accent-ink" : "bg-ink/5 text-ink-2 hover:text-ink"}`}
+                  title={t("Conversation vocale mains libres : écoute 5 s, envoie à l'agent, lit la réponse puis réécoute.")}
+                >
+                  <Volume2 className="size-3.5" aria-hidden />
+                  {voiceMode ? (listening ? t("Écoute…") : t("Mode vocal actif")) : t("Mode vocal")}
+                </button>
+                <button type="button" onClick={() => void dictate()} disabled={dictating || voiceMode} className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2.5 py-1 text-ink-2 hover:text-ink disabled:opacity-50">
                   <Mic className="size-3.5" aria-hidden />
                   {dictating ? t("Enregistrement…") : t("Dicter 5 s")}
                 </button>

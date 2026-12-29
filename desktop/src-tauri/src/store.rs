@@ -18,7 +18,11 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn detect() -> Self {
-        let base = dirs::data_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".local/share"));
+        let base = dirs::data_dir().unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".local/share")
+        });
         let data_dir = base.join("wroom");
         AppPaths {
             db_file: data_dir.join("state.json"),
@@ -32,13 +36,22 @@ impl AppPaths {
     }
 
     pub fn ensure(&self) {
-        for d in [&self.data_dir, &self.refs_dir, &self.thumbs_dir, &self.employees_dir, &self.profiles_dir, &self.logs_dir] {
+        for d in [
+            &self.data_dir,
+            &self.refs_dir,
+            &self.thumbs_dir,
+            &self.employees_dir,
+            &self.profiles_dir,
+            &self.logs_dir,
+        ] {
             let _ = fs::create_dir_all(d);
         }
     }
 
     pub fn default_library_dir() -> String {
-        let pics = dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        let pics = dirs::picture_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
         pics.join("Wroom").to_string_lossy().to_string()
     }
 
@@ -58,8 +71,10 @@ pub struct AppState {
     pub api_listening: std::sync::atomic::AtomicBool,
     pub api_port_bound: std::sync::atomic::AtomicU16,
     pub pulls: tokio::sync::Mutex<HashMap<String, Value>>,
-    pub approvals: std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
-    pub run_cancels: std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
+    pub approvals:
+        std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    pub run_cancels:
+        std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub agent: crate::agent_db::AgentStore,
     pub started: std::time::Instant,
 }
@@ -75,13 +90,22 @@ impl AppState {
                 if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) {
                     if let Some(arr) = v.get_mut("providers").and_then(|p| p.as_array_mut()) {
                         for p in arr.iter_mut() {
-                            let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            let id = p
+                                .get("id")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string();
                             if let Some(obj) = p.as_object_mut() {
-                                if let Some(key) = obj.remove("apiKey").and_then(|k| k.as_str().map(|s| s.to_string())) {
+                                if let Some(key) = obj
+                                    .remove("apiKey")
+                                    .and_then(|k| k.as_str().map(|s| s.to_string()))
+                                {
                                     if !key.is_empty() && !id.is_empty() {
                                         let _ = crate::secrets::set_secret(&id, &key);
                                         migrated = true;
-                                        let has = obj.entry("hasKey".to_string()).or_insert(serde_json::Value::Bool(false));
+                                        let has = obj
+                                            .entry("hasKey".to_string())
+                                            .or_insert(serde_json::Value::Bool(false));
                                         *has = serde_json::Value::Bool(true);
                                     }
                                 }
@@ -169,8 +193,14 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn account_view(db: &Db, a: &Account) -> Value {
     let mut v = serde_json::to_value(a).unwrap_or_else(|_| json!({}));
     if let Some(o) = v.as_object_mut() {
-        let active_job = db.jobs.iter().find(|j| j.account_id.as_deref() == Some(a.id.as_str()) && is_job_running(&j.state));
-        o.insert("currentJobId".into(), json!(active_job.map(|j| j.id.clone())));
+        let active_job = db
+            .jobs
+            .iter()
+            .find(|j| j.account_id.as_deref() == Some(a.id.as_str()) && is_job_running(&j.state));
+        o.insert(
+            "currentJobId".into(),
+            json!(active_job.map(|j| j.id.clone())),
+        );
         o.insert("currentSite".into(), json!(active_job.map(|_| "muse")));
         o.insert("quotaReading".into(), json!(false));
         o.insert("profileLoading".into(), json!(false));
@@ -181,7 +211,11 @@ pub fn account_view(db: &Db, a: &Account) -> Value {
         } else {
             "none"
         };
-        let http_state = if a.exec_mode == "ui" { "off" } else { "unknown" };
+        let http_state = if a.exec_mode == "ui" {
+            "off"
+        } else {
+            "unknown"
+        };
         o.insert(
             "execution".into(),
             json!({
@@ -214,7 +248,16 @@ pub fn default_vibes() -> Value {
 }
 
 pub fn is_job_running(state: &str) -> bool {
-    matches!(state, "preparing" | "submitting" | "submitted" | "generating" | "downloading" | "download_retry" | "retry_wait")
+    matches!(
+        state,
+        "preparing"
+            | "submitting"
+            | "submitted"
+            | "generating"
+            | "downloading"
+            | "download_retry"
+            | "retry_wait"
+    )
 }
 
 pub fn is_job_terminal(state: &str) -> bool {
@@ -222,7 +265,11 @@ pub fn is_job_terminal(state: &str) -> bool {
 }
 
 pub fn batch_counts(db: &Db, batch_id: &str) -> BatchCounts {
-    let jobs: Vec<&Job> = db.jobs.iter().filter(|j| j.batch_id.as_deref() == Some(batch_id)).collect();
+    let jobs: Vec<&Job> = db
+        .jobs
+        .iter()
+        .filter(|j| j.batch_id.as_deref() == Some(batch_id))
+        .collect();
     let mut c = BatchCounts::default();
     c.total = jobs.len() as i64;
     for j in &jobs {
@@ -241,7 +288,10 @@ pub fn batch_counts(db: &Db, batch_id: &str) -> BatchCounts {
 pub fn batch_view(db: &Db, b: &Batch) -> Value {
     let mut v = serde_json::to_value(b).unwrap_or_else(|_| json!({}));
     if let Some(o) = v.as_object_mut() {
-        o.insert("counts".into(), serde_json::to_value(batch_counts(db, &b.id)).unwrap_or(json!({})));
+        o.insert(
+            "counts".into(),
+            serde_json::to_value(batch_counts(db, &b.id)).unwrap_or(json!({})),
+        );
     }
     v
 }
@@ -253,7 +303,15 @@ pub fn seed_providers(db: &mut Db) -> bool {
     db.providers_seeded = true;
     if db.providers.is_empty() {
         db.providers = vec![
-            Provider::new("ollama", "ollama", "Ollama (local)", "http://127.0.0.1:11434", "gemma4:e2b", "", ""),
+            Provider::new(
+                "ollama",
+                "ollama",
+                "Ollama (local)",
+                "http://127.0.0.1:11434",
+                "gemma4:e2b",
+                "",
+                "",
+            ),
             Provider::new(
                 "openrouter",
                 "openrouter",
@@ -263,8 +321,24 @@ pub fn seed_providers(db: &mut Db) -> bool {
                 "google/gemini-3.1-flash-image",
                 "meta/muse-video-2",
             ),
-            Provider::new("deepseek", "openai", "DeepSeek", "https://api.deepseek.com", "deepseek-flash", "", ""),
-            Provider::new("nvidia", "openai", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "minimaxai/minimax-m3.1-flash", "", ""),
+            Provider::new(
+                "deepseek",
+                "openai",
+                "DeepSeek",
+                "https://api.deepseek.com",
+                "deepseek-flash",
+                "",
+                "",
+            ),
+            Provider::new(
+                "nvidia",
+                "openai",
+                "NVIDIA NIM",
+                "https://integrate.api.nvidia.com/v1",
+                "minimaxai/minimax-m3.1-flash",
+                "",
+                "",
+            ),
         ];
     }
     true
@@ -338,7 +412,12 @@ pub fn job_public(j: &Job) -> Value {
 pub fn job_detail_value(db: &Db, j: &Job) -> Value {
     let mut v = job_public(j);
     if let Some(o) = v.as_object_mut() {
-        let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id && a.trashed_at.is_none()).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+        let assets: Vec<Value> = db
+            .assets
+            .iter()
+            .filter(|a| a.job_id == j.id && a.trashed_at.is_none())
+            .map(|a| serde_json::to_value(a).unwrap_or(json!({})))
+            .collect();
         o.insert("assets".into(), Value::Array(assets));
         let refs: Vec<Value> = db
             .refs
@@ -355,7 +434,15 @@ pub fn ref_view(r: &ReferenceRec, name: Option<String>, duration_ms: Option<i64>
     let mut v = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
     if let Some(o) = v.as_object_mut() {
         o.insert("url".into(), json!(format!("wroom-media://ref/{}", r.id)));
-        o.insert("name".into(), json!(name.or_else(|| r.filename.clone()).unwrap_or_else(|| Path::new(&r.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())));
+        o.insert(
+            "name".into(),
+            json!(name
+                .or_else(|| r.filename.clone())
+                .unwrap_or_else(|| Path::new(&r.path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default())),
+        );
         o.insert("durationMs".into(), json!(duration_ms));
     }
     v
@@ -372,8 +459,16 @@ pub fn list_employee_files(paths: &AppPaths, id: &str) -> Vec<FileRef> {
                     walk(root, &p, out);
                 } else if p.is_file() {
                     if let Ok(bytes) = fs::read(&p) {
-                        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-                        out.push(FileRef { path: rel, sha256: sha256_hex(&bytes), size: bytes.len() as i64 });
+                        let rel = p
+                            .strip_prefix(root)
+                            .unwrap_or(&p)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        out.push(FileRef {
+                            path: rel,
+                            sha256: sha256_hex(&bytes),
+                            size: bytes.len() as i64,
+                        });
                     }
                 }
             }
@@ -387,11 +482,20 @@ pub fn list_employee_files(paths: &AppPaths, id: &str) -> Vec<FileRef> {
 pub fn employee_view(db: &Db, paths: &AppPaths, e: &EmployeeRec) -> Value {
     let files = list_employee_files(paths, &e.id);
     let total: i64 = files.iter().map(|f| f.size).sum();
-    let account_alias = e.account_id.as_ref().and_then(|id| db.accounts.iter().find(|a| &a.id == id)).map(|a| a.alias.clone());
+    let account_alias = e
+        .account_id
+        .as_ref()
+        .and_then(|id| db.accounts.iter().find(|a| &a.id == id))
+        .map(|a| a.alias.clone());
     let tasks: Vec<&Task> = db.tasks.iter().filter(|t| t.employee_id == e.id).collect();
-    let open: Vec<&&Task> = tasks.iter().filter(|t| matches!(t.state.as_str(), "queued" | "running" | "waiting_account")).collect();
+    let open: Vec<&&Task> = tasks
+        .iter()
+        .filter(|t| matches!(t.state.as_str(), "queued" | "running" | "waiting_account"))
+        .collect();
     let running = open.iter().filter(|t| t.state == "running").count() as i64;
-    let current = open.first().map(|t| json!({"code": t.code, "title": t.title, "state": t.state}));
+    let current = open
+        .first()
+        .map(|t| json!({"code": t.code, "title": t.title, "state": t.state}));
     let status = if running > 0 { "working" } else { "idle" };
     let mut v = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
     if let Some(o) = v.as_object_mut() {
@@ -410,7 +514,11 @@ pub fn employee_view(db: &Db, paths: &AppPaths, e: &EmployeeRec) -> Value {
 }
 
 pub fn api_key_view(k: &ApiKeyRec) -> Value {
-    let prefix = if k.id.len() >= 8 { format!("{}{}", API_KEY_PREFIX, &k.id[..8]) } else { format!("{}{}", API_KEY_PREFIX, k.id) };
+    let prefix = if k.id.len() >= 8 {
+        format!("{}{}", API_KEY_PREFIX, &k.id[..8])
+    } else {
+        format!("{}{}", API_KEY_PREFIX, k.id)
+    };
     json!({
         "id": k.id, "name": k.name, "scope": k.scope, "prefix": prefix,
         "createdAt": k.created_at, "lastUsedAt": k.last_used_at, "revokedAt": k.revoked_at
@@ -419,15 +527,34 @@ pub fn api_key_view(k: &ApiKeyRec) -> Value {
 
 pub fn api_status_value(db: &Db, listening: bool, port_bound: u16, error: Option<String>) -> Value {
     let s = &db.settings;
-    let _port = if port_bound != 0 { port_bound } else { s.api_port };
-    let active_keys: Vec<Value> = db.api_keys.iter().filter(|k| k.revoked_at.is_none()).map(api_key_view).collect();
-    let local_url = if listening { Some(format!("http://127.0.0.1:{}", s.api_port)) } else { None };
+    let _port = if port_bound != 0 {
+        port_bound
+    } else {
+        s.api_port
+    };
+    let active_keys: Vec<Value> = db
+        .api_keys
+        .iter()
+        .filter(|k| k.revoked_at.is_none())
+        .map(api_key_view)
+        .collect();
+    let local_url = if listening {
+        Some(format!("http://127.0.0.1:{}", s.api_port))
+    } else {
+        None
+    };
     let urls = if listening {
-        vec![json!({"via": "local", "url": format!("http://127.0.0.1:{}/v1", s.api_port), "online": true, "internet": false})]
+        vec![
+            json!({"via": "local", "url": format!("http://127.0.0.1:{}/v1", s.api_port), "online": true, "internet": false}),
+        ]
     } else {
         vec![]
     };
-    let lan_urls: Vec<String> = if listening && s.api_access == "lan" { vec![format!("http://127.0.0.1:{}/v1", s.api_port)] } else { vec![] };
+    let lan_urls: Vec<String> = if listening && s.api_access == "lan" {
+        vec![format!("http://127.0.0.1:{}/v1", s.api_port)]
+    } else {
+        vec![]
+    };
     json!({
         "enabled": s.api_enabled,
         "port": s.api_port,
@@ -494,18 +621,44 @@ pub fn engine_status(db: &Db) -> Value {
     })
 }
 
-pub fn build_snapshot(db: &Db, paths: &AppPaths, api_listening: bool, api_port: u16, api_error: Option<String>) -> Value {
+pub fn build_snapshot(
+    db: &Db,
+    paths: &AppPaths,
+    api_listening: bool,
+    api_port: u16,
+    api_error: Option<String>,
+) -> Value {
     let accounts: Vec<Value> = db.accounts.iter().map(|a| account_view(db, a)).collect();
-    let proxies: Vec<Value> = db.proxies.iter().map(|p| serde_json::to_value(p).unwrap_or(json!({}))).collect();
+    let proxies: Vec<Value> = db
+        .proxies
+        .iter()
+        .map(|p| serde_json::to_value(p).unwrap_or(json!({})))
+        .collect();
     let providers = providers_view(db);
     let batches: Vec<Value> = db.batches.iter().map(|b| batch_view(db, b)).collect();
     let mut chains: Vec<&ExtendChain> = db.chains.iter().collect();
     chains.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    let chains: Vec<Value> = chains.into_iter().take(200).map(|c| serde_json::to_value(c).unwrap_or(json!({}))).collect();
-    let employees: Vec<Value> = db.employees.iter().map(|e| employee_view(db, paths, e)).collect();
-    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count() as i64;
+    let chains: Vec<Value> = chains
+        .into_iter()
+        .take(200)
+        .map(|c| serde_json::to_value(c).unwrap_or(json!({})))
+        .collect();
+    let employees: Vec<Value> = db
+        .employees
+        .iter()
+        .map(|e| employee_view(db, paths, e))
+        .collect();
+    let unfinished = db
+        .jobs
+        .iter()
+        .filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review")
+        .count() as i64;
     let review = db.jobs.iter().filter(|j| j.state == "needs_review").count() as i64;
-    let failed_unseen = db.jobs.iter().filter(|j| j.state == "failed" && !j.seen).count() as i64;
+    let failed_unseen = db
+        .jobs
+        .iter()
+        .filter(|j| j.state == "failed" && !j.seen)
+        .count() as i64;
     let mut busy = Map::new();
     for j in &db.jobs {
         if j.kind == "chat" && !is_job_terminal(&j.state) {
@@ -526,7 +679,7 @@ pub fn build_snapshot(db: &Db, paths: &AppPaths, api_listening: bool, api_port: 
         "chains": chains,
         "recovered": null,
         "api": api_status_value(db, api_listening, api_port, api_error),
-        "update": update_status_value(env!("CARGO_PKG_VERSION")),
+        "update": crate::update::status_value(env!("CARGO_PKG_VERSION")),
         "busyConversations": Value::Object(busy),
         "employees": employees,
         "rev": db.rev
@@ -537,7 +690,12 @@ pub fn build_snapshot(db: &Db, paths: &AppPaths, api_listening: bool, api_port: 
 
 /// Validates a profile-relative path (no traversal, no control chars).
 pub fn safe_rel_path(p: &str) -> Result<String, CmdError> {
-    if p.is_empty() || p.len() > 512 || p.starts_with('/') || p.contains('\\') || p.chars().any(|c| c.is_control()) {
+    if p.is_empty()
+        || p.len() > 512
+        || p.starts_with('/')
+        || p.contains('\\')
+        || p.chars().any(|c| c.is_control())
+    {
         return Err(CmdError::validation("Đường dẫn không hợp lệ"));
     }
     for seg in p.split('/') {
@@ -549,7 +707,16 @@ pub fn safe_rel_path(p: &str) -> Result<String, CmdError> {
 }
 
 pub fn profile_group(path: &str) -> Option<&'static str> {
-    const HOME: [&str; 8] = ["IDENTITY.md", "SOUL.md", "MEMORY.md", "USER.md", "AGENTS.md", "TOOLS.md", "HEARTBEAT.md", "PROACTIVE_PREFERENCES.md"];
+    const HOME: [&str; 8] = [
+        "IDENTITY.md",
+        "SOUL.md",
+        "MEMORY.md",
+        "USER.md",
+        "AGENTS.md",
+        "TOOLS.md",
+        "HEARTBEAT.md",
+        "PROACTIVE_PREFERENCES.md",
+    ];
     if HOME.contains(&path) {
         return Some("home");
     }
@@ -571,11 +738,17 @@ pub fn read_employee_file(paths: &AppPaths, id: &str, rel: &str) -> Result<Vec<u
     fs::read(&p).map_err(|_| CmdError::not_found("Không còn tệp này"))
 }
 
-pub fn write_employee_file_bytes(paths: &AppPaths, id: &str, rel: &str, bytes: &[u8]) -> Result<(), CmdError> {
+pub fn write_employee_file_bytes(
+    paths: &AppPaths,
+    id: &str,
+    rel: &str,
+    bytes: &[u8],
+) -> Result<(), CmdError> {
     let rel = safe_rel_path(rel)?;
     let p = paths.employee_files_dir(id).join(&rel);
     if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| CmdError::internal(format!("Không ghi được tệp: {e}")))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| CmdError::internal(format!("Không ghi được tệp: {e}")))?;
     }
     fs::write(&p, bytes).map_err(|e| CmdError::internal(format!("Không ghi được tệp: {e}")))?;
     Ok(())
@@ -593,7 +766,12 @@ mod tests {
     use super::*;
 
     fn temp_paths(tag: &str) -> AppPaths {
-        let base = std::env::temp_dir().join(format!("wroom-test-{}-{}-{}", tag, std::process::id(), now_ms()));
+        let base = std::env::temp_dir().join(format!(
+            "wroom-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            now_ms()
+        ));
         let _ = fs::create_dir_all(&base);
         AppPaths {
             db_file: base.join("state.json"),
@@ -616,7 +794,11 @@ mod tests {
         assert_eq!(caps["chat.text"], true);
         assert_eq!(caps["image.text"], false);
         assert_eq!(caps["video.text"], false);
-        let openrouter = db.providers.iter_mut().find(|p| p.id == "openrouter").unwrap();
+        let openrouter = db
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "openrouter")
+            .unwrap();
         assert_eq!(openrouter.video_model, "meta/muse-video-2");
         openrouter.api_key = "sk-or-secret-abcd".into();
         let caps = enabled_capabilities(&db);
@@ -628,7 +810,15 @@ mod tests {
 
     #[test]
     fn provider_view_never_exposes_key() {
-        let mut p = Provider::new("openrouter", "openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "m", "i", "v");
+        let mut p = Provider::new(
+            "openrouter",
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            "m",
+            "i",
+            "v",
+        );
         p.api_key = "sk-or-secret-abcd".into();
         let v = provider_view(&p);
         assert_eq!(v["hasKey"], true);
@@ -643,7 +833,11 @@ mod tests {
         let paths = temp_paths("snapshot");
         let mut db = Db::new(paths.data_dir.to_string_lossy().to_string());
         seed_providers(&mut db);
-        db.providers.iter_mut().find(|p| p.id == "openrouter").unwrap().api_key = "sk-or-secret".into();
+        db.providers
+            .iter_mut()
+            .find(|p| p.id == "openrouter")
+            .unwrap()
+            .api_key = "sk-or-secret".into();
         let snap = build_snapshot(&db, &paths, true, 47821, None);
         assert!(snap["providers"].is_array());
         assert_eq!(snap["providers"].as_array().unwrap().len(), 4);
@@ -665,7 +859,10 @@ mod tests {
         assert!(safe_rel_path("a//b").is_err());
         assert_eq!(profile_group("IDENTITY.md"), Some("home"));
         assert_eq!(profile_group("memory/x.md"), Some("memory"));
-        assert_eq!(profile_group("workspace/custom-skills/s/SKILL.md"), Some("skills"));
+        assert_eq!(
+            profile_group("workspace/custom-skills/s/SKILL.md"),
+            Some("skills")
+        );
         assert_eq!(profile_group("config/skills.yaml"), Some("config"));
         assert_eq!(profile_group("random/file.txt"), None);
     }
@@ -685,7 +882,10 @@ mod tests {
 
     #[test]
     fn sha256_hex_known_vector() {
-        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

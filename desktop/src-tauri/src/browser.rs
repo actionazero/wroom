@@ -16,11 +16,19 @@ struct BrowserState {
     child: Option<Child>,
     port: u16,
     data_dir: Option<PathBuf>,
+    visible: bool,
 }
 
 fn state() -> &'static tokio::sync::Mutex<BrowserState> {
     static STATE: OnceLock<tokio::sync::Mutex<BrowserState>> = OnceLock::new();
-    STATE.get_or_init(|| tokio::sync::Mutex::new(BrowserState { child: None, port: DEFAULT_PORT, data_dir: None }))
+    STATE.get_or_init(|| {
+        tokio::sync::Mutex::new(BrowserState {
+            child: None,
+            port: DEFAULT_PORT,
+            data_dir: None,
+            visible: false,
+        })
+    })
 }
 
 fn pid_marker(data_dir: &Path) -> PathBuf {
@@ -32,23 +40,36 @@ fn pid_alive(pid: i32) -> bool {
 }
 
 fn cmdline_has_profile(pid: i32, profile: &Path) -> bool {
-    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
     let text = String::from_utf8_lossy(&raw).replace('\0', " ");
     text.contains(&format!("--user-data-dir={}", profile.to_string_lossy()))
 }
 
-fn read_marker(data_dir: &Path) -> Option<(i32, u16)> {
+fn read_marker(data_dir: &Path) -> Option<(i32, u16, bool)> {
     let raw = std::fs::read_to_string(pid_marker(data_dir)).ok()?;
-    let (pid, port) = raw.trim().split_once(':')?;
-    Some((pid.parse().ok()?, port.parse().ok()?))
+    let mut parts = raw.trim().split(':');
+    let pid: i32 = parts.next()?.parse().ok()?;
+    let port: u16 = parts.next()?.parse().ok()?;
+    let visible = parts
+        .next()
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
+    Some((pid, port, visible))
 }
 
-fn write_marker(data_dir: &Path, pid: u32, port: u16) {
-    let _ = std::fs::write(pid_marker(data_dir), format!("{pid}:{port}"));
+fn write_marker(data_dir: &Path, pid: u32, port: u16, visible: bool) {
+    let _ = std::fs::write(
+        pid_marker(data_dir),
+        format!("{pid}:{port}:{}", if visible { 1 } else { 0 }),
+    );
 }
 
 fn free_local_port() -> Option<u16> {
-    std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok().map(|a| a.port()))
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok().map(|a| a.port()))
 }
 
 fn kill_pid(pid: i32, sig: i32) {
@@ -61,7 +82,7 @@ fn kill_pid(pid: i32, sig: i32) {
 
 /// Kills a browser left over from a previous Wroom crash (marker file + matching profile command line).
 pub fn cleanup_orphan(data_dir: &Path) {
-    if let Some((pid, _port)) = read_marker(data_dir) {
+    if let Some((pid, _port, _visible)) = read_marker(data_dir) {
         let profile = data_dir.join("browser-profile");
         if pid_alive(pid) && cmdline_has_profile(pid, &profile) {
             kill_pid(pid, libc::SIGTERM);
@@ -75,7 +96,12 @@ pub fn cleanup_orphan(data_dir: &Path) {
 }
 
 pub fn chromium_binary() -> Option<&'static str> {
-    for b in ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome"] {
+    for b in [
+        "chromium",
+        "chromium-browser",
+        "google-chrome-stable",
+        "google-chrome",
+    ] {
         if crate::sandbox::binary_available(b) {
             return Some(b);
         }
@@ -84,7 +110,10 @@ pub fn chromium_binary() -> Option<&'static str> {
 }
 
 fn http_client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(4)).build().unwrap_or_else(|_| reqwest::Client::new())
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 async fn version_info(port: u16) -> Option<Value> {
@@ -99,18 +128,33 @@ async fn version_info(port: u16) -> Option<Value> {
 async fn pages(port: u16) -> Vec<Value> {
     let url = format!("http://127.0.0.1:{port}/json/list");
     match http_client().get(&url).send().await {
-        Ok(r) => r.json::<Value>().await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default(),
+        Ok(r) => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
         Err(_) => Vec::new(),
     }
 }
 
 async fn page_target(port: u16) -> Result<Value, String> {
-    if let Some(p) = pages(port).await.into_iter().find(|p| p.get("type").and_then(|t| t.as_str()) == Some("page") && p.get("webSocketDebuggerUrl").is_some()) {
+    if let Some(p) = pages(port).await.into_iter().find(|p| {
+        p.get("type").and_then(|t| t.as_str()) == Some("page")
+            && p.get("webSocketDebuggerUrl").is_some()
+    }) {
         return Ok(p);
     }
     let url = format!("http://127.0.0.1:{port}/json/new?about:blank");
-    let resp = http_client().put(&url).send().await.map_err(|e| format!("Création d'onglet impossible : {e}"))?;
-    let v: Value = resp.json().await.map_err(|e| format!("Création d'onglet invalide : {e}"))?;
+    let resp = http_client()
+        .put(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Création d'onglet impossible : {e}"))?;
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Création d'onglet invalide : {e}"))?;
     if v.get("webSocketDebuggerUrl").is_some() {
         Ok(v)
     } else {
@@ -120,13 +164,27 @@ async fn page_target(port: u16) -> Result<Value, String> {
 
 async fn cdp_call(port: u16, method: &str, params: Value, timeout_s: u64) -> Result<Value, String> {
     let target = page_target(port).await?;
-    let ws_url = target.get("webSocketDebuggerUrl").and_then(|v| v.as_str()).ok_or("Onglet sans WebSocket CDP")?.to_string();
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(ws_url))
-        .await
-        .map_err(|_| "Connexion CDP expirée (timeout).".to_string())?
-        .map_err(|e| format!("Connexion CDP impossible : {e}"))?;
+    let ws_url = target
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .ok_or("Onglet sans WebSocket CDP")?
+        .to_string();
+    let (stream, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(ws_url),
+    )
+    .await
+    .map_err(|_| "Connexion CDP expirée (timeout).".to_string())?
+    .map_err(|e| format!("Connexion CDP impossible : {e}"))?;
     let (mut write, mut read) = stream.split();
-    write.send(Message::Text(json!({"id": 1, "method": method, "params": params}).to_string().into())).await.map_err(|e| e.to_string())?;
+    write
+        .send(Message::Text(
+            json!({"id": 1, "method": method, "params": params})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
     let fut = async {
         loop {
             match read.next().await {
@@ -134,7 +192,12 @@ async fn cdp_call(port: u16, method: &str, params: Value, timeout_s: u64) -> Res
                     let v: Value = serde_json::from_str(&text.to_string()).unwrap_or(Value::Null);
                     if v.get("id").and_then(|i| i.as_i64()) == Some(1) {
                         if let Some(err) = v.get("error") {
-                            return Err(format!("CDP erreur : {}", err.get("message").and_then(|m| m.as_str()).unwrap_or("inconnue")));
+                            return Err(format!(
+                                "CDP erreur : {}",
+                                err.get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("inconnue")
+                            ));
                         }
                         return Ok(v.get("result").cloned().unwrap_or(Value::Null));
                     }
@@ -146,27 +209,69 @@ async fn cdp_call(port: u16, method: &str, params: Value, timeout_s: u64) -> Res
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(timeout_s), fut).await.map_err(|_| format!("Commande CDP {method} expirée."))?
+    tokio::time::timeout(Duration::from_secs(timeout_s), fut)
+        .await
+        .map_err(|_| format!("Commande CDP {method} expirée."))?
 }
 
 async fn eval_js(port: u16, expression: &str) -> Result<Value, String> {
-    let res = cdp_call(port, "Runtime.evaluate", json!({"expression": expression, "returnByValue": true, "awaitPromise": true}), 20).await?;
+    let res = cdp_call(
+        port,
+        "Runtime.evaluate",
+        json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+        20,
+    )
+    .await?;
     if let Some(ex) = res.pointer("/exceptionDetails") {
-        return Err(format!("Erreur JavaScript : {}", ex.get("text").and_then(|t| t.as_str()).unwrap_or("inconnue")));
+        return Err(format!(
+            "Erreur JavaScript : {}",
+            ex.get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("inconnue")
+        ));
     }
     Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
 }
 
-pub async fn start(data_dir: &Path, port: Option<u16>) -> Result<Value, String> {
+/// Starts (or switches) the driven browser. `visible: None` reuses any running mode; `Some(true)` opens a visible
+/// Chromium window the user can take over while the agent keeps controlling it over CDP.
+pub async fn start_full(
+    data_dir: &Path,
+    port: Option<u16>,
+    visible: Option<bool>,
+    url: Option<&str>,
+) -> Result<Value, String> {
     let profile: PathBuf = data_dir.join("browser-profile");
+    let wants_visible = visible.unwrap_or(false);
+    let target_url = match url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => valid_url(u)?,
+        None => "about:blank".to_string(),
+    };
     // 1. Reuse our own running browser recorded in the marker file.
-    if let Some((pid, marker_port)) = read_marker(data_dir) {
+    if let Some((pid, marker_port, marker_visible)) = read_marker(data_dir) {
         if pid_alive(pid) && cmdline_has_profile(pid, &profile) {
             if let Some(v) = version_info(marker_port).await {
-                let mut st = state().lock().await;
-                st.port = marker_port;
-                st.data_dir = Some(data_dir.to_path_buf());
-                return Ok(json!({"running": true, "port": marker_port, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}));
+                let mode_matches = visible.is_none() || visible == Some(marker_visible);
+                if mode_matches {
+                    if let Some(u) = url.map(str::trim).filter(|s| !s.is_empty()) {
+                        let safe = valid_url(u)?;
+                        let _ =
+                            cdp_call(marker_port, "Page.navigate", json!({"url": safe}), 30).await;
+                    }
+                    let mut st = state().lock().await;
+                    st.port = marker_port;
+                    st.data_dir = Some(data_dir.to_path_buf());
+                    st.visible = marker_visible;
+                    return Ok(
+                        json!({"running": true, "port": marker_port, "visible": marker_visible, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}),
+                    );
+                }
+                // Mode change requested: stop the current browser first.
+                kill_pid(pid, libc::SIGTERM);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if pid_alive(pid) {
+                    kill_pid(pid, libc::SIGKILL);
+                }
             }
         }
         // Stale marker or orphan: clean it up before starting.
@@ -182,32 +287,39 @@ pub async fn start(data_dir: &Path, port: Option<u16>) -> Result<Value, String> 
     // 2. Never attach to a Chromium we did not launch.
     let requested = port.unwrap_or(DEFAULT_PORT);
     let use_port = if version_info(requested).await.is_some() {
-        free_local_port().ok_or_else(|| format!("Port CDP {requested} occupé et aucun port libre trouvé."))?
+        free_local_port()
+            .ok_or_else(|| format!("Port CDP {requested} occupé et aucun port libre trouvé."))?
     } else {
         requested
     };
-    let bin = chromium_binary().ok_or_else(|| "Chromium introuvable : installez chromium (pacman -S chromium).".to_string())?;
+    let bin = chromium_binary().ok_or_else(|| {
+        "Chromium introuvable : installez chromium (pacman -S chromium).".to_string()
+    })?;
     std::fs::create_dir_all(&profile).map_err(|e| format!("Profil navigateur : {e}"))?;
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.args([
+    if !wants_visible {
+        cmd.args([
             "--headless=new",
-            &format!("--remote-debugging-port={use_port}"),
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-dev-shm-usage",
             "--disable-gpu",
-            "--window-size=1440,1000",
             "--disable-background-networking",
-            "--disable-sync",
-            "--disable-default-apps",
-            "--disable-extensions",
-        ])
-        .arg(format!("--user-data-dir={}", profile.to_string_lossy()))
-        .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        ]);
+    }
+    cmd.args([
+        &format!("--remote-debugging-port={use_port}"),
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-dev-shm-usage",
+        "--window-size=1440,1000",
+        "--disable-sync",
+        "--disable-default-apps",
+        "--disable-extensions",
+    ])
+    .arg(format!("--user-data-dir={}", profile.to_string_lossy()))
+    .arg(&target_url)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
     #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
@@ -215,20 +327,25 @@ pub async fn start(data_dir: &Path, port: Option<u16>) -> Result<Value, String> 
             Ok(())
         });
     }
-    let child = cmd.spawn().map_err(|e| format!("Lancement de Chromium impossible : {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Lancement de Chromium impossible : {e}"))?;
     let pid = child.id().unwrap_or(0);
-    write_marker(data_dir, pid, use_port);
+    write_marker(data_dir, pid, use_port, wants_visible);
     {
         let mut st = state().lock().await;
         st.child = Some(child);
         st.port = use_port;
         st.data_dir = Some(data_dir.to_path_buf());
+        st.visible = wants_visible;
     }
-    for _ in 0..40 {
+    for _ in 0..60 {
         tokio::time::sleep(Duration::from_millis(250)).await;
         if let Some(v) = version_info(use_port).await {
             let _ = page_target(use_port).await;
-            return Ok(json!({"running": true, "port": use_port, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}));
+            return Ok(
+                json!({"running": true, "port": use_port, "visible": wants_visible, "browser": v.get("Browser").cloned().unwrap_or(Value::Null)}),
+            );
         }
     }
     let _ = std::fs::remove_file(pid_marker(data_dir));
@@ -237,8 +354,10 @@ pub async fn start(data_dir: &Path, port: Option<u16>) -> Result<Value, String> 
 
 pub async fn ensure_started(data_dir: &Path) -> Result<u16, String> {
     let port = { state().lock().await.port };
-    let v = start(data_dir, Some(port)).await?;
-    Ok(v.get("port").and_then(|p| p.as_u64()).unwrap_or(port as u64) as u16)
+    let v = start_full(data_dir, Some(port), None, None).await?;
+    Ok(v.get("port")
+        .and_then(|p| p.as_u64())
+        .unwrap_or(port as u64) as u16)
 }
 
 pub async fn stop() {
@@ -265,26 +384,41 @@ pub fn stop_now() {
 }
 
 pub async fn status(data_dir: &Path) -> Value {
-    let port = { state().lock().await.port };
+    let (port, state_visible) = {
+        let st = state().lock().await;
+        (st.port, st.visible)
+    };
     if let Some(v) = version_info(port).await {
+        let visible = read_marker(data_dir)
+            .map(|(_, _, vis)| vis)
+            .unwrap_or(state_visible);
         let page = page_target(port).await.ok();
         let (title, url) = if page.is_some() {
             match eval_js(port, "({title: document.title, url: location.href})").await {
-                Ok(v) => (v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string(), v.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string()),
+                Ok(v) => (
+                    v.get("title")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    v.get("url")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                ),
                 Err(_) => (String::new(), String::new()),
             }
         } else {
             (String::new(), String::new())
         };
         json!({
-            "running": true, "port": port, "browser": v.get("Browser").cloned().unwrap_or(Value::Null),
+            "running": true, "port": port, "visible": visible, "browser": v.get("Browser").cloned().unwrap_or(Value::Null),
             "profileDir": data_dir.join("browser-profile").to_string_lossy().to_string(),
             "title": title, "url": url,
             "binary": chromium_binary(),
         })
     } else {
         json!({
-            "running": false, "port": port, "browser": Value::Null,
+            "running": false, "port": port, "visible": false, "browser": Value::Null,
             "profileDir": data_dir.join("browser-profile").to_string_lossy().to_string(),
             "binary": chromium_binary(),
         })
@@ -293,7 +427,8 @@ pub async fn status(data_dir: &Path) -> Value {
 
 fn valid_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed == "about:blank" {
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed == "about:blank"
+    {
         Ok(trimmed.to_string())
     } else {
         Err("URL refusée : seuls http:// et https:// sont autorisés.".into())
@@ -312,13 +447,20 @@ pub async fn open(data_dir: &Path, url: &str) -> Result<Value, String> {
     }
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        if let Ok(v) = eval_js(port, "({state: document.readyState, url: location.href, title: document.title})").await {
+        if let Ok(v) = eval_js(
+            port,
+            "({state: document.readyState, url: location.href, title: document.title})",
+        )
+        .await
+        {
             if v.get("state").and_then(|s| s.as_str()) == Some("complete") {
                 return Ok(json!({"url": v.get("url"), "title": v.get("title")}));
             }
         }
     }
-    Ok(json!({"url": url, "title": "", "note": "Délai de chargement dépassé, la page peut encore charger."}))
+    Ok(
+        json!({"url": url, "title": "", "note": "Délai de chargement dépassé, la page peut encore charger."}),
+    )
 }
 
 pub async fn read(data_dir: &Path, max_chars: usize) -> Result<Value, String> {
@@ -335,7 +477,11 @@ pub async fn read(data_dir: &Path, max_chars: usize) -> Result<Value, String> {
       return { title: document.title, url: location.href, text: clean(document.body ? document.body.innerText : ''), links, interactive };
     })()"#;
     let v = eval_js(port, expr).await?;
-    let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+    let text = v
+        .get("text")
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .to_string();
     let max_chars = max_chars.clamp(500, 40000);
     let truncated = crate::sandbox::truncate_chars(&text, max_chars);
     Ok(json!({
@@ -344,7 +490,11 @@ pub async fn read(data_dir: &Path, max_chars: usize) -> Result<Value, String> {
     }))
 }
 
-pub async fn click(data_dir: &Path, selector: Option<&str>, text: Option<&str>) -> Result<Value, String> {
+pub async fn click(
+    data_dir: &Path,
+    selector: Option<&str>,
+    text: Option<&str>,
+) -> Result<Value, String> {
     let port = ensure_started(data_dir).await?;
     let sel_json = serde_json::to_string(selector.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
     let text_json = serde_json::to_string(text.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
@@ -371,16 +521,37 @@ pub async fn click(data_dir: &Path, selector: Option<&str>, text: Option<&str>) 
     );
     let v = eval_js(port, &expr).await?;
     if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-        return Err(format!("{} (précisez un sélecteur CSS ou un texte visible).", err));
+        return Err(format!(
+            "{} (précisez un sélecteur CSS ou un texte visible).",
+            err
+        ));
     }
     let x = v.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0);
     let y = v.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0);
     if x <= 0.0 || y <= 0.0 {
         return Err("Élément non visible / cliquable.".into());
     }
-    cdp_call(port, "Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y}), 10).await?;
-    cdp_call(port, "Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1}), 10).await?;
-    cdp_call(port, "Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}), 10).await?;
+    cdp_call(
+        port,
+        "Input.dispatchMouseEvent",
+        json!({"type": "mouseMoved", "x": x, "y": y}),
+        10,
+    )
+    .await?;
+    cdp_call(
+        port,
+        "Input.dispatchMouseEvent",
+        json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1}),
+        10,
+    )
+    .await?;
+    cdp_call(
+        port,
+        "Input.dispatchMouseEvent",
+        json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}),
+        10,
+    )
+    .await?;
     tokio::time::sleep(Duration::from_millis(350)).await;
     Ok(json!({"clicked": true, "tag": v.get("tag"), "text": v.get("text"), "x": x, "y": y}))
 }
@@ -398,7 +569,12 @@ async fn focus_selector(port: u16, selector: Option<&str>) -> Result<(), String>
     Ok(())
 }
 
-pub async fn type_text(data_dir: &Path, selector: Option<&str>, text: &str, submit: bool) -> Result<Value, String> {
+pub async fn type_text(
+    data_dir: &Path,
+    selector: Option<&str>,
+    text: &str,
+    submit: bool,
+) -> Result<Value, String> {
     let port = ensure_started(data_dir).await?;
     focus_selector(port, selector).await?;
     cdp_call(port, "Input.insertText", json!({"text": text}), 15).await?;
@@ -430,7 +606,8 @@ fn key_spec(key: &str) -> Option<(&'static str, &'static str, i64, &'static str)
 }
 
 async fn press_key_cdp(port: u16, key: &str) -> Result<(), String> {
-    let (k, code, vk, text) = key_spec(key).ok_or_else(|| format!("Touche non prise en charge : {key}"))?;
+    let (k, code, vk, text) =
+        key_spec(key).ok_or_else(|| format!("Touche non prise en charge : {key}"))?;
     let down = json!({"type": "keyDown", "key": k, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "text": text});
     cdp_call(port, "Input.dispatchKeyEvent", down, 10).await?;
     let up = json!({"type": "keyUp", "key": k, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk});
@@ -455,8 +632,15 @@ pub fn screenshot_path(data_dir: &Path, requested: Option<&str>) -> Result<PathB
                 Err("Chemin absolu refusé pour les captures navigateur.".into())
             } else {
                 let joined = crate::sandbox::safe_join(&dir, raw)?;
-                let name = joined.file_name().and_then(|n| n.to_str()).unwrap_or("browser.png");
-                let name = if name.ends_with(".png") { name.to_string() } else { format!("{name}.png") };
+                let name = joined
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("browser.png");
+                let name = if name.ends_with(".png") {
+                    name.to_string()
+                } else {
+                    format!("{name}.png")
+                };
                 Ok(dir.join(name))
             }
         }
@@ -467,10 +651,17 @@ pub async fn screenshot(data_dir: &Path, requested: Option<&str>) -> Result<Valu
     let port = ensure_started(data_dir).await?;
     let path = screenshot_path(data_dir, requested)?;
     let res = cdp_call(port, "Page.captureScreenshot", json!({"format": "png"}), 30).await?;
-    let b64 = res.get("data").and_then(|d| d.as_str()).ok_or("Capture CDP vide")?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| format!("Décodage PNG : {e}"))?;
+    let b64 = res
+        .get("data")
+        .and_then(|d| d.as_str())
+        .ok_or("Capture CDP vide")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("Décodage PNG : {e}"))?;
     std::fs::write(&path, bytes).map_err(|e| format!("Écriture capture : {e}"))?;
-    Ok(json!({"path": path.to_string_lossy().to_string(), "message": format!("Capture navigateur enregistrée : {}", path.to_string_lossy())}))
+    Ok(
+        json!({"path": path.to_string_lossy().to_string(), "message": format!("Capture navigateur enregistrée : {}", path.to_string_lossy())}),
+    )
 }
 
 pub async fn tabs(data_dir: &Path) -> Result<Value, String> {

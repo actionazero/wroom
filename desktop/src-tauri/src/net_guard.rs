@@ -21,14 +21,20 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 || v.is_multicast()
                 || ((v.segments()[0] & 0xfe00) == 0xfc00)
                 || ((v.segments()[0] & 0xffc0) == 0xfe80)
-                || v.to_ipv4_mapped().map(|x| is_blocked_ip(IpAddr::V4(x))).unwrap_or(false)
+                || v.to_ipv4_mapped()
+                    .map(|x| is_blocked_ip(IpAddr::V4(x)))
+                    .unwrap_or(false)
         }
     }
 }
 
 pub fn blocked_hostname(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal") || h == "metadata.google.internal"
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+        || h == "metadata.google.internal"
 }
 
 pub fn validate_url_syntax(url: &str) -> Result<reqwest::Url, String> {
@@ -56,11 +62,16 @@ pub async fn check_url(url: &str, allow_private: bool) -> Result<reqwest::Url, S
             return Err(format!("Accès refusé à l'adresse privée/local {ip} (activez « Autoriser le réseau local » si nécessaire)."));
         }
     }
-    let port = u.port_or_known_default().unwrap_or(if u.scheme() == "https" { 443 } else { 80 });
+    let port = u
+        .port_or_known_default()
+        .unwrap_or(if u.scheme() == "https" { 443 } else { 80 });
     if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
         for a in addrs {
             if is_blocked_ip(a.ip()) {
-                return Err(format!("Accès refusé : « {host} » résout vers une adresse privée/local ({}).", a.ip()));
+                return Err(format!(
+                    "Accès refusé : « {host} » résout vers une adresse privée/local ({}).",
+                    a.ip()
+                ));
             }
         }
     }
@@ -99,7 +110,10 @@ pub fn client(timeout_s: u64, allow_private: bool) -> reqwest::Client {
 }
 
 pub fn allow_private(store: &crate::agent_db::AgentStore) -> bool {
-    store.kv_get("allowPrivateNetwork").map(|v| v == "true").unwrap_or(false)
+    store
+        .kv_get("allowPrivateNetwork")
+        .map(|v| v == "true")
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -108,7 +122,21 @@ mod tests {
 
     #[test]
     fn blocks_private_and_local_addresses() {
-        for ip in ["127.0.0.1", "10.0.0.5", "172.16.0.2", "192.168.1.10", "169.254.169.254", "100.64.0.1", "224.0.0.1", "0.0.0.0", "255.255.255.255", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1"] {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.16.0.2",
+            "192.168.1.10",
+            "169.254.169.254",
+            "100.64.0.1",
+            "224.0.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
             assert!(is_blocked_ip(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"] {

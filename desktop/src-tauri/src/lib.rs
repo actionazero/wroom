@@ -1,22 +1,23 @@
-mod api_server;
-mod commands;
-mod computer;
-mod jobs;
-mod engine;
-mod models;
-mod secrets;
-mod staff;
-mod store;
 mod agent;
 mod agent_db;
 mod agent_llm;
 mod agent_tools;
+mod api_server;
 mod browser;
+mod commands;
+mod computer;
 mod connectors;
 mod documents;
+mod engine;
+mod jobs;
 mod mcp_client;
+mod models;
 mod net_guard;
 mod sandbox;
+mod secrets;
+mod staff;
+mod store;
+mod update;
 mod voice;
 
 use models::{CommandResult, EventItem};
@@ -28,8 +29,19 @@ use tauri::http::{Request, Response};
 use tauri::{Emitter, Manager, UriSchemeContext};
 
 #[tauri::command]
-async fn muse_cmd(app: tauri::AppHandle, state: tauri::State<'_, AppState>, command: String, input: Option<Value>) -> Result<CommandResult, String> {
-    let result = commands::dispatch(app, &state, &command, input.unwrap_or_else(|| serde_json::json!({}))).await;
+async fn muse_cmd(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    command: String,
+    input: Option<Value>,
+) -> Result<CommandResult, String> {
+    let result = commands::dispatch(
+        app,
+        &state,
+        &command,
+        input.unwrap_or_else(|| serde_json::json!({})),
+    )
+    .await;
     Ok(result)
 }
 
@@ -39,7 +51,11 @@ fn mime_of(name: &str, stored: Option<&str>) -> String {
             return m.to_string();
         }
     }
-    let ext = std::path::Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -54,7 +70,10 @@ fn mime_of(name: &str, stored: Option<&str>) -> String {
 }
 
 fn not_found() -> Response<Cow<'static, [u8]>> {
-    Response::builder().status(404).body(Cow::Borrowed(&b"not found"[..])).unwrap()
+    Response::builder()
+        .status(404)
+        .body(Cow::Borrowed(&b"not found"[..]))
+        .unwrap()
 }
 
 fn serve_bytes(bytes: Vec<u8>, mime: String, range: Option<&str>) -> Response<Cow<'static, [u8]>> {
@@ -62,14 +81,24 @@ fn serve_bytes(bytes: Vec<u8>, mime: String, range: Option<&str>) -> Response<Co
     if let Some(rest) = range.and_then(|r| r.strip_prefix("bytes=")) {
         let (s, e) = rest.split_once('-').unwrap_or((rest, ""));
         if let Ok(start) = s.trim().parse::<usize>() {
-            let end = if e.trim().is_empty() { total.saturating_sub(1) } else { e.trim().parse::<usize>().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1)) };
+            let end = if e.trim().is_empty() {
+                total.saturating_sub(1)
+            } else {
+                e.trim()
+                    .parse::<usize>()
+                    .unwrap_or(total.saturating_sub(1))
+                    .min(total.saturating_sub(1))
+            };
             if start < total && start <= end {
                 let slice = bytes[start..=end].to_vec();
                 return Response::builder()
                     .status(206)
                     .header("Content-Type", mime)
                     .header("Accept-Ranges", "bytes")
-                    .header("Content-Range", format!("bytes {}-{}/{}", start, end, total))
+                    .header(
+                        "Content-Range",
+                        format!("bytes {}-{}/{}", start, end, total),
+                    )
                     .header("Content-Length", slice.len().to_string())
                     .header("Access-Control-Allow-Origin", "*")
                     .body(Cow::Owned(slice))
@@ -88,8 +117,15 @@ fn serve_bytes(bytes: Vec<u8>, mime: String, range: Option<&str>) -> Response<Co
         .unwrap_or_else(|_| not_found())
 }
 
-fn media_protocol<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+fn media_protocol<R: tauri::Runtime>(
+    ctx: UriSchemeContext<'_, R>,
+    request: Request<Vec<u8>>,
+) -> Response<Cow<'static, [u8]>> {
+    let range = request
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let is_head = request.method() == tauri::http::Method::HEAD;
     let uri = request.uri();
     let host = uri.host().unwrap_or("").to_string();
@@ -104,7 +140,11 @@ fn media_protocol<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: Requ
         match state.db.try_lock() {
             Ok(db) => {
                 let result: Option<(Vec<u8>, String)> = match host.as_str() {
-                    "asset" => db.assets.iter().find(|a| a.id == id).and_then(|a| std::fs::read(&a.path).ok().map(|b| (b, mime_of(&a.path, Some(&a.mime))))),
+                    "asset" => db.assets.iter().find(|a| a.id == id).and_then(|a| {
+                        std::fs::read(&a.path)
+                            .ok()
+                            .map(|b| (b, mime_of(&a.path, Some(&a.mime))))
+                    }),
                     "thumb" => {
                         let thumb_dir = &state.paths.thumbs_dir;
                         let mut found = None;
@@ -118,7 +158,9 @@ fn media_protocol<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: Requ
                         if found.is_none() {
                             found = db.assets.iter().find(|a| a.id == id).and_then(|a| {
                                 if a.kind == "image" {
-                                    std::fs::read(&a.path).ok().map(|b| (b, mime_of(&a.path, Some(&a.mime))))
+                                    std::fs::read(&a.path)
+                                        .ok()
+                                        .map(|b| (b, mime_of(&a.path, Some(&a.mime))))
                                 } else {
                                     None
                                 }
@@ -126,7 +168,11 @@ fn media_protocol<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: Requ
                         }
                         found
                     }
-                    "ref" => db.refs.iter().find(|r| r.id == id).and_then(|r| std::fs::read(&r.path).ok().map(|b| (b, mime_of(&r.path, Some(&r.mime))))),
+                    "ref" => db.refs.iter().find(|r| r.id == id).and_then(|r| {
+                        std::fs::read(&r.path)
+                            .ok()
+                            .map(|b| (b, mime_of(&r.path, Some(&r.mime))))
+                    }),
                     _ => None,
                 };
                 drop(db);
@@ -169,9 +215,14 @@ fn print_help() {
 
 #[cfg(unix)]
 fn ipc_socket_path() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     let name = if cfg!(debug_assertions) {
-        format!("wroom-{}-dev.sock", std::env::var("USER").unwrap_or_else(|_| "user".into()))
+        format!(
+            "wroom-{}-dev.sock",
+            std::env::var("USER").unwrap_or_else(|_| "user".into())
+        )
     } else {
         "wroom.sock".to_string()
     };
@@ -274,12 +325,17 @@ pub fn run() {
             browser::cleanup_orphan(&dd);
             engine::spawn_worker(app.handle().clone());
             agent::spawn_scheduler(app.handle().clone());
+            update::spawn_checker(app.handle().clone());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();
                 let (enabled, port, access) = {
                     let db = state.db.lock().await;
-                    (db.settings.api_enabled, db.settings.api_port, db.settings.api_access.clone())
+                    (
+                        db.settings.api_enabled,
+                        db.settings.api_port,
+                        db.settings.api_access.clone(),
+                    )
                 };
                 api_server::sync_api_server(&handle, &state, enabled, port, &access).await;
             });
@@ -288,7 +344,11 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                    let batch = vec![EventItem { kind: "heartbeat".into(), payload: Value::Null, rev: 0 }];
+                    let batch = vec![EventItem {
+                        kind: "heartbeat".into(),
+                        payload: Value::Null,
+                        rev: 0,
+                    }];
                     let _ = hb.emit("muse:events", &batch);
                 }
             });

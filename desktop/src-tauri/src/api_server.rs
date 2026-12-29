@@ -51,7 +51,11 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     const BLOCK: usize = 64;
-    let mut k = if key.len() > BLOCK { Sha256::digest(key).to_vec() } else { key.to_vec() };
+    let mut k = if key.len() > BLOCK {
+        Sha256::digest(key).to_vec()
+    } else {
+        key.to_vec()
+    };
     k.resize(BLOCK, 0);
     let mut ipad = Vec::with_capacity(BLOCK + msg.len());
     let mut opad = Vec::with_capacity(BLOCK + 32);
@@ -65,7 +69,13 @@ pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     hex::encode(Sha256::digest(&opad))
 }
 
-pub async fn sync_api_server(app: &AppHandle, state: &AppState, enabled: bool, port: u16, access: &str) {
+pub async fn sync_api_server(
+    app: &AppHandle,
+    state: &AppState,
+    enabled: bool,
+    port: u16,
+    access: &str,
+) {
     let access = access.to_string();
     let mut handle = state.api_handle.lock().await;
     if !enabled {
@@ -84,11 +94,21 @@ pub async fn sync_api_server(app: &AppHandle, state: &AppState, enabled: bool, p
         h.abort();
     }
     state.api_listening.store(false, Ordering::Relaxed);
-    let bind_addr = if access == "lan" { "0.0.0.0" } else { "127.0.0.1" };
+    let bind_addr = if access == "lan" {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
     let addr = format!("{}:{}", bind_addr, port);
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {
-            let ctx = Arc::new(ApiCtx { db: state.db.clone(), paths: state.paths.clone(), app: app.clone(), approvals: state.approvals.clone(), rate: Arc::new(tokio::sync::Mutex::new(HashMap::new())) });
+            let ctx = Arc::new(ApiCtx {
+                db: state.db.clone(),
+                paths: state.paths.clone(),
+                app: app.clone(),
+                approvals: state.approvals.clone(),
+                rate: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            });
             let router = build_router(ctx);
             let h = tauri::async_runtime::spawn(async move {
                 let _ = axum::serve(listener, router).await;
@@ -116,11 +136,17 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/v1/tasks", get(list_tasks).post(assign_task))
         .route("/v1/computer/status", get(computer_status))
         .route("/v1/computer/tool", post(computer_tool))
-        .route("/v1/agent/runs", get(list_agent_runs).post(create_agent_run))
+        .route(
+            "/v1/agent/runs",
+            get(list_agent_runs).post(create_agent_run),
+        )
         .route("/v1/agent/runs/{id}", get(get_agent_run))
         .route("/v1/agent/runs/{id}/cancel", post(cancel_agent_run))
         .route("/v1/agent/sessions", get(list_agent_sessions))
-        .route("/v1/agent/sessions/{id}", axum::routing::delete(delete_agent_session))
+        .route(
+            "/v1/agent/sessions/{id}",
+            axum::routing::delete(delete_agent_session),
+        )
         .route("/v1/agent/tools", get(list_agent_tools))
         .route("/v1/agent/audit", get(list_agent_audit))
         .route("/v1/goals", get(list_goals).post(create_goal))
@@ -128,14 +154,30 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/v1/workflows", get(list_workflows).post(create_workflow))
         .route("/v1/workflows/{id}", axum::routing::delete(delete_workflow))
         .route("/v1/workflows/{id}/run", post(run_workflow))
-        .route("/v1/hooks/{secret}", post(inbound_hook).layer(DefaultBodyLimit::max(64 * 1024)))
+        .route(
+            "/v1/hooks/{secret}",
+            post(inbound_hook).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/v1/connectors/whatsapp/webhook",
+            get(whatsapp_verify)
+                .post(whatsapp_webhook)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route("/app", get(pwa_app))
+        .route("/app/", get(pwa_app))
+        .route("/app/manifest.webmanifest", get(pwa_manifest))
+        .route("/app/sw.js", get(pwa_sw))
+        .route("/app/icon.png", get(pwa_icon))
         .route("/mcp", post(mcp))
         .with_state(ctx)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<String> {
     let h = headers.get("authorization")?.to_str().ok()?;
-    let rest = h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer "))?;
+    let rest = h
+        .strip_prefix("Bearer ")
+        .or_else(|| h.strip_prefix("bearer "))?;
     Some(rest.trim().to_string())
 }
 
@@ -145,7 +187,13 @@ fn hash_token(token: &str) -> String {
     hex::encode(h.finalize())
 }
 
-async fn log_request(ctx: &ApiCtx, key_name: Option<String>, method: &str, route: &str, status: u16) {
+async fn log_request(
+    ctx: &ApiCtx,
+    key_name: Option<String>,
+    method: &str,
+    route: &str,
+    status: u16,
+) {
     let mut db = ctx.db.lock().await;
     db.next_api_log_seq += 1;
     let seq = db.next_api_log_seq;
@@ -167,18 +215,32 @@ async fn log_request(ctx: &ApiCtx, key_name: Option<String>, method: &str, route
     }
 }
 
-async fn auth(ctx: &ApiCtx, headers: &HeaderMap, method: &str, route: &str, need: &str) -> Result<String, Response> {
+async fn auth(
+    ctx: &ApiCtx,
+    headers: &HeaderMap,
+    method: &str,
+    route: &str,
+    need: &str,
+) -> Result<String, Response> {
     let Some(token) = bearer(headers) else {
         log_request(ctx, None, method, route, 401).await;
         return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "missing_api_key", "message": "Cần khoá API (Authorization: Bearer wsk_…)"}))).into_response());
     };
     let hash = hash_token(&token);
     let mut db = ctx.db.lock().await;
-    let key = db.api_keys.iter().find(|k| k.token_sha256 == hash && k.revoked_at.is_none()).cloned();
+    let key = db
+        .api_keys
+        .iter()
+        .find(|k| k.token_sha256 == hash && k.revoked_at.is_none())
+        .cloned();
     let Some(key) = key else {
         drop(db);
         log_request(ctx, None, method, route, 401).await;
-        return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "invalid_api_key", "message": "Khoá API không hợp lệ"}))).into_response());
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "invalid_api_key", "message": "Khoá API không hợp lệ"})),
+        )
+            .into_response());
     };
     let allowed = match need {
         "read" => matches!(key.scope.as_str(), "read" | "generate" | "staff"),
@@ -189,7 +251,11 @@ async fn auth(ctx: &ApiCtx, headers: &HeaderMap, method: &str, route: &str, need
     if !allowed {
         drop(db);
         log_request(ctx, Some(key.name.clone()), method, route, 403).await;
-        return Err((StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Khoá API không đủ quyền"}))).into_response());
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "forbidden", "message": "Khoá API không đủ quyền"})),
+        )
+            .into_response());
     }
     if let Some(k) = db.api_keys.iter_mut().find(|k| k.id == key.id) {
         k.last_used_at = Some(now_ms());
@@ -237,6 +303,8 @@ async fn openapi() -> Json<Value> {
             "/v1/workflows/{id}": {"delete": {"summary": "Delete a workflow (staff)"}},
             "/v1/workflows/{id}/run": {"post": {"summary": "Run a workflow now (staff)"}},
             "/v1/hooks/{secret}": {"post": {"summary": "Incoming webhook that starts an agent run or workflow"}},
+            "/v1/connectors/whatsapp/webhook": {"get": {"summary": "Meta WhatsApp webhook verification"}, "post": {"summary": "Incoming WhatsApp messages -> agent runs"}},
+            "/app": {"get": {"summary": "Installable mobile PWA interface for the agent"}},
             "/mcp": {"post": {"summary": "MCP endpoint (JSON-RPC)"}}
         },
         "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}}
@@ -249,8 +317,16 @@ async fn status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response 
         Err(r) => return r,
     };
     let db = ctx.db.lock().await;
-    let accounts: Vec<Value> = db.accounts.iter().map(|a| json!({"id": a.id, "alias": a.alias, "state": a.state})).collect();
-    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count();
+    let accounts: Vec<Value> = db
+        .accounts
+        .iter()
+        .map(|a| json!({"id": a.id, "alias": a.alias, "state": a.state}))
+        .collect();
+    let unfinished = db
+        .jobs
+        .iter()
+        .filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review")
+        .count();
     let body = json!({
         "service": BRAND_ID,
         "version": env!("CARGO_PKG_VERSION"),
@@ -264,29 +340,70 @@ async fn status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response 
     (StatusCode::OK, Json(body)).into_response()
 }
 
-async fn list_jobs(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn list_jobs(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/jobs", "read").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let db = ctx.db.lock().await;
-    let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(20).clamp(1, 100);
-    let mut jobs: Vec<&Job> = db.jobs.iter().filter(|j| q.get("state").map(|s| &j.state == s).unwrap_or(true)).collect();
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(20)
+        .clamp(1, 100);
+    let mut jobs: Vec<&Job> = db
+        .jobs
+        .iter()
+        .filter(|j| q.get("state").map(|s| &j.state == s).unwrap_or(true))
+        .collect();
     jobs.sort_by(|a, b| b.seq.cmp(&a.seq));
     let items: Vec<Value> = jobs.into_iter().take(limit).map(job_public).collect();
     drop(db);
     log_request(&ctx, Some(key), "GET", "/v1/jobs", 200).await;
-    (StatusCode::OK, Json(json!({"items": items, "total": items.len()}))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({"items": items, "total": items.len()})),
+    )
+        .into_response()
 }
 
-async fn create_job_internal(ctx: &ApiCtx, key_name: &str, kind: &str, prompt: &str, account: &str, request_id: Option<String>, reference_ids: Vec<String>) -> Result<Value, (StatusCode, Json<Value>)> {
+async fn create_job_internal(
+    ctx: &ApiCtx,
+    key_name: &str,
+    kind: &str,
+    prompt: &str,
+    account: &str,
+    request_id: Option<String>,
+    reference_ids: Vec<String>,
+) -> Result<Value, (StatusCode, Json<Value>)> {
     if prompt.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": "Thiếu prompt"}))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "validation", "message": "Thiếu prompt"})),
+        ));
     }
     let mut db = ctx.db.lock().await;
     let mut events = Vec::new();
     db.next_job_seq += 1;
-    let mut j = Job::new(db.next_job_seq, kind, if reference_ids.is_empty() { "text" } else { "reference" }, prompt, account, reference_ids, request_id, None, None);
+    let mut j = Job::new(
+        db.next_job_seq,
+        kind,
+        if reference_ids.is_empty() {
+            "text"
+        } else {
+            "reference"
+        },
+        prompt,
+        account,
+        reference_ids,
+        request_id,
+        None,
+        None,
+    );
     j.api_key_id = None;
     let rev = db.bump();
     j.rev = rev;
@@ -304,7 +421,11 @@ async fn create_job_internal(ctx: &ApiCtx, key_name: &str, kind: &str, prompt: &
     Ok(job_public(&j))
 }
 
-async fn create_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn create_job(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/jobs", "generate").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -312,9 +433,23 @@ async fn create_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(bod
     let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("image");
     let kind = if kind == "video" { "video" } else { "image" };
     let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-    let account = body.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
-    let request_id = body.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let reference_ids: Vec<String> = body.get("reference_ids").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    let account = body
+        .get("account")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto");
+    let request_id = body
+        .get("request_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let reference_ids: Vec<String> = body
+        .get("reference_ids")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     match create_job_internal(&ctx, &key, kind, prompt, account, request_id, reference_ids).await {
         Ok(j) => {
             log_request(&ctx, Some(key), "POST", "/v1/jobs", 201).await;
@@ -327,7 +462,11 @@ async fn create_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(bod
     }
 }
 
-async fn get_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+async fn get_job(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/jobs/{id}", "read").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -337,7 +476,12 @@ async fn get_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id):
         Some(j) => {
             let mut v = job_public(j);
             if let Some(o) = v.as_object_mut() {
-                let assets: Vec<Value> = db.assets.iter().filter(|a| a.job_id == j.id).map(|a| serde_json::to_value(a).unwrap_or(json!({}))).collect();
+                let assets: Vec<Value> = db
+                    .assets
+                    .iter()
+                    .filter(|a| a.job_id == j.id)
+                    .map(|a| serde_json::to_value(a).unwrap_or(json!({})))
+                    .collect();
                 o.insert("assets".into(), Value::Array(assets));
             }
             drop(db);
@@ -347,12 +491,20 @@ async fn get_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id):
         None => {
             drop(db);
             log_request(&ctx, Some(key), "GET", "/v1/jobs/{id}", 404).await;
-            (StatusCode::NOT_FOUND, Json(json!({"error": "not_found", "message": "Không còn lượt này"}))).into_response()
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "not_found", "message": "Không còn lượt này"})),
+            )
+                .into_response()
         }
     }
 }
 
-async fn cancel_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+async fn cancel_job(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/jobs/{id}/cancel", "generate").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -384,24 +536,63 @@ async fn cancel_job(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(i
     (StatusCode::OK, Json(job_public(&jc))).into_response()
 }
 
-async fn create_chat(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn create_chat(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/chat", "generate").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-    let account = body.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
-    let request_id = body.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let reference_ids: Vec<String> = body.get("reference_ids").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-    let conversation_id = body.get("conversation_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let account = body
+        .get("account")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto");
+    let request_id = body
+        .get("request_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let reference_ids: Vec<String> = body
+        .get("reference_ids")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let conversation_id = body
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     if prompt.trim().is_empty() {
         log_request(&ctx, Some(key), "POST", "/v1/chat", 400).await;
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": "Thiếu prompt"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "validation", "message": "Thiếu prompt"})),
+        )
+            .into_response();
     }
     let mut db = ctx.db.lock().await;
     let mut events = Vec::new();
     db.next_job_seq += 1;
-    let mut j = Job::new(db.next_job_seq, "chat", if reference_ids.is_empty() { "text" } else { "reference" }, prompt, account, reference_ids, request_id, None, None);
+    let mut j = Job::new(
+        db.next_job_seq,
+        "chat",
+        if reference_ids.is_empty() {
+            "text"
+        } else {
+            "reference"
+        },
+        prompt,
+        account,
+        reference_ids,
+        request_id,
+        None,
+        None,
+    );
     if let Some(c) = conversation_id {
         j.conversation_id = Some(c);
     }
@@ -428,13 +619,21 @@ async fn list_employees(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> R
         Err(r) => return r,
     };
     let db = ctx.db.lock().await;
-    let items: Vec<Value> = db.employees.iter().map(|e| employee_view(&db, &ctx.paths, e)).collect();
+    let items: Vec<Value> = db
+        .employees
+        .iter()
+        .map(|e| employee_view(&db, &ctx.paths, e))
+        .collect();
     drop(db);
     log_request(&ctx, Some(key), "GET", "/v1/employees", 200).await;
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
-async fn list_tasks(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn list_tasks(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/tasks", "read").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -447,13 +646,18 @@ async fn list_tasks(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q)
         input["limit"] = json!(limit);
     }
     let db = ctx.db.lock().await;
-    let res = crate::staff::cmd_task_list(&db, &input).unwrap_or_else(|_| json!({"items": [], "next": null}));
+    let res = crate::staff::cmd_task_list(&db, &input)
+        .unwrap_or_else(|_| json!({"items": [], "next": null}));
     drop(db);
     log_request(&ctx, Some(key), "GET", "/v1/tasks", 200).await;
     (StatusCode::OK, Json(res)).into_response()
 }
 
-async fn assign_task(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn assign_task(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/tasks", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -461,7 +665,11 @@ async fn assign_task(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(bo
     let employee = body.get("employee").and_then(|v| v.as_str()).unwrap_or("");
     let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
     let title = body.get("title").and_then(|v| v.as_str());
-    let request_id = body.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("api:{}:{}", key, new_id("", 10)));
+    let request_id = body
+        .get("request_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("api:{}:{}", key, new_id("", 10)));
     let input = json!({"employee": employee, "prompt": prompt, "title": title, "clientRequestId": request_id});
     let mut db = ctx.db.lock().await;
     let mut events = Vec::new();
@@ -478,16 +686,24 @@ async fn assign_task(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(bo
         Err(e) => {
             drop(db);
             log_request(&ctx, Some(key), "POST", "/v1/tasks", 400).await;
-            (StatusCode::BAD_REQUEST, Json(json!({"error": e.code, "message": e.message}))).into_response()
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": e.code, "message": e.message})),
+            )
+                .into_response()
         }
     }
 }
 
 async fn has_staff(ctx: &ApiCtx, headers: &HeaderMap) -> bool {
-    let Some(token) = bearer(headers) else { return false; };
+    let Some(token) = bearer(headers) else {
+        return false;
+    };
     let hash = hash_token(&token);
     let db = ctx.db.lock().await;
-    db.api_keys.iter().any(|k| k.token_sha256 == hash && k.revoked_at.is_none() && k.scope == "staff")
+    db.api_keys
+        .iter()
+        .any(|k| k.token_sha256 == hash && k.revoked_at.is_none() && k.scope == "staff")
 }
 
 async fn computer_status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
@@ -496,20 +712,41 @@ async fn computer_status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> 
         Err(r) => return r,
     };
     let db = ctx.db.lock().await;
-    let status = crate::computer::status_with(db.settings.computer_enabled, db.settings.computer_scope.clone(), &ctx.paths);
+    let status = crate::computer::status_with(
+        db.settings.computer_enabled,
+        db.settings.computer_scope.clone(),
+        &ctx.paths,
+    );
     drop(db);
     log_request(&ctx, Some(key), "GET", "/v1/computer/status", 200).await;
     (StatusCode::OK, Json(status)).into_response()
 }
 
-async fn run_computer_tool(ctx: &Arc<ApiCtx>, tool: &str, arguments: &Value) -> Result<Value, String> {
+async fn run_computer_tool(
+    ctx: &Arc<ApiCtx>,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
     let Some(short) = crate::computer::tool_name_short(tool) else {
         return Err(format!("Outil Computer Use inconnu : {tool}"));
     };
-    crate::computer::run_tool(&ctx.app, &ctx.db, &ctx.paths, &ctx.approvals, short, arguments, false).await
+    crate::computer::run_tool(
+        &ctx.app,
+        &ctx.db,
+        &ctx.paths,
+        &ctx.approvals,
+        short,
+        arguments,
+        false,
+    )
+    .await
 }
 
-async fn computer_tool(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn computer_tool(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/computer/tool", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -522,9 +759,17 @@ async fn computer_tool(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(
             (StatusCode::OK, Json(result)).into_response()
         }
         Err(message) => {
-            let status = if message.contains("inconnu") { 400 } else { 409 };
+            let status = if message.contains("inconnu") {
+                400
+            } else {
+                409
+            };
             log_request(&ctx, Some(key), "POST", "/v1/computer/tool", status).await;
-            (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"error": "computer", "message": message}))).into_response()
+            (
+                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                Json(json!({"error": "computer", "message": message})),
+            )
+                .into_response()
         }
     }
 }
@@ -537,28 +782,51 @@ fn cmd_result_response(res: CommandResult, ok_status: StatusCode) -> Response {
     }
 }
 
-async fn list_agent_runs(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn list_agent_runs(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/agent/runs", "read").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let state = ctx.app.state::<crate::store::AppState>();
-    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(30);
-    let items = state.agent.runs_list(q.get("session_id").map(|s| s.as_str()), limit, false).unwrap_or_default();
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(30);
+    let items = state
+        .agent
+        .runs_list(q.get("session_id").map(|s| s.as_str()), limit, false)
+        .unwrap_or_default();
     drop(state);
     log_request(&ctx, Some(key), "GET", "/v1/agent/runs", 200).await;
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
-async fn create_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn create_agent_run(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/agent/runs", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
     let mut input = json!({"prompt": prompt, "source": "api"});
-    for (from, to) in [("session_id", "sessionId"), ("employee_id", "employeeId"), ("provider_id", "providerId"), ("model", "model")] {
-        if let Some(v) = body.get(from).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    for (from, to) in [
+        ("session_id", "sessionId"),
+        ("employee_id", "employeeId"),
+        ("provider_id", "providerId"),
+        ("model", "model"),
+    ] {
+        if let Some(v) = body
+            .get(from)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             input[to] = json!(v);
         }
     }
@@ -569,24 +837,43 @@ async fn create_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Js
         }
         Err(e) => {
             log_request(&ctx, Some(key), "POST", "/v1/agent/runs", 400).await;
-            (StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": e}))).into_response()
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "validation", "message": e})),
+            )
+                .into_response()
         }
     }
 }
 
-async fn get_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+async fn get_agent_run(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/agent/runs/{id}", "read").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let state = ctx.app.state::<crate::store::AppState>();
     let run = state.agent.run_get(&id);
-    let messages = run.as_ref().and_then(|r| r["sessionId"].as_str().map(|s| state.agent.messages_list(s, Some(&id)).unwrap_or_default())).unwrap_or_default();
+    let messages = run
+        .as_ref()
+        .and_then(|r| {
+            r["sessionId"]
+                .as_str()
+                .map(|s| state.agent.messages_list(s, Some(&id)).unwrap_or_default())
+        })
+        .unwrap_or_default();
     drop(state);
     match run {
         Some(r) => {
             log_request(&ctx, Some(key), "GET", "/v1/agent/runs/{id}", 200).await;
-            (StatusCode::OK, Json(json!({"run": r, "messages": messages}))).into_response()
+            (
+                StatusCode::OK,
+                Json(json!({"run": r, "messages": messages})),
+            )
+                .into_response()
         }
         None => {
             log_request(&ctx, Some(key), "GET", "/v1/agent/runs/{id}", 404).await;
@@ -595,8 +882,20 @@ async fn get_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPat
     }
 }
 
-async fn cancel_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
-    let key = match auth(&ctx, &headers, "POST", "/v1/agent/runs/{id}/cancel", "staff").await {
+async fn cancel_agent_run(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
+    let key = match auth(
+        &ctx,
+        &headers,
+        "POST",
+        "/v1/agent/runs/{id}/cancel",
+        "staff",
+    )
+    .await
+    {
         Ok(k) => k,
         Err(r) => return r,
     };
@@ -607,24 +906,46 @@ async fn cancel_agent_run(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Ax
     }
     drop(state);
     let status = if cancelled { 200 } else { 404 };
-    log_request(&ctx, Some(key), "POST", "/v1/agent/runs/{id}/cancel", status).await;
-    (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), Json(json!({"cancelled": cancelled, "runId": id}))).into_response()
+    log_request(
+        &ctx,
+        Some(key),
+        "POST",
+        "/v1/agent/runs/{id}/cancel",
+        status,
+    )
+    .await;
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+        Json(json!({"cancelled": cancelled, "runId": id})),
+    )
+        .into_response()
 }
 
-async fn list_agent_sessions(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn list_agent_sessions(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/agent/sessions", "read").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let state = ctx.app.state::<crate::store::AppState>();
-    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(50);
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(50);
     let items = state.agent.sessions_list(limit).unwrap_or_default();
     drop(state);
     log_request(&ctx, Some(key), "GET", "/v1/agent/sessions", 200).await;
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
-async fn delete_agent_session(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+async fn delete_agent_session(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
     let key = match auth(&ctx, &headers, "DELETE", "/v1/agent/sessions/{id}", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -635,16 +956,28 @@ async fn delete_agent_session(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap
     match res {
         Ok(()) => {
             log_request(&ctx, Some(key), "DELETE", "/v1/agent/sessions/{id}", 200).await;
-            (StatusCode::OK, Json(json!({"deleted": true, "sessionId": id}))).into_response()
+            (
+                StatusCode::OK,
+                Json(json!({"deleted": true, "sessionId": id})),
+            )
+                .into_response()
         }
         Err(e) => {
             log_request(&ctx, Some(key), "DELETE", "/v1/agent/sessions/{id}", 400).await;
-            (StatusCode::BAD_REQUEST, Json(json!({"error": "agent", "message": e}))).into_response()
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "agent", "message": e})),
+            )
+                .into_response()
         }
     }
 }
 
-async fn delete_goal(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+async fn delete_goal(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
     let key = match auth(&ctx, &headers, "DELETE", "/v1/goals/{id}", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -653,11 +986,26 @@ async fn delete_goal(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(
     let res = state.agent.goal_delete(&id);
     drop(state);
     let ok = res.is_ok();
-    log_request(&ctx, Some(key), "DELETE", "/v1/goals/{id}", if ok { 200 } else { 400 }).await;
-    if ok { (StatusCode::OK, Json(json!({"deleted": true, "id": id}))).into_response() } else { (StatusCode::BAD_REQUEST, Json(json!({"error": "agent"}))).into_response() }
+    log_request(
+        &ctx,
+        Some(key),
+        "DELETE",
+        "/v1/goals/{id}",
+        if ok { 200 } else { 400 },
+    )
+    .await;
+    if ok {
+        (StatusCode::OK, Json(json!({"deleted": true, "id": id}))).into_response()
+    } else {
+        (StatusCode::BAD_REQUEST, Json(json!({"error": "agent"}))).into_response()
+    }
 }
 
-async fn delete_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+async fn delete_workflow(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
     let key = match auth(&ctx, &headers, "DELETE", "/v1/workflows/{id}", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
@@ -666,8 +1014,19 @@ async fn delete_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxP
     let res = state.agent.workflow_delete(&id);
     drop(state);
     let ok = res.is_ok();
-    log_request(&ctx, Some(key), "DELETE", "/v1/workflows/{id}", if ok { 200 } else { 400 }).await;
-    if ok { (StatusCode::OK, Json(json!({"deleted": true, "id": id}))).into_response() } else { (StatusCode::BAD_REQUEST, Json(json!({"error": "agent"}))).into_response() }
+    log_request(
+        &ctx,
+        Some(key),
+        "DELETE",
+        "/v1/workflows/{id}",
+        if ok { 200 } else { 400 },
+    )
+    .await;
+    if ok {
+        (StatusCode::OK, Json(json!({"deleted": true, "id": id}))).into_response()
+    } else {
+        (StatusCode::BAD_REQUEST, Json(json!({"error": "agent"}))).into_response()
+    }
 }
 
 async fn list_agent_tools(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
@@ -682,14 +1041,28 @@ async fn list_agent_tools(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) ->
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
-async fn list_agent_audit(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn list_agent_audit(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     let key = match auth(&ctx, &headers, "GET", "/v1/agent/audit", "read").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let state = ctx.app.state::<crate::store::AppState>();
-    let limit = q.get("limit").and_then(|v| v.parse::<i64>().ok()).unwrap_or(100);
-    let items = state.agent.audit_list(limit, q.get("tool").map(|s| s.as_str()), q.get("status").map(|s| s.as_str())).unwrap_or_default();
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(100);
+    let items = state
+        .agent
+        .audit_list(
+            limit,
+            q.get("tool").map(|s| s.as_str()),
+            q.get("status").map(|s| s.as_str()),
+        )
+        .unwrap_or_default();
     drop(state);
     log_request(&ctx, Some(key), "GET", "/v1/agent/audit", 200).await;
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
@@ -707,13 +1080,19 @@ async fn list_goals(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Respo
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
-async fn create_goal(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn create_goal(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/goals", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let state = ctx.app.state::<crate::store::AppState>();
-    let res = crate::agent::handle_command(ctx.app.clone(), &state, "goal.save", &body).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+    let res = crate::agent::handle_command(ctx.app.clone(), &state, "goal.save", &body)
+        .await
+        .unwrap_or(CommandResult::err("Erreur interne", "agent"));
     drop(state);
     let status = if res.ok { 201 } else { 400 };
     log_request(&ctx, Some(key), "POST", "/v1/goals", status).await;
@@ -732,64 +1111,373 @@ async fn list_workflows(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> R
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
-async fn create_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn create_workflow(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/workflows", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let state = ctx.app.state::<crate::store::AppState>();
-    let res = crate::agent::handle_command(ctx.app.clone(), &state, "workflow.save", &body).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+    let res = crate::agent::handle_command(ctx.app.clone(), &state, "workflow.save", &body)
+        .await
+        .unwrap_or(CommandResult::err("Erreur interne", "agent"));
     drop(state);
     let status = if res.ok { 201 } else { 400 };
     log_request(&ctx, Some(key), "POST", "/v1/workflows", status).await;
     cmd_result_response(res, StatusCode::CREATED)
 }
 
-async fn run_workflow(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(id): AxPath<String>) -> Response {
+async fn run_workflow(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/v1/workflows/{id}/run", "staff").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let state = ctx.app.state::<crate::store::AppState>();
-    let res = crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": id})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+    let res =
+        crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": id}))
+            .await
+            .unwrap_or(CommandResult::err("Erreur interne", "agent"));
     drop(state);
     let status = if res.ok { 202 } else { 400 };
     log_request(&ctx, Some(key), "POST", "/v1/workflows/{id}/run", status).await;
     cmd_result_response(res, StatusCode::ACCEPTED)
 }
 
-async fn inbound_hook(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, AxPath(secret): AxPath<String>, Json(body): Json<Value>) -> Response {
+async fn inbound_hook(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(secret): AxPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
     let state = ctx.app.state::<crate::store::AppState>();
     let expected = crate::agent::inbound_secret(&state.agent);
     if !constant_time_eq(&secret, &expected) {
         drop(state);
-        return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Secret de webhook invalide"}))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "forbidden", "message": "Secret de webhook invalide"})),
+        )
+            .into_response();
     }
-    if let Some(sig) = headers.get("x-wroom-signature").and_then(|v| v.to_str().ok()) {
-        let raw = sig.trim().strip_prefix("sha256=").unwrap_or(sig.trim()).to_ascii_lowercase();
+    if let Some(sig) = headers
+        .get("x-wroom-signature")
+        .and_then(|v| v.to_str().ok())
+    {
+        let raw = sig
+            .trim()
+            .strip_prefix("sha256=")
+            .unwrap_or(sig.trim())
+            .to_ascii_lowercase();
         let expected_sig = hmac_sha256_hex(expected.as_bytes(), body.to_string().as_bytes());
         if !constant_time_eq(&raw, &expected_sig) {
             drop(state);
-            return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Signature HMAC invalide"}))).into_response();
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": "forbidden", "message": "Signature HMAC invalide"})),
+            )
+                .into_response();
         }
     }
-    let result = if let Some(wid) = body.get("workflow_id").or_else(|| body.get("workflowId")).and_then(|v| v.as_str()) {
-        crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": wid})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"))
+    let result = if let Some(wid) = body
+        .get("workflow_id")
+        .or_else(|| body.get("workflowId"))
+        .and_then(|v| v.as_str())
+    {
+        crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": wid}))
+            .await
+            .unwrap_or(CommandResult::err("Erreur interne", "agent"))
     } else {
-        let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let session_id = body.get("session_id").or_else(|| body.get("sessionId")).and_then(|v| v.as_str());
-        match crate::agent::start_run(&ctx.app, &json!({"prompt": prompt, "source": "webhook", "sessionId": session_id})).await {
+        let prompt = body
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let session_id = body
+            .get("session_id")
+            .or_else(|| body.get("sessionId"))
+            .and_then(|v| v.as_str());
+        match crate::agent::start_run(
+            &ctx.app,
+            &json!({"prompt": prompt, "source": "webhook", "sessionId": session_id}),
+        )
+        .await
+        {
             Ok(v) => CommandResult::ok(v),
             Err(e) => CommandResult::err(e, "agent"),
         }
     };
     drop(state);
     if result.ok {
-        (StatusCode::ACCEPTED, Json(result.data.unwrap_or(Value::Null))).into_response()
+        (
+            StatusCode::ACCEPTED,
+            Json(result.data.unwrap_or(Value::Null)),
+        )
+            .into_response()
     } else {
-        (StatusCode::BAD_REQUEST, Json(json!({"error": result.code, "message": result.error}))).into_response()
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": result.code, "message": result.error})),
+        )
+            .into_response()
     }
 }
+
+async fn whatsapp_verify(
+    State(ctx): State<Arc<ApiCtx>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let mode = q
+        .get("hub.mode")
+        .or_else(|| q.get("hub_mode"))
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let token = q
+        .get("hub.verify_token")
+        .or_else(|| q.get("hub_verify_token"))
+        .map(|s| s.as_str())
+        .unwrap_or("");
+    let challenge = q
+        .get("hub.challenge")
+        .or_else(|| q.get("hub_challenge"))
+        .cloned()
+        .unwrap_or_default();
+    if mode != "subscribe" || token.is_empty() {
+        return (StatusCode::FORBIDDEN, "verification failed").into_response();
+    }
+    let state = ctx.app.state::<crate::store::AppState>();
+    let connectors = state.agent.connectors_list(true).unwrap_or_default();
+    drop(state);
+    for c in connectors
+        .iter()
+        .filter(|c| c["kind"].as_str() == Some("whatsapp"))
+    {
+        let id = c["id"].as_str().unwrap_or("");
+        if let Some(expected) = crate::connectors::secret_value(id, "verifyToken") {
+            if !expected.is_empty() && constant_time_eq(token, &expected) {
+                return (StatusCode::OK, challenge).into_response();
+            }
+        }
+    }
+    (StatusCode::FORBIDDEN, "verification failed").into_response()
+}
+
+async fn whatsapp_webhook(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let state = ctx.app.state::<crate::store::AppState>();
+    let connectors = state.agent.connectors_list(true).unwrap_or_default();
+    drop(state);
+    let messages = crate::connectors::parse_whatsapp_webhook(&body);
+    let sig_header = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string());
+    for (phone_id, from, text) in messages {
+        let Some(conn) = connectors.iter().find(|c| {
+            c["kind"].as_str() == Some("whatsapp")
+                && c["config"]["phoneNumberId"].as_str() == Some(phone_id.as_str())
+        }) else {
+            continue;
+        };
+        let id = conn["id"].as_str().unwrap_or("");
+        if let Some(app_secret) =
+            crate::connectors::secret_value(id, "appSecret").filter(|s| !s.is_empty())
+        {
+            let expected = format!(
+                "sha256={}",
+                hmac_sha256_hex(app_secret.as_bytes(), body.to_string().as_bytes())
+            );
+            match sig_header.as_deref() {
+                Some(sig) if constant_time_eq(sig, &expected) => {}
+                _ => return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Signature X-Hub-Signature-256 invalide"}))).into_response(),
+            }
+        }
+        let input = json!({
+            "prompt": text,
+            "source": "whatsapp",
+            "replyTo": {"kind": "whatsapp", "connectorId": id, "to": from}
+        });
+        let _ = crate::agent::start_run(&ctx.app, &input).await;
+    }
+    (StatusCode::OK, "EVENT_RECEIVED").into_response()
+}
+
+async fn pwa_app() -> Response {
+    (
+        [
+            (
+                reqwest::header::CONTENT_TYPE.as_str(),
+                "text/html; charset=utf-8",
+            ),
+            (reqwest::header::CACHE_CONTROL.as_str(), "no-cache"),
+        ],
+        PWA_HTML,
+    )
+        .into_response()
+}
+
+async fn pwa_manifest() -> Response {
+    (
+        [(
+            reqwest::header::CONTENT_TYPE.as_str(),
+            "application/manifest+json",
+        )],
+        PWA_MANIFEST,
+    )
+        .into_response()
+}
+
+async fn pwa_sw() -> Response {
+    (
+        [
+            (
+                reqwest::header::CONTENT_TYPE.as_str(),
+                "application/javascript; charset=utf-8",
+            ),
+            (reqwest::header::CACHE_CONTROL.as_str(), "no-cache"),
+        ],
+        PWA_SW,
+    )
+        .into_response()
+}
+
+async fn pwa_icon() -> Response {
+    (
+        [
+            (reqwest::header::CONTENT_TYPE.as_str(), "image/png"),
+            (
+                reqwest::header::CACHE_CONTROL.as_str(),
+                "public, max-age=86400",
+            ),
+        ],
+        &include_bytes!("../../src/renderer/assets/logo.png")[..],
+    )
+        .into_response()
+}
+
+const PWA_MANIFEST: &str = r##"{"name":"Wroom","short_name":"Wroom","description":"Agent personnel local-first Wroom","start_url":"/app","scope":"/app","display":"standalone","background_color":"#0f172a","theme_color":"#2563eb","icons":[{"src":"/app/icon.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}"##;
+
+const PWA_SW: &str = r##"const CACHE = 'wroom-pwa-v1';
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+});
+"##;
+
+const PWA_HTML: &str = r##"<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2563eb">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Wroom — Agent</title>
+<link rel="manifest" href="/app/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/app/icon.png">
+<style>
+:root { color-scheme: light dark; --bg:#f6f7fb; --card:#ffffff; --ink:#141a2e; --muted:#5b647c; --accent:#2563eb; --line:#e3e6ef; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0b1020; --card:#141b31; --ink:#eef2ff; --muted:#9aa5c4; --accent:#60a5fa; --line:#25304f; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; display:flex; flex-direction:column; height:100dvh; }
+header { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; }
+header img { width:34px; height:34px; border-radius:10px; }
+header h1 { font-size:17px; margin:0; flex:1; }
+button { font:inherit; border:0; border-radius:12px; padding:10px 14px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); }
+button:disabled { opacity:.5; }
+#auth { margin:24px auto; max-width:420px; padding:18px; background:var(--card); border:1px solid var(--line); border-radius:16px; display:flex; flex-direction:column; gap:10px; }
+input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
+#main { display:none; flex-direction:column; flex:1; min-height:0; }
+#log { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px; max-width:860px; width:100%; margin:0 auto; }
+.msg { padding:10px 13px; border-radius:14px; white-space:pre-wrap; word-break:break-word; max-width:92%; }
+.msg.user { align-self:flex-end; background:var(--accent); color:#fff; }
+.msg.assistant { align-self:flex-start; background:var(--card); border:1px solid var(--line); }
+.msg.status { align-self:flex-start; color:var(--muted); font-size:13px; padding:4px 2px; }
+.msg.error { align-self:flex-start; background:#fee2e2; color:#991b1b; }
+#composer { border-top:1px solid var(--line); background:var(--card); padding:10px 12px calc(10px + env(safe-area-inset-bottom)); display:flex; gap:8px; align-items:flex-end; max-width:860px; width:100%; margin:0 auto; }
+#composer textarea { resize:none; min-height:46px; max-height:140px; }
+.hint { color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
+<div id="auth">
+  <strong>Connexion à Wroom</strong>
+  <p class="hint">Entrez une clé API Wroom de portée <b>staff</b> (Réglages › API &amp; agent). Elle reste sur cet appareil.</p>
+  <input id="key" type="password" placeholder="wsk_…" autocomplete="off">
+  <button id="loginBtn">Se connecter</button>
+  <p class="hint" id="authMsg"></p>
+</div>
+<div id="main">
+  <div id="log"></div>
+  <div id="composer"><textarea id="prompt" rows="1" placeholder="Décrivez votre objectif…"></textarea><button id="sendBtn">Envoyer</button></div>
+</div>
+<script>
+const LS_KEY = 'wroom_pwa_key', LS_SESSION = 'wroom_pwa_session';
+let key = localStorage.getItem(LS_KEY) || '';
+let sessionId = localStorage.getItem(LS_SESSION) || '';
+const $ = (id) => document.getElementById(id);
+function add(cls, text) { const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text; $('log').appendChild(d); $('log').scrollTop = $('log').scrollHeight; return d; }
+function showMain(on) { $('main').style.display = on ? 'flex' : 'none'; $('auth').style.display = on ? 'none' : 'flex'; $('newBtn').style.display = on ? 'inline-block' : 'none'; }
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, ...(opts.headers || {}) } });
+  const t = await r.text(); let d = {}; try { d = JSON.parse(t); } catch (e) {}
+  if (!r.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+  return d;
+}
+function login() {
+  key = $('key').value.trim();
+  if (!key) { $('authMsg').textContent = 'Clé requise.'; return; }
+  localStorage.setItem(LS_KEY, key);
+  showMain(true);
+}
+async function send() {
+  const text = $('prompt').value.trim(); if (!text) return;
+  $('prompt').value = ''; $('prompt').style.height = 'auto';
+  add('user', text);
+  const status = add('status', 'Wroom réfléchit…');
+  $('sendBtn').disabled = true;
+  try {
+    const body = { prompt: text, source: 'pwa' };
+    if (sessionId) body.session_id = sessionId;
+    const started = await api('/v1/agent/runs', { method: 'POST', body: JSON.stringify(body) });
+    if (started.sessionId) { sessionId = started.sessionId; localStorage.setItem(LS_SESSION, sessionId); }
+    const rid = started.runId;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const st = await api('/v1/agent/runs/' + encodeURIComponent(rid));
+      const run = st.run || {};
+      if (run.status === 'completed') { status.remove(); add('assistant', run.result || 'Terminé.'); break; }
+      if (run.status === 'failed' || run.status === 'cancelled') { status.remove(); add('error', run.error || ('Exécution ' + run.status)); break; }
+      const msgs = st.messages || [];
+      const tool = msgs.filter((m) => m.role === 'tool').slice(-1)[0];
+      if (tool) status.textContent = 'Outil : ' + (tool.toolName || '') + ' (' + (tool.ok === false ? 'erreur' : 'ok') + ')';
+    }
+  } catch (e) { status.remove(); add('error', e.message || String(e)); }
+  $('sendBtn').disabled = false;
+}
+$('loginBtn').onclick = login;
+$('newBtn').onclick = () => { sessionId = ''; localStorage.removeItem(LS_SESSION); $('log').textContent = ''; };
+$('sendBtn').onclick = send;
+$('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+$('prompt').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(140, e.target.scrollHeight) + 'px'; });
+if (key) showMain(true);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/app/sw.js').catch(() => {});
+</script>
+</body>
+</html>
+"##;
 
 fn mcp_tools() -> Value {
     json!([
@@ -818,13 +1506,21 @@ fn mcp_tools() -> Value {
     ])
 }
 
-async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn mcp(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let key = match auth(&ctx, &headers, "POST", "/mcp", "generate").await {
         Ok(k) => k,
         Err(r) => return r,
     };
     let id = body.get("id").cloned().unwrap_or(Value::Null);
-    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let method = body
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let params = body.get("params").cloned().unwrap_or(json!({}));
     let version = env!("CARGO_PKG_VERSION");
     let result: Result<Value, (i64, String)> = match method.as_str() {
@@ -842,32 +1538,70 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
             match name {
                 "wroom_status" => {
                     let db = ctx.db.lock().await;
-                    let accounts: Vec<Value> = db.accounts.iter().map(|a| json!({"id": a.id, "alias": a.alias, "state": a.state})).collect();
-                    let unfinished = db.jobs.iter().filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review").count();
-                    Ok(json!({"content": [{"type": "text", "text": json!({"service": BRAND_ID, "version": version, "accounts": accounts, "unfinished": unfinished, "employees": db.employees.len()}).to_string()}], "isError": false}))
+                    let accounts: Vec<Value> = db
+                        .accounts
+                        .iter()
+                        .map(|a| json!({"id": a.id, "alias": a.alias, "state": a.state}))
+                        .collect();
+                    let unfinished = db
+                        .jobs
+                        .iter()
+                        .filter(|j| !is_job_terminal(&j.state) && j.state != "needs_review")
+                        .count();
+                    Ok(
+                        json!({"content": [{"type": "text", "text": json!({"service": BRAND_ID, "version": version, "accounts": accounts, "unfinished": unfinished, "employees": db.employees.len()}).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_generate" => {
                     let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("image");
                     let kind = if kind == "video" { "video" } else { "image" };
                     let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-                    let account = args.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
-                    let request_id = args.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    match create_job_internal(&ctx, &key, kind, prompt, account, request_id, vec![]).await {
-                        Ok(j) => Ok(json!({"content": [{"type": "text", "text": j.to_string()}], "isError": false})),
-                        Err((_, Json(e))) => Ok(json!({"content": [{"type": "text", "text": e.to_string()}], "isError": true})),
+                    let account = args
+                        .get("account")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("auto");
+                    let request_id = args
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    match create_job_internal(&ctx, &key, kind, prompt, account, request_id, vec![])
+                        .await
+                    {
+                        Ok(j) => Ok(
+                            json!({"content": [{"type": "text", "text": j.to_string()}], "isError": false}),
+                        ),
+                        Err((_, Json(e))) => Ok(
+                            json!({"content": [{"type": "text", "text": e.to_string()}], "isError": true}),
+                        ),
                     }
                 }
                 "wroom_chat" => {
                     let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-                    let account = args.get("account").and_then(|v| v.as_str()).unwrap_or("auto");
-                    let request_id = args.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    let account = args
+                        .get("account")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("auto");
+                    let request_id = args
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
                     if prompt.trim().is_empty() {
                         return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "prompt is required"}], "isError": true}}))).into_response();
                     }
                     let mut db = ctx.db.lock().await;
                     let mut events = Vec::new();
                     db.next_job_seq += 1;
-                    let mut j = Job::new(db.next_job_seq, "chat", "text", prompt, account, vec![], request_id, None, None);
+                    let mut j = Job::new(
+                        db.next_job_seq,
+                        "chat",
+                        "text",
+                        prompt,
+                        account,
+                        vec![],
+                        request_id,
+                        None,
+                        None,
+                    );
                     let rev = db.bump();
                     j.rev = rev;
                     db.jobs.push(j.clone());
@@ -878,23 +1612,35 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                     if !events.is_empty() {
                         let _ = ctx.app.emit("muse:events", &events);
                     }
-                    Ok(json!({"content": [{"type": "text", "text": job_public(&j).to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": job_public(&j).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_get_job" => {
                     let job_id = args.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
                     let db = ctx.db.lock().await;
                     match db.jobs.iter().find(|j| j.id == job_id) {
-                        Some(j) => Ok(json!({"content": [{"type": "text", "text": job_public(j).to_string()}], "isError": false})),
-                        None => Ok(json!({"content": [{"type": "text", "text": "not found"}], "isError": true})),
+                        Some(j) => Ok(
+                            json!({"content": [{"type": "text", "text": job_public(j).to_string()}], "isError": false}),
+                        ),
+                        None => Ok(
+                            json!({"content": [{"type": "text", "text": "not found"}], "isError": true}),
+                        ),
                     }
                 }
                 "wroom_list_jobs" => {
-                    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 100) as usize;
+                    let limit = args
+                        .get("limit")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(20)
+                        .clamp(1, 100) as usize;
                     let db = ctx.db.lock().await;
                     let mut jobs: Vec<&Job> = db.jobs.iter().collect();
                     jobs.sort_by(|a, b| b.seq.cmp(&a.seq));
                     let items: Vec<Value> = jobs.into_iter().take(limit).map(job_public).collect();
-                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_cancel_job" => {
                     let job_id = args.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -919,18 +1665,30 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                     if !events.is_empty() {
                         let _ = ctx.app.emit("muse:events", &events);
                     }
-                    Ok(json!({"content": [{"type": "text", "text": job_public(&jc).to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": job_public(&jc).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_list_employees" => {
                     let db = ctx.db.lock().await;
-                    let items: Vec<Value> = db.employees.iter().map(|e| employee_view(&db, &ctx.paths, e)).collect();
-                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                    let items: Vec<Value> = db
+                        .employees
+                        .iter()
+                        .map(|e| employee_view(&db, &ctx.paths, e))
+                        .collect();
+                    Ok(
+                        json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_assign_task" => {
                     let employee = args.get("employee").and_then(|v| v.as_str()).unwrap_or("");
                     let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
                     let title = args.get("title").and_then(|v| v.as_str());
-                    let request_id = args.get("request_id").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("mcp:{}:{}", key, new_id("", 10)));
+                    let request_id = args
+                        .get("request_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("mcp:{}:{}", key, new_id("", 10)));
                     let input = json!({"employee": employee, "prompt": prompt, "title": title, "clientRequestId": request_id});
                     let mut db = ctx.db.lock().await;
                     let mut events = Vec::new();
@@ -941,9 +1699,13 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                             if !events.is_empty() {
                                 let _ = ctx.app.emit("muse:events", &events);
                             }
-                            Ok(json!({"content": [{"type": "text", "text": t.to_string()}], "isError": false}))
+                            Ok(
+                                json!({"content": [{"type": "text", "text": t.to_string()}], "isError": false}),
+                            )
                         }
-                        Err(e) => Ok(json!({"content": [{"type": "text", "text": e.message}], "isError": true})),
+                        Err(e) => Ok(
+                            json!({"content": [{"type": "text", "text": e.message}], "isError": true}),
+                        ),
                     }
                 }
                 "wroom_agent_run" => {
@@ -952,11 +1714,19 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                     }
                     let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
                     let mut input = json!({"prompt": prompt, "source": "mcp"});
-                    if let Some(s) = args.get("session_id").and_then(|v| v.as_str()) { input["sessionId"] = json!(s); }
-                    if let Some(s) = args.get("employee_id").and_then(|v| v.as_str()) { input["employeeId"] = json!(s); }
+                    if let Some(s) = args.get("session_id").and_then(|v| v.as_str()) {
+                        input["sessionId"] = json!(s);
+                    }
+                    if let Some(s) = args.get("employee_id").and_then(|v| v.as_str()) {
+                        input["employeeId"] = json!(s);
+                    }
                     match crate::agent::start_run(&ctx.app, &input).await {
-                        Ok(v) => Ok(json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false})),
-                        Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
+                        Ok(v) => Ok(
+                            json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false}),
+                        ),
+                        Err(e) => {
+                            Ok(json!({"content": [{"type": "text", "text": e}], "isError": true}))
+                        }
                     }
                 }
                 "wroom_agent_cancel" => {
@@ -970,12 +1740,18 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                         let _ = tx.send(true);
                     }
                     drop(state);
-                    Ok(json!({"content": [{"type": "text", "text": json!({"cancelled": cancelled, "runId": rid}).to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": json!({"cancelled": cancelled, "runId": rid}).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_agent_status" => {
                     let state = ctx.app.state::<crate::store::AppState>();
                     let store = state.agent.clone();
-                    let out = if let Some(rid) = args.get("run_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    let out = if let Some(rid) = args
+                        .get("run_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
                         match store.run_get(rid) {
                             Some(run) => {
                                 let sid = run["sessionId"].as_str().unwrap_or("");
@@ -987,20 +1763,29 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                         json!({"items": store.runs_list(None, 20, false).unwrap_or_default()})
                     };
                     drop(state);
-                    Ok(json!({"content": [{"type": "text", "text": out.to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": out.to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_audit" => {
                     let state = ctx.app.state::<crate::store::AppState>();
                     let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
-                    let items = state.agent.audit_list(limit, None, None).unwrap_or_default();
+                    let items = state
+                        .agent
+                        .audit_list(limit, None, None)
+                        .unwrap_or_default();
                     drop(state);
-                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_goal_list" => {
                     let state = ctx.app.state::<crate::store::AppState>();
                     let items = state.agent.goals_list();
                     drop(state);
-                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_goal_add" => {
                     if !has_staff(&ctx, &headers).await {
@@ -1010,36 +1795,62 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                     let res = crate::agent::handle_command(ctx.app.clone(), &state, "goal.save", &json!({"title": args.get("title"), "description": args.get("description")})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
                     drop(state);
                     if res.ok {
-                        Ok(json!({"content": [{"type": "text", "text": res.data.unwrap_or(Value::Null).to_string()}], "isError": false}))
+                        Ok(
+                            json!({"content": [{"type": "text", "text": res.data.unwrap_or(Value::Null).to_string()}], "isError": false}),
+                        )
                     } else {
-                        Ok(json!({"content": [{"type": "text", "text": res.error.unwrap_or_default()}], "isError": true}))
+                        Ok(
+                            json!({"content": [{"type": "text", "text": res.error.unwrap_or_default()}], "isError": true}),
+                        )
                     }
                 }
                 "wroom_workflow_list" => {
                     let state = ctx.app.state::<crate::store::AppState>();
                     let items = state.agent.workflows_list();
                     drop(state);
-                    Ok(json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": Value::Array(items).to_string()}], "isError": false}),
+                    )
                 }
                 "wroom_workflow_run" => {
                     if !has_staff(&ctx, &headers).await {
                         return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Running a workflow requires an API key with the staff scope."}], "isError": true}}))).into_response();
                     }
-                    let wid = args.get("workflow_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let wid = args
+                        .get("workflow_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     let state = ctx.app.state::<crate::store::AppState>();
-                    let res = crate::agent::handle_command(ctx.app.clone(), &state, "workflow.run", &json!({"id": wid})).await.unwrap_or(CommandResult::err("Erreur interne", "agent"));
+                    let res = crate::agent::handle_command(
+                        ctx.app.clone(),
+                        &state,
+                        "workflow.run",
+                        &json!({"id": wid}),
+                    )
+                    .await
+                    .unwrap_or(CommandResult::err("Erreur interne", "agent"));
                     drop(state);
                     if res.ok {
-                        Ok(json!({"content": [{"type": "text", "text": res.data.unwrap_or(Value::Null).to_string()}], "isError": false}))
+                        Ok(
+                            json!({"content": [{"type": "text", "text": res.data.unwrap_or(Value::Null).to_string()}], "isError": false}),
+                        )
                     } else {
-                        Ok(json!({"content": [{"type": "text", "text": res.error.unwrap_or_default()}], "isError": true}))
+                        Ok(
+                            json!({"content": [{"type": "text", "text": res.error.unwrap_or_default()}], "isError": true}),
+                        )
                     }
                 }
                 "wroom_computer_status" | "computer_status" => {
                     let db = ctx.db.lock().await;
-                    let status = crate::computer::status_with(db.settings.computer_enabled, db.settings.computer_scope.clone(), &ctx.paths);
+                    let status = crate::computer::status_with(
+                        db.settings.computer_enabled,
+                        db.settings.computer_scope.clone(),
+                        &ctx.paths,
+                    );
                     drop(db);
-                    Ok(json!({"content": [{"type": "text", "text": status.to_string()}], "isError": false}))
+                    Ok(
+                        json!({"content": [{"type": "text", "text": status.to_string()}], "isError": false}),
+                    )
                 }
                 other => {
                     if let Some(short) = crate::computer::tool_name_short(other) {
@@ -1047,8 +1858,12 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
                             return (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Computer Use requires an API key with the staff scope."}], "isError": true}}))).into_response();
                         }
                         match run_computer_tool(&ctx, short, &args).await {
-                            Ok(v) => Ok(json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false})),
-                            Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
+                            Ok(v) => Ok(
+                                json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false}),
+                            ),
+                            Err(e) => Ok(
+                                json!({"content": [{"type": "text", "text": e}], "isError": true}),
+                            ),
                         }
                     } else {
                         Err((-32602, format!("unknown tool: {}", other)))
@@ -1061,8 +1876,16 @@ async fn mcp(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap, Json(body): Jso
     let _ = Method::POST;
     log_request(&ctx, Some(key), "POST", "/mcp", 200).await;
     match result {
-        Ok(r) => (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "result": r}))).into_response(),
-        Err((code, msg)) => (StatusCode::OK, Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}))).into_response(),
+        Ok(r) => (
+            StatusCode::OK,
+            Json(json!({"jsonrpc": "2.0", "id": id, "result": r})),
+        )
+            .into_response(),
+        Err((code, msg)) => (
+            StatusCode::OK,
+            Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}})),
+        )
+            .into_response(),
     }
 }
 
@@ -1075,7 +1898,11 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+            .filter_map(|t| {
+                t.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|s| s.to_string())
+            })
             .collect()
     }
 
@@ -1094,8 +1921,17 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == expected), "missing {expected}");
         }
-        let screenshot = mcp_tools().as_array().unwrap().iter().find(|t| t["name"] == "wroom_screenshot").cloned().unwrap();
-        assert!(screenshot["description"].as_str().unwrap().contains("screenshot"));
+        let screenshot = mcp_tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "wroom_screenshot")
+            .cloned()
+            .unwrap();
+        assert!(screenshot["description"]
+            .as_str()
+            .unwrap()
+            .contains("screenshot"));
         assert!(screenshot["inputSchema"]["properties"]["path"].is_object());
     }
 }
@@ -1111,7 +1947,10 @@ mod security_tests {
         assert!((rem - 239.0).abs() < 1e-6);
         let (ok, rem) = take_token(0.0, 0, 1000);
         assert!(ok, "4/s refill should allow a request after 1s");
-        assert!((rem - 3.0).abs() < 1e-6, "4 tokens refilled minus one consumed");
+        assert!(
+            (rem - 3.0).abs() < 1e-6,
+            "4 tokens refilled minus one consumed"
+        );
         let (ok, _) = take_token(0.0, 0, 100);
         assert!(!ok);
     }
@@ -1120,7 +1959,10 @@ mod security_tests {
     fn hmac_sha256_matches_rfc4231_vector() {
         // RFC 4231 test case 2
         let mac = hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(mac, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        assert_eq!(
+            mac,
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
     }
 
     #[test]
