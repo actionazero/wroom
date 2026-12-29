@@ -1,4 +1,4 @@
-# Wroom 0.12.1
+# Wroom 0.13.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Agent avancé 0.13.0** : **swarm de sous-agents parallèles** (`delegate_tasks`, jusqu'à 5 sous-agents simultanés), **compactage automatique du contexte** (seuil `contextMaxTokens`, résumé des anciens messages via le modèle utilitaire), **routage multi-modèles** (le modèle explicite n'est appliqué qu'au fournisseur choisi ; les fournisseurs de repli utilisent leur propre modèle de chat), **modèle utilitaire configurable** pour réflexion/idées/compactage, **permissions à durée limitée** dans la modale d'approbation (Session / 1 heure / Toujours), API `agent.grantTool`/`agent.grants`/`agent.revokeGrants`.
 - **Voix locale 0.12.1** : réglage de la **vitesse de la voix** (0.5–2.0, Piper `length_scale` / espeak `-s`) et choix d'une **voix espeak** (ex. `fr+f3`) dans Connecteurs › Voix ; l'avatar expressif du mode Agent reste animé selon l'état.
 - **Parité Muse 0.12.0** :
   - **Approbations à distance/PWA** : métadonnées des approbations en attente, API staff `GET /v1/agent/approvals` et `POST /v1/agent/approvals/{id}`, panneau d'approbation dans la PWA mobile (Autoriser / Refuser) pour l'agent et Computer Use.
@@ -101,9 +102,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.12.1_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.12.1-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.12.1-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.13.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.13.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.13.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

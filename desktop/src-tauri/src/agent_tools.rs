@@ -149,6 +149,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("computer_click", "Computer Use — cliquer (left/right/middle).", json!({"button": {"type": "string"}}), &[]),
         spec("computer_type_text", "Computer Use — saisir du texte au clavier.", json!({"text": {"type": "string"}}), &["text"]),
         spec("computer_press_key", "Computer Use — appuyer sur une touche ou combinaison.", json!({"key": {"type": "string"}}), &["key"]),
+        spec("delegate_tasks", "Déléguer plusieurs sous-tâches en parallèle à des sous-agents isolés (max 5, mêmes politiques/approbations/audit). Retourne un résultat par tâche.", json!({"tasks": {"type": "array", "items": {"type": "object", "properties": {"task": {"type": "string"}, "context": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}}, "max_steps": {"type": "number"}}, "required": ["task"]}}}), &["tasks"]),
         spec("delegate_task", "Déléguer une sous-tâche à un sous-agent isolé (contexte séparé, mêmes politiques/approbations/audit, sans récursion). Retourne son résultat final.", json!({"task": {"type": "string", "description": "Sous-tâche précise à accomplir"}, "context": {"type": "string", "description": "Contexte utile (facultatif)"}, "tools": {"type": "array", "items": {"type": "string"}, "description": "Liste optionnelle de noms d'outils autorisés pour le sous-agent"}, "max_steps": {"type": "number", "description": "Étapes max du sous-agent (défaut 8, max 20)"}}), &["task"]),
         spec("skill_create", "Créer un outil personnalisé (script bash ou python) réutilisable ensuite par l'agent.", json!({"name": {"type": "string", "description": "minuscules, chiffres, _"}, "description": {"type": "string"}, "language": {"type": "string", "enum": ["bash", "python"]}, "code": {"type": "string"}}), &["name", "description", "language", "code"]),
     ]
@@ -444,6 +445,37 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 
 // ---------------------------------------------------------------- execution
 
+async fn run_subagents(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
+    let tasks: Vec<Value> = args
+        .get("tasks")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if tasks.is_empty() {
+        return Err("tasks manquant (liste de sous-tâches).".into());
+    }
+    if tasks.len() > 5 {
+        return Err("Maximum 5 sous-tâches en parallèle.".into());
+    }
+    let futures = tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| async move {
+            let res = run_subagent(ctx, t).await;
+            match res {
+                Ok(v) => json!({"index": i, "ok": true, "result": v}),
+                Err(e) => json!({"index": i, "ok": false, "error": e}),
+            }
+        })
+        .collect::<Vec<_>>();
+    let results: Vec<Value> = futures_util::future::join_all(futures).await;
+    let ok_count = results
+        .iter()
+        .filter(|r| r["ok"].as_bool() == Some(true))
+        .count();
+    Ok(json!({"subagents": results, "count": results.len(), "succeeded": ok_count}))
+}
+
 async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
     let task = args
         .get("task")
@@ -527,11 +559,15 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
                 .store
                 .policy_get(&call.name)
                 .unwrap_or_else(|| default_policy(&call.name).to_string());
-            if policy == "allow"
+            let purchase_forced = policy == "allow"
                 && purchase_guard
-                && crate::agent::looks_like_purchase(&call.name, &call.arguments)
-            {
+                && crate::agent::looks_like_purchase(&call.name, &call.arguments);
+            if purchase_forced {
                 policy = "ask".into();
+            } else if policy == "ask"
+                && crate::agent::has_active_tool_grant(ctx.app, &call.name).await
+            {
+                policy = "allow".into();
             }
             let (allowed_call, decision, reason) = if policy == "deny" {
                 (
@@ -1332,6 +1368,7 @@ pub fn execute<'a>(
                 Ok(json!({"created": true, "id": id, "toolName": format!("skill_{name}")}))
             }
             "delegate_task" => run_subagent(ctx, args).await,
+            "delegate_tasks" => run_subagents(ctx, args).await,
             other => Err(format!("Outil inconnu : {other}")),
         }
     })

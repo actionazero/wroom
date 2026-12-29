@@ -328,7 +328,7 @@ pub async fn chat_with_tools(
 ) -> Result<(LlmReply, String, String), String> {
     let mut candidates: Vec<&Provider> = Vec::new();
     if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
-        if let Some(p) = providers.iter().find(|p| p.id == pid) {
+        if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
             candidates.push(p);
         }
     }
@@ -343,11 +343,22 @@ pub async fn chat_with_tools(
         );
     }
     let mut errors = Vec::new();
+    let explicit_provider = provider_id.filter(|s| !s.is_empty());
+    let mut first_candidate = true;
     for p in candidates {
-        let use_model = model
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| p.chat_model.clone());
+        let apply_override = match explicit_provider {
+            Some(pid) => p.id == pid,
+            None => first_candidate,
+        };
+        first_candidate = false;
+        let use_model = if apply_override {
+            model
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| p.chat_model.clone())
+        } else {
+            p.chat_model.clone()
+        };
         if use_model.trim().is_empty() {
             continue;
         }
@@ -698,7 +709,7 @@ pub async fn chat_with_tools_stream(
 ) -> Result<(LlmReply, String, String), String> {
     let mut candidates: Vec<&Provider> = Vec::new();
     if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
-        if let Some(p) = providers.iter().find(|p| p.id == pid) {
+        if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
             candidates.push(p);
         }
     }
@@ -713,11 +724,22 @@ pub async fn chat_with_tools_stream(
         );
     }
     let mut errors = Vec::new();
+    let explicit_provider = provider_id.filter(|s| !s.is_empty());
+    let mut first_candidate = true;
     for p in candidates {
-        let use_model = model
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| p.chat_model.clone());
+        let apply_override = match explicit_provider {
+            Some(pid) => p.id == pid,
+            None => first_candidate,
+        };
+        first_candidate = false;
+        let use_model = if apply_override {
+            model
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| p.chat_model.clone())
+        } else {
+            p.chat_model.clone()
+        };
         if use_model.trim().is_empty() {
             continue;
         }

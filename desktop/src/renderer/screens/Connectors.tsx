@@ -413,6 +413,7 @@ function MemoryDialog({ open, initial, onClose, onSaved }: { open: boolean; init
 
 function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; onSettings: (s: AgentSettings) => void }) {
   const api = useUi((s) => s.snap?.api);
+  const providers = useUi((s) => s.snap?.providers) ?? [];
   const [browser, setBrowser] = useState<BrowserStatus | null>(null);
   const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const [busyBrowser, setBusyBrowser] = useState(false);
@@ -930,6 +931,34 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             </div>
             <Field label={t("Budget de tokens par exécution (0 = illimité)")} htmlFor="set-tokens">
               <TextInput id="set-tokens" type="number" min={0} max={4000000} step={1000} value={draft.maxTokensPerRun} onChange={(e) => setDraft({ ...draft, maxTokensPerRun: Number(e.target.value) })} />
+            </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Compactage automatique du contexte")}</div>
+                <div className="text-xs text-ink-2">{t("Résume les anciens messages quand la conversation dépasse le seuil de tokens.")}</div>
+              </div>
+              <Switch label={t("Compactage automatique du contexte")} checked={draft.contextCompaction ?? true} onChange={(v) => setDraft({ ...draft, contextCompaction: v })} />
+            </div>
+            <Field label={t("Seuil de compactage (tokens)")} htmlFor="set-compact">
+              <TextInput id="set-compact" type="number" min={4000} max={200000} step={1000} value={draft.contextMaxTokens ?? 24000} onChange={(e) => setDraft({ ...draft, contextMaxTokens: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Modèle utilitaire (réflexion, idées, compactage)")} htmlFor="set-utility">
+              <select
+                id="set-utility"
+                value={draft.utilityModel ?? ""}
+                onChange={(e) => setDraft({ ...draft, utilityModel: e.target.value })}
+                className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink focus:outline-none"
+              >
+                <option value="">{t("Automatique")}</option>
+                {providers.filter((p) => p.enabled).map((p) => {
+                  const models = Array.from(new Set([p.chatModel, ...(p.availableModels ?? [])].filter(Boolean)));
+                  return (
+                    <optgroup key={p.id} label={p.label}>
+                      {models.map((m) => <option key={`${p.id}|||${m}`} value={`${p.id}|||${m}`}>{m}</option>)}
+                    </optgroup>
+                  );
+                })}
+              </select>
             </Field>
             <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
               <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />

@@ -182,6 +182,9 @@ export interface AgentSettings {
   retentionDays: number;
   memoryReflection: boolean;
   maxTokensPerRun: number;
+  contextCompaction: boolean;
+  contextMaxTokens: number;
+  utilityModel: string;
   purchaseGuard: boolean;
   blockedDomains: string;
   assistantName: string;

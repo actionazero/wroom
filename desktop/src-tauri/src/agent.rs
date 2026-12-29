@@ -85,6 +85,9 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "maxTokensPerRun": kv_i64(store, "maxTokensPerRun", 120_000).clamp(0, 4_000_000),
         "purchaseGuard": kv_bool(store, "purchaseGuard", true),
         "blockedDomains": kv_str(store, "blockedDomains", ""),
+        "contextCompaction": kv_bool(store, "contextCompaction", true),
+        "contextMaxTokens": kv_i64(store, "contextMaxTokens", 24000).clamp(4000, 200000),
+        "utilityModel": kv_str(store, "utilityModel", ""),
         "assistantName": kv_str(store, "assistantName", "Wroom"),
         "assistantPersonality": kv_str(store, "assistantPersonality", ""),
         "notifyPush": kv_bool(store, "notifyPush", true),
@@ -327,6 +330,19 @@ pub fn looks_like_purchase(tool: &str, args: &Value) -> bool {
     keywords.iter().any(|k| text.contains(k))
 }
 
+/// Returns (providerId, model) for lightweight utility calls (reflection, ideas, compaction), if configured.
+fn utility_target(store: &AgentStore) -> (Option<String>, Option<String>) {
+    let raw = kv_str(store, "utilityModel", "");
+    if let Some((pid, model)) = raw.split_once("|||") {
+        let pid = pid.trim();
+        let model = model.trim();
+        if !pid.is_empty() && !model.is_empty() {
+            return (Some(pid.to_string()), Some(model.to_string()));
+        }
+    }
+    (None, None)
+}
+
 /// Automatic long-term memory reflection after a completed exchange.
 pub async fn reflect_memory(
     store: &AgentStore,
@@ -350,8 +366,16 @@ pub async fn reflect_memory(
         json!({"role": "system", "content": "Tu es un module de mémoire long terme. Sois strict et concis : uniquement des informations durables sur l'utilisateur ou ses projets."}),
         json!({"role": "user", "content": prompt}),
     ];
-    let (reply, _label, _model) =
-        crate::agent_llm::chat_with_tools(providers, None, None, None, &msgs, &[]).await?;
+    let (upid, umodel) = utility_target(store);
+    let (reply, _label, _model) = crate::agent_llm::chat_with_tools(
+        providers,
+        upid.as_deref(),
+        umodel.as_deref(),
+        None,
+        &msgs,
+        &[],
+    )
+    .await?;
     let existing: Vec<String> = store
         .memories_all()
         .iter()
@@ -570,6 +594,18 @@ pub async fn resolve_approval(
         Some(tx) => tx.send(allow).is_ok(),
         None => false,
     }
+}
+
+pub async fn has_active_tool_grant(app: &AppHandle, tool: &str) -> bool {
+    let state = app.state::<AppState>();
+    let mut grants = state.tool_grants.lock().await;
+    if let Some(exp) = grants.get(tool) {
+        if exp.map(|t| t > now_ms()).unwrap_or(true) {
+            return true;
+        }
+        grants.remove(tool);
+    }
+    false
 }
 
 // ---------------------------------------------------------------- agent loop
@@ -804,6 +840,100 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     llm_messages.insert(0, json!({"role": "system", "content": system}));
     llm_messages.push(json!({"role": "user", "content": goal}));
 
+    // Automatic context compaction for long conversations before burning the context window.
+    if kv_bool(&store, "contextCompaction", true) && llm_messages.len() > 7 {
+        let threshold = kv_i64(&store, "contextMaxTokens", 24_000).clamp(4_000, 200_000);
+        let total_tokens: i64 = llm_messages
+            .iter()
+            .map(|m| estimate_tokens(&m.to_string()))
+            .sum();
+        if total_tokens > threshold {
+            let system_msg = llm_messages[0].clone();
+            let history_len = llm_messages.len() - 1;
+            let keep_from = history_len.saturating_sub(4).max(1);
+            let old_msgs: Vec<Value> = llm_messages[1..keep_from].to_vec();
+            let mut keep_msgs: Vec<Value> = llm_messages[keep_from..].to_vec();
+            while keep_msgs
+                .first()
+                .map(|m| {
+                    m["role"].as_str() == Some("tool")
+                        || (m["role"].as_str() == Some("assistant")
+                            && m["tool_calls"]
+                                .as_array()
+                                .map(|a| !a.is_empty())
+                                .unwrap_or(false))
+                })
+                .unwrap_or(false)
+            {
+                keep_msgs.remove(0);
+            }
+            if old_msgs.len() >= 2 {
+                let text = old_msgs
+                    .iter()
+                    .filter(|m| matches!(m["role"].as_str(), Some("user") | Some("assistant")))
+                    .map(|m| {
+                        format!(
+                            "{}: {}",
+                            m["role"].as_str().unwrap_or(""),
+                            crate::sandbox::truncate_chars(
+                                m["content"].as_str().unwrap_or(""),
+                                1500
+                            )
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.trim().is_empty() {
+                    let (upid, umodel) = utility_target(&store);
+                    let compact_msgs = vec![
+                        json!({"role": "system", "content": "Tu es un module de compactage de contexte. Résume fidèlement et de façon structurée les décisions, faits, contraintes, fichiers et URLs importants pour poursuivre la tâche."}),
+                        json!({"role": "user", "content": format!("Résume cette partie ancienne de la conversation :\n\n{text}")}),
+                    ];
+                    if let Ok((reply, _, _)) = crate::agent_llm::chat_with_tools(
+                        &providers,
+                        upid.as_deref(),
+                        umodel.as_deref(),
+                        None,
+                        &compact_msgs,
+                        &[],
+                    )
+                    .await
+                    {
+                        let summary = reply.content.trim().to_string();
+                        if !summary.is_empty() {
+                            let mut compacted = vec![
+                                system_msg,
+                                json!({"role": "system", "content": format!("[Résumé automatique du contexte antérieur — {} messages compactés]\n{}", old_msgs.len(), crate::sandbox::truncate_chars(&summary, 7000))}),
+                            ];
+                            compacted.extend(keep_msgs);
+                            llm_messages = compacted;
+                            let _ = store.audit_add(
+                                Some(&run_id),
+                                Some(&session_id),
+                                "compaction",
+                                None,
+                                None,
+                                None,
+                                "ok",
+                                Some(&format!(
+                                    "Contexte compacté ({} messages, ~{} tokens)",
+                                    old_msgs.len(),
+                                    total_tokens
+                                )),
+                                None,
+                            );
+                            emit_agent(
+                                &app,
+                                "agent.compaction",
+                                json!({"runId": run_id, "sessionId": session_id, "messagesCompacted": old_msgs.len()}),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let max_steps = kv_i64(&store, "maxSteps", 30).clamp(1, 100);
     let mut steps_done: i64 = 0;
     let mut final_result: Option<String> = None;
@@ -923,11 +1053,13 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             let mut policy = store
                 .policy_get(&call.name)
                 .unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
-            if policy == "allow"
+            let purchase_forced = policy == "allow"
                 && purchase_guard
-                && looks_like_purchase(&call.name, &call.arguments)
-            {
+                && looks_like_purchase(&call.name, &call.arguments);
+            if purchase_forced {
                 policy = "ask".into();
+            } else if policy == "ask" && has_active_tool_grant(&app, &call.name).await {
+                policy = "allow".into();
             }
             let mut decision = "allowed";
             let mut allowed = true;
@@ -3254,6 +3386,38 @@ pub async fn handle_command(
                 json!({"tool": tool, "policy": if policy == "default" { crate::agent_tools::default_policy(tool) } else { policy }}),
             )
         })())),
+        "agent.grantTool" => Some(ok(async move {
+            let tool = input.get("tool").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if tool.is_empty() {
+                return Err("Outil manquant.".into());
+            }
+            let scope = input.get("scope").and_then(|v| v.as_str()).unwrap_or("session");
+            let expiry = match scope {
+                "hour" => Some(now_ms() + 3_600_000),
+                "session" => None,
+                _ => return Err("Portée invalide (session ou hour).".into()),
+            };
+            app.state::<AppState>().tool_grants.lock().await.insert(tool.clone(), expiry);
+            Ok(json!({"granted": true, "tool": tool, "scope": scope, "expiresAt": expiry}))
+        }.await)),
+        "agent.revokeGrants" => Some(ok(async move {
+            let tool = input.get("tool").and_then(|v| v.as_str());
+            let state = app.state::<AppState>();
+            let mut grants = state.tool_grants.lock().await;
+            if let Some(t) = tool.filter(|s| !s.is_empty()) {
+                grants.remove(t);
+            } else {
+                grants.clear();
+            }
+            Ok(json!({"revoked": true, "remaining": grants.len()}))
+        }.await)),
+        "agent.grants" => Some(ok(async move {
+            let state = app.state::<AppState>();
+            let grants = state.tool_grants.lock().await.clone();
+            let now = now_ms();
+            let items: Vec<Value> = grants.into_iter().filter(|(_, e)| e.map(|t| t > now).unwrap_or(true)).map(|(tool, exp)| json!({"tool": tool, "expiresAt": exp})).collect();
+            Ok(json!({"items": items}))
+        }.await)),
         "agent.settings" => Some(ok(Ok(settings_view(&store)))),
         "agent.settingsSet" => Some(ok((|| {
             let key = input.get("key").and_then(|v| v.as_str()).unwrap_or("");
@@ -3279,7 +3443,8 @@ pub async fn handle_command(
                 | "notifyPush"
                 | "notifyTelegram"
                 | "notifyWhatsapp"
-                | "autoBackup" => {
+                | "autoBackup"
+                | "contextCompaction" => {
                     let b = value.as_bool().unwrap_or(sval == "true");
                     store.kv_set(key, if b { "true" } else { "false" })?;
                 }
@@ -3323,6 +3488,13 @@ pub async fn handle_command(
                     store.kv_set(key, &n.to_string())?;
                 }
                 "blockedDomains" => {
+                    store.kv_set(key, sval.trim())?;
+                }
+                "contextMaxTokens" => {
+                    let n = value.as_i64().or_else(|| sval.parse().ok()).unwrap_or(24_000).clamp(4000, 200_000);
+                    store.kv_set(key, &n.to_string())?;
+                }
+                "utilityModel" => {
                     store.kv_set(key, sval.trim())?;
                 }
                 "assistantName" => {
@@ -3572,7 +3744,16 @@ pub async fn handle_command(
                     json!({"role": "system", "content": "Tu es un moteur d'idées proactif pour un agent personnel. Sois concret, varié et concis. Réponds uniquement en JSON valide."}),
                     json!({"role": "user", "content": prompt}),
                 ];
-                let (reply, _label, _model) = crate::agent_llm::chat_with_tools(&providers, None, None, None, &msgs, &[]).await?;
+                                let (upid, umodel) = utility_target(&store2);
+                let (reply, _label, _model) = crate::agent_llm::chat_with_tools(
+                    &providers,
+                    upid.as_deref(),
+                    umodel.as_deref(),
+                    None,
+                    &msgs,
+                    &[],
+                )
+                .await?;
                 let content = reply.content.trim();
                 let json_text = content
                     .strip_prefix("```json").or_else(|| content.strip_prefix("```"))

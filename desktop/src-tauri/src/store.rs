@@ -75,6 +75,8 @@ pub struct AppState {
         std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
     /// Metadata of pending agent approvals (tool, arguments, createdAt) for remote/mobile UI.
     pub approval_info: std::sync::Arc<tokio::sync::Mutex<HashMap<String, serde_json::Value>>>,
+    /// Scoped tool grants: tool name -> expiry timestamp (None = until app exit).
+    pub tool_grants: std::sync::Arc<tokio::sync::Mutex<HashMap<String, Option<i64>>>>,
     pub run_cancels:
         std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub agent: crate::agent_db::AgentStore,
@@ -217,6 +219,7 @@ impl AppState {
             pulls: tokio::sync::Mutex::new(HashMap::new()),
             approvals: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             approval_info: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            tool_grants: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             run_cancels: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             agent,
             started: std::time::Instant::now(),

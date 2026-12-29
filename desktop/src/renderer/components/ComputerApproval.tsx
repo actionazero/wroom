@@ -119,6 +119,14 @@ export function ComputerApprovalDialog() {
     setState((s) => (s.approval?.id === current.id ? { approval: null } : {}));
   };
 
+  const allowScoped = async (current: AgentApproval, scope: "session" | "hour") => {
+    setBusy(true);
+    await call("agent.grantTool", { tool: current.tool, scope }, { quiet: true }).catch(() => undefined);
+    await act("computer.resolveApproval", { id: current.id, allow: true });
+    setBusy(false);
+    setState((s) => (s.approval?.id === current.id ? { approval: null } : {}));
+  };
+
   const allowAlways = async (current: AgentApproval) => {
     setBusy(true);
     await call("agent.policySet", { tool: current.tool, policy: "allow" }, { quiet: true }).catch(() => undefined);
@@ -149,9 +157,17 @@ export function ComputerApprovalDialog() {
       footer={
         <>
           {isAgent && (
-            <Button variant="ghost" onClick={() => void allowAlways(approval)} disabled={busy} title={t("Autorise cet outil pour les prochaines exécutions de l'agent")}>
-              {t("Toujours autoriser cet outil")}
-            </Button>
+            <>
+              <Button variant="ghost" onClick={() => void allowScoped(approval, "session")} disabled={busy} title={t("Autoriser cet outil jusqu'à la fermeture de Wroom")}>
+                {t("Session")}
+              </Button>
+              <Button variant="ghost" onClick={() => void allowScoped(approval, "hour")} disabled={busy} title={t("Autoriser cet outil pendant 1 heure")}>
+                {t("1 heure")}
+              </Button>
+              <Button variant="ghost" onClick={() => void allowAlways(approval)} disabled={busy} title={t("Autorise cet outil pour les prochaines exécutions de l'agent")}>
+                {t("Toujours autoriser cet outil")}
+              </Button>
+            </>
           )}
           <span className="flex-1" />
           <Button variant="ghost" onClick={() => void decide(approval, false)} disabled={busy} data-autofocus>

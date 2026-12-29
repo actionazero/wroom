@@ -508,4 +508,12 @@ export default {
   "Vitesse de la voix (0.5–2.0)": "Voice speed (0.5–2.0)",
   "Voix espeak (optionnelle, ex. fr+f3)": "espeak voice (optional, e.g. fr+f3)",
   "Laissez vide pour utiliser la langue ; Piper utilise son propre modèle.": "Leave empty to use the language; Piper uses its own model.",
+  "Autoriser cet outil jusqu'à la fermeture de Wroom": "Allow this tool until Wroom closes",
+  "Autoriser cet outil pendant 1 heure": "Allow this tool for 1 hour",
+  "Session": "Session",
+  "Compactage automatique du contexte": "Automatic context compaction",
+  "Résume les anciens messages quand la conversation dépasse le seuil de tokens.": "Summarizes older messages when the conversation exceeds the token threshold.",
+  "Seuil de compactage (tokens)": "Compaction threshold (tokens)",
+  "Modèle utilitaire (réflexion, idées, compactage)": "Utility model (reflection, ideas, compaction)",
+  "Automatique": "Automatic",
 } satisfies Catalog;
