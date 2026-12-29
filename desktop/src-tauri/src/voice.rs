@@ -62,6 +62,16 @@ pub fn tts_binary() -> Option<&'static str> {
     None
 }
 
+/// Keeps the end of a long CLI log (where the actual error is) for user-facing error messages.
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.trim().chars().collect();
+    if chars.len() <= max_chars {
+        return chars.into_iter().collect();
+    }
+    let tail: String = chars[chars.len() - max_chars..].iter().collect();
+    format!("…{tail}")
+}
+
 pub fn recorder_binary() -> Option<&'static str> {
     for b in ["pw-record", "parecord", "arecord"] {
         if binary_available(b) {
@@ -286,12 +296,17 @@ pub async fn transcribe_file(
         .arg(&model)
         .arg("-f")
         .arg(file)
-        .args(["-nt", "-l", "auto"]);
+        .args(["-nt", "-l", "auto", "-np"]);
     let out = run_with_timeout(cmd, 180).await?;
     if !out.status.success() {
+        let detail = tail_chars(&String::from_utf8_lossy(&out.stderr), 700);
         return Err(format!(
             "{bin} a échoué : {}",
-            truncate_chars(&String::from_utf8_lossy(&out.stderr), 500)
+            if detail.trim().is_empty() {
+                "aucun détail fourni".to_string()
+            } else {
+                detail
+            }
         ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
@@ -383,8 +398,23 @@ pub async fn record_and_transcribe(
             }
         }
     }
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    // Finalize the WAV header and flush buffered audio: SIGINT lets pw-record/parecord/arecord
+    // close the file cleanly, whereas SIGKILL leaves an unfinalized header that whisper-cli rejects.
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        unsafe {
+            libc::kill(pid as i32, libc::SIGINT);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.start_kill();
+    }
+    let stopped = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    if stopped.is_err() {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    }
     if !wav.exists()
         || std::fs::metadata(&wav)
             .map(|m| m.len() < 200)
@@ -490,4 +520,20 @@ pub async fn download_piper(data_dir: &Path) -> Result<Value, String> {
     Ok(
         json!({"binary": venv_py.to_string_lossy(), "model": model.to_string_lossy(), "meta": meta.to_string_lossy()}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tail_chars_keeps_the_error_at_the_end() {
+        let log = format!(
+            "{}error: failed to read audio file 'rec.wav'",
+            "verbose log line\n".repeat(60)
+        );
+        let short = tail_chars(&log, 80);
+        assert!(short.starts_with('…'));
+        assert!(short.ends_with("failed to read audio file 'rec.wav'"));
+        assert_eq!(tail_chars("court", 80), "court");
+    }
 }

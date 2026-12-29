@@ -1,4 +1,4 @@
-# Plateforme agent (Wroom 0.9.0)
+# Plateforme agent (Wroom 0.9.1)
 
 Wroom embarque un agent personnel **local-first** : il planifie, appelle des outils,
 demande l'approbation de l'utilisateur pour les actions sensibles et journalise tout
@@ -129,6 +129,7 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 ## Voix continue
 - `voice.listen` accepte `vad: true` : détection de silence ~1 s après la parole (ou libération du micro après ~7 s sans parole) pour un tour de parole plus rapide en mode mains libres.
 - `voice.stopSpeak` coupe immédiatement la lecture Piper/espeak (barge-in depuis l'écran Agent en cliquant sur le bouton vocal).
+- Enregistrement : arrêt propre par SIGINT (finalise le header WAV et vide les tampons de `pw-record`/`parecord`/`arecord`) puis transcription `whisper-cli -np` ; en cas d'échec, le message affiche la fin du journal (cause réelle) plutôt que le début des logs verbeux.
 
 ## Audit
 Chaque exécution, appel d'outil et décision (politique, approbation, refus, timeout,
