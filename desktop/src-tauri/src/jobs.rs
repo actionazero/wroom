@@ -66,6 +66,11 @@ pub fn cmd_job_create(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -
     for _ in 0..repeat {
         db.next_job_seq += 1;
         let mut j = Job::new(db.next_job_seq, &kind, &mode, &prompt, &account_pref, reference_ids.clone(), if client_request_id.is_empty() { None } else { Some(client_request_id.clone()) }, None, None);
+        if kind == "video" {
+            j.video_duration_s = input.get("durationS").and_then(|v| v.as_i64());
+            j.video_resolution = get_opt_s(input, "resolution");
+            j.video_aspect = get_opt_s(input, "aspectRatio");
+        }
         let rev = db.bump();
         j.rev = rev;
         db.jobs.push(j.clone());
@@ -872,6 +877,17 @@ pub fn cmd_chat_read_text(db: &Db, input: &Value) -> Result<Value, CmdError> {
 
 // ---------------------------------------------------------------- extend chains
 
+fn extend_prompt(mode: &str, directive: &Option<String>) -> String {
+    if mode == "directive" {
+        if let Some(d) = directive.as_deref() {
+            if !d.trim().is_empty() {
+                return d.to_string();
+            }
+        }
+    }
+    "Continue naturellement la vidéo : même style, même sujet, mouvement fluide.".to_string()
+}
+
 pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
     let asset_id = get_s(input, "assetId");
     let asset = db.assets.iter().find(|a| a.id == asset_id).ok_or_else(|| CmdError::not_found("Không còn tệp này"))?.clone();
@@ -889,24 +905,31 @@ pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value)
             }
         }
     }
+    if !db.providers.iter().any(provider_can_video) {
+        return Err(CmdError::validation("Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs."));
+    }
+    let src_job = db.jobs.iter().find(|j| j.id == asset.job_id).cloned();
+    if src_job.as_ref().and_then(|j| j.remote_ref.as_ref()).is_none() {
+        return Err(CmdError::validation("Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter."));
+    }
     let now = now_ms();
     let chain_id = new_id("chn_", 12);
-    let owner_id = asset.source_owner_id.clone().or_else(|| db.accounts.iter().find(|a| a.alias == asset.account_alias.clone().unwrap_or_default()).map(|a| a.id.clone()));
     let max_steps = db.settings.extend_max_steps.clamp(1, 60);
+    let seg_s = crate::engine::chain_segment_seconds(&plan, asset.duration_ms);
     let rev = db.bump();
     let chain = ExtendChain {
         id: chain_id.clone(),
         site: Some(asset.site.clone()),
-        account_id: owner_id.clone(),
-        account_alias: asset.account_alias.clone(),
+        account_id: None,
+        account_alias: None,
         root_asset_id: asset.id.clone(),
-        mode,
-        directive,
+        mode: mode.clone(),
+        directive: directive.clone(),
         plan: plan.clone(),
         max_steps,
         steps_done: 0,
-        status: "waiting".into(),
-        reason: Some("Chưa có kết nối Muse".into()),
+        status: "running".into(),
+        reason: None,
         last_asset_id: Some(asset.id.clone()),
         last_duration_ms: asset.duration_ms,
         current_job_id: None,
@@ -916,27 +939,29 @@ pub fn cmd_extend_start(db: &mut Db, events: &mut Vec<EventItem>, input: &Value)
         rev,
     };
     db.chains.push(chain.clone());
-    emit(db, events, "chain", serde_json::to_value(&chain).unwrap_or(json!({})));
     db.next_job_seq += 1;
-    let prompt = format!("extend:{}", asset.id);
+    let prompt = extend_prompt(&mode, &directive);
     let mut j = Job::new(db.next_job_seq, "video", "reference", &prompt, "auto", vec![], Some(client_request_id), None, None);
     j.operation = "extend".into();
     j.chain_id = Some(chain_id.clone());
     j.step_index = Some(1);
-    j.bound_account_id = owner_id;
     j.source_asset_id = Some(asset.id.clone());
-    j.extend_mode = Some(chain.mode.clone());
-    j.directive = chain.directive.clone();
+    j.extend_mode = Some(mode);
+    j.directive = directive;
+    j.video_duration_s = Some(seg_s);
     let rev = db.bump();
     j.rev = rev;
     db.jobs.push(j.clone());
-    job_event(db, events, &j);
     {
         let c = db.chains.iter_mut().find(|c| c.id == chain_id).unwrap();
         c.current_job_id = Some(j.id.clone());
+        let rev = db.rev + 1;
+        c.rev = rev;
     }
+    job_event(db, events, &j);
+    let c = db.chains.iter().find(|c| c.id == chain_id).unwrap().clone();
+    emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
     emit_counts(db, events);
-    let c = db.chains.iter().find(|c| c.id == chain_id).unwrap();
     Ok(json!({"chain": c, "replayed": false}))
 }
 
@@ -963,30 +988,79 @@ pub fn cmd_chain_list(db: &Db) -> Result<Value, CmdError> {
 
 pub fn cmd_chain_cancel(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
+    let now = now_ms();
+    let mut current_job: Option<String> = None;
     let c = {
         let c = db.chains.iter_mut().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+        current_job = c.current_job_id.clone();
         c.status = "cancelled".into();
-        c.reason = Some("Đã dừng chuỗi".into());
-        c.updated_at = now_ms();
+        c.reason = None;
+        c.current_job_id = None;
+        c.updated_at = now;
         let rev = db.rev + 1;
         c.rev = rev;
         c.clone()
     };
+    if let Some(jid) = current_job {
+        if let Some(j) = db.jobs.iter_mut().find(|j| j.id == jid) {
+            if !is_job_terminal(&j.state) {
+                j.state = "cancelled".into();
+                j.completed_at = Some(now);
+                j.updated_at = now;
+                let jc = j.clone();
+                job_event(db, events, &jc);
+                emit_counts(db, events);
+            }
+        }
+    }
     emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
     Ok(serde_json::to_value(&c).unwrap_or(json!({})))
 }
 
 pub fn cmd_chain_continue(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "id");
+    if !db.providers.iter().any(provider_can_video) {
+        return Err(CmdError::validation("Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs."));
+    }
+    let chain = db.chains.iter().find(|c| c.id == id).cloned().ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
+    if chain.steps_done >= chain.max_steps || (chain.plan.kind == "steps" && chain.steps_done >= chain.plan.value) {
+        return Err(CmdError::validation("Cette chaîne est déjà terminée"));
+    }
+    let src_asset_id = chain.last_asset_id.clone().unwrap_or_else(|| chain.root_asset_id.clone());
+    let asset = db.assets.iter().find(|a| a.id == src_asset_id).ok_or_else(|| CmdError::not_found("Vidéo source introuvable."))?.clone();
+    let src_job = db.jobs.iter().find(|j| j.id == asset.job_id).cloned();
+    if src_job.as_ref().and_then(|j| j.remote_ref.as_ref()).is_none() {
+        return Err(CmdError::validation("Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter."));
+    }
+    let now = now_ms();
+    let next_step = chain.steps_done + 1;
+    let seg_s = crate::engine::chain_segment_seconds(&chain.plan, asset.duration_ms);
+    let prompt = extend_prompt(&chain.mode, &chain.directive);
+    db.next_job_seq += 1;
+    let mut j = Job::new(db.next_job_seq, "video", "reference", &prompt, "auto", vec![], Some(format!("chain:{}:{}:{}", chain.id, next_step, now)), None, None);
+    j.operation = "extend".into();
+    j.chain_id = Some(chain.id.clone());
+    j.step_index = Some(next_step);
+    j.source_asset_id = Some(asset.id.clone());
+    j.extend_mode = Some(chain.mode.clone());
+    j.directive = chain.directive.clone();
+    j.video_duration_s = Some(seg_s);
+    let rev = db.bump();
+    j.rev = rev;
+    db.jobs.push(j.clone());
     let c = {
-        let c = db.chains.iter_mut().find(|c| c.id == id).ok_or_else(|| CmdError::not_found("Không còn chuỗi này"))?;
-        c.status = "waiting".into();
-        c.updated_at = now_ms();
+        let c = db.chains.iter_mut().find(|c| c.id == id).unwrap();
+        c.status = "running".into();
+        c.reason = None;
+        c.current_job_id = Some(j.id.clone());
+        c.updated_at = now;
         let rev = db.rev + 1;
         c.rev = rev;
         c.clone()
     };
+    job_event(db, events, &j);
     emit(db, events, "chain", serde_json::to_value(&c).unwrap_or(json!({})));
+    emit_counts(db, events);
     Ok(serde_json::to_value(&c).unwrap_or(json!({})))
 }
 

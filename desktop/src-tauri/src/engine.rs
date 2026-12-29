@@ -269,22 +269,42 @@ pub async fn generate_image(p: &Provider, prompt: &str, refs: &[(String, Vec<u8>
 
 // ---------------------------------------------------------------- video
 
-pub async fn generate_video(p: &Provider, prompt: &str, refs: &[(String, Vec<u8>)], duration_s: i32) -> Result<Vec<u8>, String> {
+pub struct VideoRequest<'a> {
+    pub prompt: &'a str,
+    pub duration_s: i32,
+    pub resolution: &'a str,
+    pub aspect: &'a str,
+    pub refs: &'a [(String, Vec<u8>)],
+    pub task: Option<&'a str>,
+    pub previous_job_id: Option<&'a str>,
+}
+
+/// Submits a video generation (or extension) job and polls until the MP4 bytes are downloaded.
+/// Returns (video bytes, OpenRouter video job id).
+pub async fn generate_video(p: &Provider, req: &VideoRequest<'_>) -> Result<(Vec<u8>, String), String> {
     let base = norm_base(&p.base_url);
     let mut body = json!({
         "model": p.video_model,
-        "prompt": prompt,
-        "duration": duration_s,
-        "resolution": "720p",
-        "aspect_ratio": "16:9"
+        "prompt": req.prompt,
+        "duration": req.duration_s
     });
-    if let Some((mime, bytes)) = refs.first() {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        body["frame_images"] = json!([{
-            "type": "image_url",
-            "image_url": {"url": format!("data:{};base64,{}", mime, b64)},
-            "frame_type": "first_frame"
-        }]);
+    if let Some(task) = req.task {
+        body["task"] = json!(task);
+    }
+    if let Some(prev) = req.previous_job_id {
+        body["previous_job_id"] = json!(prev);
+    }
+    if req.task.is_none() {
+        body["resolution"] = json!(req.resolution);
+        body["aspect_ratio"] = json!(req.aspect);
+        if let Some((mime, bytes)) = req.refs.first() {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            body["frame_images"] = json!([{
+                "type": "image_url",
+                "image_url": {"url": format!("data:{};base64,{}", mime, b64)},
+                "frame_type": "first_frame"
+            }]);
+        }
     }
     let submit = http_timeout(60)
         .post(format!("{}/videos", base))
@@ -308,7 +328,7 @@ pub async fn generate_video(p: &Provider, prompt: &str, refs: &[(String, Vec<u8>
     if poll_url.starts_with('/') {
         poll_url = format!("https://openrouter.ai{}", poll_url);
     }
-    for _ in 0..150 {
+    for _ in 0..180 {
         tokio::time::sleep(Duration::from_secs(4)).await;
         let resp = http_timeout(30)
             .get(&poll_url)
@@ -322,21 +342,20 @@ pub async fn generate_video(p: &Provider, prompt: &str, refs: &[(String, Vec<u8>
             let content_url = format!("{}/videos/{}/content", base, job_id);
             let r = http_timeout(180).get(&content_url).bearer_auth(&p.api_key).send().await.map_err(|e| format!("Téléchargement de la vidéo impossible : {}", short(&e.to_string(), 140)))?;
             if !r.status().is_success() {
-                // fall back on the first unsigned url if present
                 if let Some(u) = s.get("unsigned_urls").and_then(|u| u.as_array()).and_then(|a| a.first()).and_then(|x| x.as_str()) {
                     let r2 = http_timeout(180).get(u).bearer_auth(&p.api_key).send().await.map_err(|e| format!("Téléchargement de la vidéo impossible : {}", short(&e.to_string(), 140)))?;
                     if !r2.status().is_success() {
                         return Err(format!("Téléchargement de la vidéo impossible ({})", r2.status().as_u16()));
                     }
                     let b = r2.bytes().await.map_err(|e| e.to_string())?;
-                    return Ok(b.to_vec());
+                    return Ok((b.to_vec(), job_id));
                 }
                 return Err(format!("Téléchargement de la vidéo impossible ({})", r.status().as_u16()));
             }
             let b = r.bytes().await.map_err(|e| format!("Téléchargement de la vidéo impossible : {}", short(&e.to_string(), 140)))?;
-            return Ok(b.to_vec());
+            return Ok((b.to_vec(), job_id));
         }
-        if status == "failed" || status == "cancelled" {
+        if status == "failed" || status == "cancelled" || status == "expired" {
             return Err(format!("{} : génération vidéo échouée — {}", p.label, err_text(&s)));
         }
     }
@@ -531,6 +550,82 @@ async fn build_chat_messages(app: &AppHandle, job: &Job) -> Vec<Value> {
     messages
 }
 
+async fn process_video(app: &AppHandle, paths: &AppPaths, job: &Job, providers: &[Provider]) -> Result<ProcessOutcome, String> {
+    let Some(p) = providers.iter().find(|p| provider_can_video(p)).cloned() else {
+        return Err("Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs.".into());
+    };
+    if job.operation == "extend" {
+        let (source_path, prev_job, prev_model) = {
+            let state = app.state::<AppState>();
+            let db = state.db.lock().await;
+            let src_id = job.source_asset_id.clone().unwrap_or_default();
+            let Some(asset) = db.assets.iter().find(|a| a.id == src_id) else {
+                return Err("Vidéo source introuvable.".into());
+            };
+            let src_job = db.jobs.iter().find(|j| j.id == asset.job_id).cloned();
+            (
+                asset.path.clone(),
+                src_job.as_ref().and_then(|j| j.remote_ref.clone()),
+                src_job.as_ref().and_then(|j| j.remote_model.clone()),
+            )
+        };
+        let Some(prev_id) = prev_job else {
+            return Err("Cette vidéo ne peut pas être étendue : elle n'a pas été générée via OpenRouter.".into());
+        };
+        let model = prev_model.unwrap_or_else(|| p.video_model.clone());
+        let mut p2 = p.clone();
+        p2.video_model = model.clone();
+        let duration = job.video_duration_s.unwrap_or(4).clamp(2, 30) as i32;
+        let prompt = if job.directive.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+            job.directive.clone().unwrap_or_default()
+        } else {
+            "Continue naturellement la vidéo : même style, même sujet, mouvement fluide.".to_string()
+        };
+        let (seg_bytes, new_job_id) = generate_video(
+            &p2,
+            &VideoRequest { prompt: &prompt, duration_s: duration, resolution: "720p", aspect: "16:9", refs: &[], task: Some("extend"), previous_job_id: Some(&prev_id) },
+        )
+        .await?;
+        let src_ms = probe_duration_ms(Path::new(&source_path));
+        let tmp_dir = paths.data_dir.join("tmp");
+        let _ = fs::create_dir_all(&tmp_dir);
+        let seg_path = tmp_dir.join(format!("seg-{}.mp4", job.id));
+        let out_path = tmp_dir.join(format!("ext-{}.mp4", job.id));
+        let _ = fs::write(&seg_path, &seg_bytes);
+        let seg_ms = probe_duration_ms(&seg_path);
+        let need_concat = match (src_ms, seg_ms) {
+            (Some(s), Some(g)) => g < s + (duration as i64) * 700 - 500,
+            _ => false,
+        };
+        let final_bytes = if need_concat {
+            match concat_videos(Path::new(&source_path), &seg_path, &out_path) {
+                Ok(()) => fs::read(&out_path).unwrap_or_else(|_| seg_bytes.clone()),
+                Err(e) => {
+                    let _ = fs::remove_file(&seg_path);
+                    let _ = fs::remove_file(&out_path);
+                    return Err(format!("Assemblage de la vidéo étendue impossible : {}", e));
+                }
+            }
+        } else {
+            seg_bytes.clone()
+        };
+        let _ = fs::remove_file(&seg_path);
+        let _ = fs::remove_file(&out_path);
+        return Ok(ProcessOutcome::Video { bytes: final_bytes, remote_job_id: new_job_id, remote_model: model });
+    }
+    let refs = if job.mode == "reference" { gather_refs(app, job).await } else { Vec::new() };
+    let duration = job.video_duration_s.unwrap_or(5).clamp(4, 30) as i32;
+    let resolution = job.video_resolution.clone().unwrap_or_else(|| "720p".into());
+    let aspect = job.video_aspect.clone().unwrap_or_else(|| "16:9".into());
+    let model = p.video_model.clone();
+    let (bytes, job_id) = generate_video(
+        &p,
+        &VideoRequest { prompt: &job.prompt, duration_s: duration, resolution: &resolution, aspect: &aspect, refs: &refs, task: None, previous_job_id: None },
+    )
+    .await?;
+    Ok(ProcessOutcome::Video { bytes, remote_job_id: job_id, remote_model: model })
+}
+
 async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<Provider>) {
     let result: Result<ProcessOutcome, String> = match job.kind.as_str() {
         "chat" => {
@@ -542,7 +637,7 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
         }
         "image" => {
             if job.operation == "extend" {
-                Err("L'extension vidéo n'est pas encore prise en charge.".into())
+                Err("L'extension d'image n'est pas prise en charge.".into())
             } else {
                 match providers.iter().find(|p| provider_can_image(p)) {
                     None => Err("Aucun fournisseur d'images configuré — ajoutez une clé OpenRouter dans Fournisseurs.".into()),
@@ -556,22 +651,7 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                 }
             }
         }
-        "video" => {
-            if job.operation == "extend" {
-                Err("L'extension vidéo n'est pas encore prise en charge.".into())
-            } else {
-                match providers.iter().find(|p| provider_can_video(p)) {
-                    None => Err("Aucun fournisseur vidéo configuré — ajoutez une clé OpenRouter dans Fournisseurs.".into()),
-                    Some(p) => {
-                        let refs = if job.mode == "reference" { gather_refs(&app, &job).await } else { Vec::new() };
-                        match generate_video(p, &job.prompt, &refs, 5).await {
-                            Ok(bytes) => Ok(ProcessOutcome::Video(bytes)),
-                            Err(e) => Err(e),
-                        }
-                    }
-                }
-            }
-        }
+        "video" => process_video(&app, &paths, &job, &providers).await,
         _ => Err("Type de tâche inconnu".into()),
     };
 
@@ -612,11 +692,13 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                 }
                 Err(e) => fail_job(&mut db, idx, &e, &mut events),
             },
-            Ok(ProcessOutcome::Video(bytes)) => match save_media(&mut db, &paths, &job, &bytes, "video") {
+            Ok(ProcessOutcome::Video { bytes, remote_job_id, remote_model }) => match save_media(&mut db, &paths, &job, &bytes, "video") {
                 Ok(asset) => {
                     db.jobs[idx].state = "completed".into();
                     db.jobs[idx].completed_at = Some(now);
                     db.jobs[idx].updated_at = now;
+                    db.jobs[idx].remote_ref = Some(remote_job_id);
+                    db.jobs[idx].remote_model = Some(remote_model);
                     let rev = db.rev + 1;
                     db.jobs[idx].rev = rev;
                     let jc = db.jobs[idx].clone();
@@ -624,6 +706,9 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                     emit(&mut db, &mut events, "job", serde_json::to_value(&jc).unwrap_or(json!({})));
                     emit(&mut db, &mut events, "asset", av);
                     emit_counts(&mut db, &mut events);
+                    if jc.operation == "extend" && jc.chain_id.is_some() {
+                        advance_chain(&mut db, &paths, &jc, &asset, &mut events);
+                    }
                 }
                 Err(e) => fail_job(&mut db, idx, &e, &mut events),
             },
@@ -639,7 +724,111 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
 enum ProcessOutcome {
     Chat(String),
     Image(Vec<u8>),
-    Video(Vec<u8>),
+    Video { bytes: Vec<u8>, remote_job_id: String, remote_model: String },
+}
+
+/// Concatenates the source clip and the extension segment with ffmpeg (H.264/AAC 720p).
+fn concat_videos(source: &Path, segment: &Path, out: &Path) -> Result<(), String> {
+    let run = |with_audio: bool| -> Result<(), String> {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-y", "-loglevel", "error", "-i"]).arg(source).arg("-i").arg(segment);
+        let filter = if with_audio {
+            "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24[v0];             [1:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24[v1];             [0:a]aresample=48000[a0];[1:a]aresample=48000[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"
+        } else {
+            "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24[v0];             [1:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24[v1];             [v0][v1]concat=n=2:v=1:a=0[v]"
+        };
+        cmd.args(["-filter_complex", filter, "-map", "[v]"]);
+        if with_audio {
+            cmd.args(["-map", "[a]"]);
+        }
+        cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]);
+        if with_audio {
+            cmd.args(["-c:a", "aac", "-b:a", "160k"]);
+        }
+        cmd.arg(out);
+        let status = cmd.status().map_err(|e| e.to_string())?;
+        if status.success() && out.exists() {
+            Ok(())
+        } else {
+            Err(format!("ffmpeg a échoué ({})", status))
+        }
+    };
+    run(true).or_else(|_| run(false))
+}
+
+fn chain_prompt(chain: &ExtendChain) -> String {
+    if chain.mode == "directive" {
+        if let Some(d) = chain.directive.as_deref() {
+            if !d.trim().is_empty() {
+                return d.to_string();
+            }
+        }
+    }
+    "Continue naturellement la vidéo : même style, même sujet, mouvement fluide.".to_string()
+}
+
+pub fn chain_segment_seconds(plan: &ChainPlan, current_duration_ms: Option<i64>) -> i64 {
+    if plan.kind == "target" {
+        let target_ms = plan.value * 1000;
+        let cur = current_duration_ms.unwrap_or(0);
+        let remaining = (target_ms - cur).max(0);
+        let s = (remaining + 999) / 1000;
+        s.clamp(4, 10)
+    } else {
+        4
+    }
+}
+
+fn advance_chain(db: &mut Db, paths: &AppPaths, job: &Job, asset: &Asset, events: &mut Vec<EventItem>) {
+    let Some(cid) = &job.chain_id else { return };
+    let Some(ci) = db.chains.iter().position(|c| &c.id == cid) else { return };
+    let now = now_ms();
+    let mut chain = db.chains[ci].clone();
+    let step = job.step_index.unwrap_or(chain.steps_done + 1);
+    chain.steps_done = chain.steps_done.max(step);
+    chain.last_asset_id = Some(asset.id.clone());
+    chain.last_duration_ms = asset.duration_ms.or(chain.last_duration_ms);
+    chain.updated_at = now;
+    let done = match chain.plan.kind.as_str() {
+        "target" => (asset.duration_ms.unwrap_or(0) as f64 / 1000.0) >= chain.plan.value as f64 || chain.steps_done >= chain.max_steps,
+        _ => chain.steps_done >= chain.plan.value || chain.steps_done >= chain.max_steps,
+    };
+    if done {
+        chain.status = "completed".into();
+        chain.reason = None;
+        chain.current_job_id = None;
+        let rev = db.bump();
+        chain.rev = rev;
+        db.chains[ci] = chain.clone();
+        emit(db, events, "chain", serde_json::to_value(&chain).unwrap_or(json!({})));
+        return;
+    }
+    let next_step = chain.steps_done + 1;
+    let seg_s = chain_segment_seconds(&chain.plan, asset.duration_ms);
+    let prompt = chain_prompt(&chain);
+    db.next_job_seq += 1;
+    let seq_no = db.next_job_seq;
+    let mut j = Job::new(seq_no, "video", "reference", &prompt, "auto", vec![], Some(format!("chain:{}:{}", chain.id, next_step)), None, None);
+    j.operation = "extend".into();
+    j.chain_id = Some(chain.id.clone());
+    j.step_index = Some(next_step);
+    j.source_asset_id = Some(asset.id.clone());
+    j.extend_mode = Some(chain.mode.clone());
+    j.directive = chain.directive.clone();
+    j.video_duration_s = Some(seg_s);
+    let rev = db.bump();
+    j.rev = rev;
+    chain.status = "running".into();
+    chain.reason = None;
+    chain.current_job_id = Some(j.id.clone());
+    chain.updated_at = now;
+    let revc = db.bump();
+    chain.rev = revc;
+    db.jobs.push(j.clone());
+    db.chains[ci] = chain.clone();
+    emit(db, events, "job", serde_json::to_value(&j).unwrap_or(json!({})));
+    emit(db, events, "chain", serde_json::to_value(&chain).unwrap_or(json!({})));
+    let _ = paths;
 }
 
 fn fail_job(db: &mut Db, idx: usize, message: &str, events: &mut Vec<EventItem>) {
@@ -666,6 +855,18 @@ fn fail_job(db: &mut Db, idx: usize, message: &str, events: &mut Vec<EventItem>)
         }
     }
     emit_counts(db, events);
+}
+
+fn probe_dimensions(path: &Path) -> (i64, i64) {
+    let out = match Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(path).output() {
+        Ok(o) => o,
+        Err(_) => return (0, 0),
+    };
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut parts = s.split(|c| c == ',' || c == 'x');
+    let w = parts.next().and_then(|x| x.trim().parse::<i64>().ok()).unwrap_or(0);
+    let h = parts.next().and_then(|x| x.trim().parse::<i64>().ok()).unwrap_or(0);
+    (w, h)
 }
 
 fn probe_duration_ms(path: &Path) -> Option<i64> {
@@ -722,7 +923,8 @@ fn save_media(db: &mut Db, paths: &AppPaths, job: &Job, bytes: &[u8], kind: &str
     let (width, height) = if kind == "image" {
         image::image_dimensions(&path).unwrap_or((0, 0))
     } else {
-        (0, 0)
+        let (w, h) = probe_dimensions(&path);
+        (w.max(0) as u32, h.max(0) as u32)
     };
     let duration_ms = if kind == "video" { probe_duration_ms(&path) } else { None };
     if kind == "video" {

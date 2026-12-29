@@ -32,6 +32,10 @@ export interface Draft {
   /** R10 — 0–REF_MAX_PER_JOB reference images, in the order they were added. */
   references: RefView[];
   repeat: number;
+  /** Options vidéo : durée (s), résolution, format. */
+  videoDuration: number;
+  videoResolution: string;
+  videoAspect: string;
   accountPref: string;
   /** rev 6 — Nơi tạo (only for video). */
   site: Site;
@@ -41,7 +45,7 @@ export interface Draft {
   focusTick: number;
 }
 
-let draft: Draft = { prompt: "", kind: "image", mode: "text", references: [], repeat: 1, accountPref: "auto", site: "muse", chatFiles: [], conversation: null, focusTick: 0 };
+let draft: Draft = { prompt: "", kind: "image", mode: "text", references: [], repeat: 1, videoDuration: 5, videoResolution: "720p", videoAspect: "16:9", accountPref: "auto", site: "muse", chatFiles: [], conversation: null, focusTick: 0 };
 const subs = new Set<() => void>();
 
 export function getDraft(): Draft {

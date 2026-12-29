@@ -427,7 +427,7 @@ export default {
   "lần": "étapes",
   "số giây": "nombre de secondes",
   "giây": "secondes",
-  "Tối đa {maxSteps} lần mỗi chuỗi · Dừng khi {provider} không kéo dài thêm": "Jusqu'à {maxSteps} {maxSteps|étape|étapes} par chaîne · Arrêtez-vous lorsque {provider} ne peut pas s'étendre davantage",
+  "Tối đa {maxSteps} lần mỗi chuỗi · Dừng khi {provider} không kéo dài thêm": "Jusqu'à {maxSteps} {maxSteps|étape|étapes} par chaîne.",
   "Chạy trên": "En cours",
   "Đăng nhập {provider}": "Connectez-vous à {provider}",
   "Độ dài do Muse quyết định. Không bảo đảm mối nối liền.": "Wroom détermine la longueur. Des transitions fluides ne sont pas garanties.",

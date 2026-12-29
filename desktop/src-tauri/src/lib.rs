@@ -3,6 +3,7 @@ mod commands;
 mod jobs;
 mod engine;
 mod models;
+mod secrets;
 mod staff;
 mod store;
 
@@ -44,7 +45,40 @@ fn not_found() -> Response<Cow<'static, [u8]>> {
     Response::builder().status(404).body(Cow::Borrowed(&b"not found"[..])).unwrap()
 }
 
+fn serve_bytes(bytes: Vec<u8>, mime: String, range: Option<&str>) -> Response<Cow<'static, [u8]>> {
+    let total = bytes.len();
+    if let Some(rest) = range.and_then(|r| r.strip_prefix("bytes=")) {
+        let (s, e) = rest.split_once('-').unwrap_or((rest, ""));
+        if let Ok(start) = s.trim().parse::<usize>() {
+            let end = if e.trim().is_empty() { total.saturating_sub(1) } else { e.trim().parse::<usize>().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1)) };
+            if start < total && start <= end {
+                let slice = bytes[start..=end].to_vec();
+                return Response::builder()
+                    .status(206)
+                    .header("Content-Type", mime)
+                    .header("Accept-Ranges", "bytes")
+                    .header("Content-Range", format!("bytes {}-{}/{}", start, end, total))
+                    .header("Content-Length", slice.len().to_string())
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(Cow::Owned(slice))
+                    .unwrap_or_else(|_| not_found());
+            }
+        }
+    }
+    Response::builder()
+        .status(200)
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", total.to_string())
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "private, max-age=3600")
+        .body(Cow::Owned(bytes))
+        .unwrap_or_else(|_| not_found())
+}
+
 fn media_protocol<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let is_head = request.method() == tauri::http::Method::HEAD;
     let uri = request.uri();
     let host = uri.host().unwrap_or("").to_string();
     let id = uri.path().trim_start_matches('/').to_string();
@@ -85,13 +119,21 @@ fn media_protocol<R: tauri::Runtime>(ctx: UriSchemeContext<'_, R>, request: Requ
                 };
                 drop(db);
                 return match result {
-                    Some((bytes, mime)) => Response::builder()
-                        .status(200)
-                        .header("Content-Type", mime)
-                        .header("Access-Control-Allow-Origin", "*")
-                        .header("Cache-Control", "private, max-age=3600")
-                        .body(Cow::Owned(bytes))
-                        .unwrap_or_else(|_| not_found()),
+                    Some((bytes, mime)) => {
+                        if is_head {
+                            let total = bytes.len();
+                            Response::builder()
+                                .status(200)
+                                .header("Content-Type", mime)
+                                .header("Accept-Ranges", "bytes")
+                                .header("Content-Length", total.to_string())
+                                .header("Access-Control-Allow-Origin", "*")
+                                .body(Cow::Borrowed(&b""[..]))
+                                .unwrap_or_else(|_| not_found())
+                        } else {
+                            serve_bytes(bytes, mime, range.as_deref())
+                        }
+                    }
                     None => not_found(),
                 };
             }

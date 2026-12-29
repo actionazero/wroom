@@ -450,7 +450,7 @@ export default {
   "lần": "steps",
   "số giây": "number of seconds",
   "giây": "seconds",
-  "Tối đa {maxSteps} lần mỗi chuỗi · Dừng khi {provider} không kéo dài thêm": "Up to {maxSteps} {maxSteps|step|steps} per chain · Stop when {provider} cannot extend further",
+  "Tối đa {maxSteps} lần mỗi chuỗi · Dừng khi {provider} không kéo dài thêm": "Up to {maxSteps} {maxSteps|step|steps} per chain.",
   "Chạy trên": "Run on",
   "Đăng nhập {provider}": "Sign in to {provider}",
   "Độ dài do Muse quyết định. Không bảo đảm mối nối liền.": "the provider determines the length. Seamless transitions are not guaranteed.",

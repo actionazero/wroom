@@ -317,9 +317,6 @@ export function Lightbox() {
   const ref = useFocusTrap(!!lb);
   const isTop = useLayer(!!lb);
   useOverlayPresence(!!lb, "side");
-  const accounts = useUi((s) => s.snap?.accounts);
-  const extendCaps = useUi((s) => s.snap?.capabilities);
-  const httpOn = useUi((s) => !!s.snap?.settings.bridgeHttpEnabled);
   const close = useCallback(() => setState({ lightbox: null }), []);
   const idx = lb ? lb.ids.indexOf(lb.assetId) : -1;
   const go = useCallback(
@@ -354,8 +351,7 @@ export function Lightbox() {
     return () => window.removeEventListener("keydown", on, true);
   }, [lb, go, close, confirmTrash, isTop]);
   if (!lb) return null;
-  const owner = asset?.sourceOwnerId ? accounts?.find((a) => a.id === asset.sourceOwnerId) ?? null : null;
-  const extend = asset?.site === "muse" ? museExtendEligibility(asset, owner, !!extendCaps?.["muse.video.extend"], { httpOn }) : null;
+  const extend = asset && asset.kind === "video" ? { ok: !asset.trashedAt && !asset.missing, reason: null as string | null, waitNote: null as string | null } : null;
   return createPortal(
     <div ref={ref} role="dialog" aria-modal="true" aria-label={t("Xem lớn")} className="fixed inset-0 z-50 flex bg-canvas/95 backdrop-blur-sm">
       {/* The stage takes focus on open so ← → Space work at once (AC-LIB-05); buttons keep their own Space/Enter. */}

@@ -65,14 +65,45 @@ pub struct AppState {
 impl AppState {
     pub fn load(paths: AppPaths) -> Self {
         paths.ensure();
-        let mut db = fs::read_to_string(&paths.db_file)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Db>(&s).ok())
+        // Migrate any legacy plain-text API keys from state.json into the OS keyring.
+        let raw_text = fs::read_to_string(&paths.db_file).ok();
+        let mut migrated = false;
+        let mut db = raw_text
+            .and_then(|raw| {
+                if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(arr) = v.get_mut("providers").and_then(|p| p.as_array_mut()) {
+                        for p in arr.iter_mut() {
+                            let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                            if let Some(obj) = p.as_object_mut() {
+                                if let Some(key) = obj.remove("apiKey").and_then(|k| k.as_str().map(|s| s.to_string())) {
+                                    if !key.is_empty() && !id.is_empty() {
+                                        let _ = crate::secrets::set_secret(&id, &key);
+                                        migrated = true;
+                                        let has = obj.entry("hasKey".to_string()).or_insert(serde_json::Value::Bool(false));
+                                        *has = serde_json::Value::Bool(true);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    serde_json::from_value::<Db>(v).ok()
+                } else {
+                    None
+                }
+            })
             .unwrap_or_else(|| {
                 let mut d = Db::new(AppPaths::default_library_dir());
                 d.rev = 1;
                 d
             });
+        if migrated {
+            for p in db.providers.iter_mut() {
+                if let Some(k) = crate::secrets::get_secret(&p.id) {
+                    p.api_key = k;
+                }
+            }
+            save_db(&paths, &db);
+        }
         if db.settings.library_dir.is_empty() {
             db.settings.library_dir = AppPaths::default_library_dir();
         }
@@ -81,6 +112,13 @@ impl AppState {
         }
         if seed_providers(&mut db) {
             save_db(&paths, &db);
+        }
+        for p in db.providers.iter_mut() {
+            if p.api_key.is_empty() {
+                if let Some(k) = crate::secrets::get_secret(&p.id) {
+                    p.api_key = k;
+                }
+            }
         }
         let _ = fs::create_dir_all(&db.settings.library_dir);
         AppState {
@@ -207,7 +245,7 @@ pub fn seed_providers(db: &mut Db) -> bool {
                 "https://openrouter.ai/api/v1",
                 "google/gemini-3.5-flash-lite",
                 "google/gemini-3.1-flash-image",
-                "x-ai/grok-imagine-video-1.5-lite",
+                "meta/muse-video-2",
             ),
             Provider::new("deepseek", "openai", "DeepSeek", "https://api.deepseek.com", "deepseek-flash", "", ""),
             Provider::new("nvidia", "openai", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "minimaxai/minimax-m3.1-flash", "", ""),
@@ -435,7 +473,7 @@ pub fn engine_status(db: &Db) -> Value {
             "results": [],
             "checking": false
         },
-        "secretStore": { "level": "plain", "backend": "file", "unreadable": 0 }
+        "secretStore": { "level": if crate::secrets::keyring_available() { "os" } else { "plain" }, "backend": crate::secrets::backend_name(), "unreadable": 0 }
     })
 }
 

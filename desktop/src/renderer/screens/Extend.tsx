@@ -123,7 +123,6 @@ function ChainActions({ chain, size = "sm" }: { chain: ExtendChain; size?: "sm" 
 
 /** S02/S04 chain card. */
 export function ChainCard({ chain, compact }: { chain: ExtendChain; compact?: boolean }) {
-  const account = useUi((s) => (chain.accountId ? s.snap?.accounts.find((a) => a.id === chain.accountId) ?? null : null));
   const thumb = chain.lastAssetId ?? chain.rootAssetId;
   return (
     <article className={cx("glass-card flex gap-4 rounded-lg", compact ? "p-3" : "p-4")} aria-label={t("Chuỗi kéo dài {chain} — {value}", { chain: chainStepText(chain), value: t(CHAIN_LABEL[chain.status]) })}>
@@ -137,7 +136,6 @@ export function ChainCard({ chain, compact }: { chain: ExtendChain; compact?: bo
       </button>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {!compact && <Avatar account={account} size={24} />}
           <span className="text-base font-medium text-ink">{t("Chuỗi kéo dài · {chain}", { chain: chainStepText(chain) })}</span>
           {chain.lastDurationMs !== null && <span className="font-mono text-sm text-ink-2">{formatSeconds(chain.lastDurationMs)}</span>}
           <Pill tone={CHAIN_TONE[chain.status]}>{t(CHAIN_LABEL[chain.status])}</Pill>
@@ -173,7 +171,7 @@ export function ExtendSheet() {
   // The fresh read wins once it is back; until then the opener's copy fills the form.
   const asset: Asset | null | undefined = fresh && fresh.id === assetId ? fresh.asset : seed ?? undefined;
   const isMuse = asset?.site === "muse";
-  const provider = isMuse ? "Muse" : "Vibes";
+  const provider = "Wroom";
   const maxSteps = isMuse ? MUSE_EXTEND_MAX_STEPS : vibesMaxSteps;
   const verified = !!caps?.[isMuse ? "muse.video.extend" : "vibes.video.extend"];
   const [mode, setMode] = useState<ExtendMode>("auto");
@@ -216,8 +214,8 @@ export function ExtendSheet() {
     setSteps(Math.min(isMuse ? MUSE_EXTEND_DEFAULT_STEPS : VIBES_EXTEND_DEFAULT_STEPS, maxSteps));
   }, [assetId, asset, isMuse, maxSteps]);
 
-  const owner = asset?.sourceOwnerId ? accounts.find((a) => a.id === asset.sourceOwnerId) ?? null : null;
-  const info = asset ? isMuse ? museExtendEligibility(asset, owner, verified, { httpOn }) : { ok: false, reason: t("Chức năng này không còn hỗ trợ"), waitNote: null } : null;
+  const owner: any = null;
+  const info = asset ? (asset.kind === "video" && !asset.trashedAt && !asset.missing ? { ok: true, reason: null as string | null, waitNote: null as string | null } : { ok: false, reason: t("Chỉ kéo dài được video"), waitNote: null }) : null;
   // The form appears once the source is read; then focus goes to the first segmented (screens §11.4).
   const formShown = !!info?.ok;
   // A parent effect runs after the Drawer's focus trap (child) has recorded the opener, so Esc still returns there.
@@ -225,18 +223,18 @@ export function ExtendSheet() {
     if (assetId && formShown) document.querySelector<HTMLElement>(t("[role=\"dialog\"][aria-label^=\"Kéo dài video\"] [data-autofocus]"))?.focus();
   }, [assetId, formShown]);
   const plan = planType === "steps" ? { type: "steps" as const, value: steps } : { type: "target" as const, value: target };
-  const error = isMuse ? validateMuseExtend({ mode, directive, plan }, maxSteps, asset?.durationMs ?? null) : validateExtend({ mode, directive, plan }, maxSteps);
-  const ownerNeedsLogin = owner ? isMuse ? ["needs_login", "new"].includes(owner.state) : ["needs_login", "logged_out"].includes(vibesStatus(owner.vibes)) : false;
+  const error = validateMuseExtend({ mode, directive, plan }, maxSteps, asset?.durationMs ?? null);
+  const ownerNeedsLogin = false;
 
   const submit = async () => {
     setTouched(true);
-    if (error || !info?.ok || !asset || asset.site !== "muse" || busy) return;
+    if (error || !info?.ok || !asset || busy) return;
     setBusy(true);
     try {
       const r = await act<{ chain: ExtendChain; replayed: boolean }>("extend.start", { assetId: asset.id, mode, directive: mode === "directive" ? directive : null, plan, clientRequestId: requestId.current });
       if (!r) return;
       close();
-      pushToast({ tone: "ok", title: r.replayed ? t("Chuỗi này đã được bắt đầu trước đó") : t("Đã bắt đầu chuỗi kéo dài"), body: owner ? t("Chạy trên {alias} · {value}", { alias: owner.alias, value: isMuse ? t("mỗi lần gửi có thể dùng hạn mức Muse") : t("mỗi lần dùng 1 lượt Vibes") }) : undefined, action: { label: t("Xem chuỗi"), run: () => openChain(r.chain.id) } }, 6000);
+      pushToast({ tone: "ok", title: r.replayed ? t("Chuỗi này đã được bắt đầu trước đó") : t("Đã bắt đầu chuỗi kéo dài"), action: { label: t("Xem chuỗi"), run: () => openChain(r.chain.id) } }, 6000);
     } finally {
       setBusy(false);
     }
@@ -248,7 +246,7 @@ export function ExtendSheet() {
     <Drawer
       open={!!assetId}
       onClose={close}
-      title={isMuse ? t("Kéo dài video Muse") : t("Kéo dài video")}
+      title={t("Kéo dài video")}
       width={floating ? 360 : 400}
       floating={floating}
       top
@@ -294,7 +292,7 @@ export function ExtendSheet() {
                 maxLength={EXTEND_DIRECTIVE_MAX + 200}
                 onChange={(e) => setDirective(e.target.value)}
                 rows={3}
-                placeholder={mode === "auto" ? isMuse ? t("Tiếp tục từ video nguồn") : t("Tự động: Vibes tự nối tiếp, không gửi mô tả") : t("Ví dụ: máy quay lùi dần, trời chuyển sang hoàng hôn")}
+                placeholder={mode === "auto" ? t("Tiếp tục từ video nguồn") : t("Ví dụ: máy quay lùi dần, trời chuyển sang hoàng hôn")}
                 className="w-full resize-none rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed"
               />
               <div className={cx("text-right font-mono text-xs", len > EXTEND_DIRECTIVE_MAX ? "text-danger-ink" : "text-ink-3")}>
@@ -315,12 +313,7 @@ export function ExtendSheet() {
               </p>
             )}
           </div>
-          <div className="flex items-center gap-2 text-sm text-ink">
-            <Avatar account={owner} size={24} />
-            <span>
-              {t("Chạy trên")}{" "}<b className="font-semibold">{owner?.alias}</b> · {isMuse ? t("mỗi lần gửi có thể dùng hạn mức Muse") : t("mỗi lần dùng 1 lượt Vibes")}
-            </span>
-          </div>
+          <p className="text-sm text-ink-2">{t("Étend la vidéo avec le fournisseur OpenRouter : chaque étape ajoute environ 4 secondes (ou complète la durée cible).")}</p>
           {info.waitNote && (
             <div className="flex flex-wrap items-center gap-2 rounded-[12px] bg-attention-soft px-3 py-2 text-sm text-ink" role="status">
               <span className="min-w-0 flex-1">{info.waitNote}</span>

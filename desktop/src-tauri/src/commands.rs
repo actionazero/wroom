@@ -609,9 +609,11 @@ fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) ->
         p.video_model = video_model;
         p.enabled = enabled;
         if let Some(k) = new_key {
+            crate::secrets::set_secret(&p.id, &k).map_err(CmdError::internal)?;
             p.api_key = k;
         }
         if clear_key {
+            crate::secrets::delete_secret(&p.id);
             p.api_key.clear();
         }
         p.state = "unknown".into();
@@ -626,7 +628,10 @@ fn cmd_provider_save(db: &mut Db, events: &mut Vec<EventItem>, input: &Value) ->
             id = new_id("prv_", 10);
         }
         let mut p = Provider::new(&id, &kind, &label, &base_url, &chat_model, &image_model, &video_model);
-        p.api_key = new_key.unwrap_or_default();
+        if let Some(k) = new_key {
+            crate::secrets::set_secret(&p.id, &k).map_err(CmdError::internal)?;
+            p.api_key = k;
+        }
         p.enabled = enabled;
         p.rev = rev;
         db.providers.push(p.clone());

@@ -261,6 +261,14 @@ pub struct Job {
     pub conversation_id: Option<String>,
     #[serde(default)]
     pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub video_duration_s: Option<i64>,
+    #[serde(default)]
+    pub video_resolution: Option<String>,
+    #[serde(default)]
+    pub video_aspect: Option<String>,
+    #[serde(default)]
+    pub remote_model: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub started_at: Option<i64>,
@@ -309,6 +317,10 @@ impl Job {
             outputs_truncated: false,
             conversation_id: if kind == "chat" { Some(format!("mc_{}", &uuid::Uuid::new_v4().simple().to_string()[..12])) } else { None },
             system_prompt: None,
+            video_duration_s: None,
+            video_resolution: None,
+            video_aspect: None,
+            remote_model: None,
             created_at: now,
             updated_at: now,
             started_at: None,
@@ -405,7 +417,8 @@ pub struct Provider {
     pub kind: String,
     pub label: String,
     pub base_url: String,
-    #[serde(default)]
+    /// Never written to state.json: the key lives in the OS keyring (Secret Service).
+    #[serde(skip)]
     pub api_key: String,
     #[serde(default)]
     pub chat_model: String,

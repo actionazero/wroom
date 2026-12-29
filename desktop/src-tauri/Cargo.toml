@@ -1,6 +1,6 @@
 [package]
 name = "wroom"
-version = "0.2.0"
+version = "0.2.1"
 description = "Wroom — AI agent bridge that works with Muse"
 authors = ["actionazero"]
 edition = "2021"
@@ -33,3 +33,4 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tokio-util = "0.7"
 reqwest = { version = "0.12", features = ["json"] }
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

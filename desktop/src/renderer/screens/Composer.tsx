@@ -1,4 +1,4 @@
-import { ArrowUp, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Paperclip, Sparkles, Users, Video, Wand2, X } from "lucide-react";
+import { ArrowUp, Clock, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasWorkingAccount } from "@shared/capabilities";
 import { CHAT_ATTACH_FILE_MAX, CHAT_ATTACH_MAX, CHAT_ATTACH_TOTAL_MAX, CHAT_PROMPT_MAX, validateChatPrompt } from "@shared/chat";
@@ -217,6 +217,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           repeat: d.repeat,
           clientRequestId: uid(),
           site,
+          ...(d.kind === "video" ? { durationS: d.videoDuration, resolution: d.videoResolution, aspectRatio: d.videoAspect } : {}),
         });
         setLastSent(sentPrompt);
         setDraft({ prompt: "" });
@@ -386,6 +387,43 @@ export function Composer({ centered = false }: { centered?: boolean }) {
                 </button>
               )}
             />
+          )}
+          {!chat && d.kind === "video" && (
+            <>
+              <Menu
+                label={t("Durée")}
+                width={150}
+                items={[4, 5, 6, 8, 10].map((n) => ({ label: `${n} s`, checked: d.videoDuration === n, onSelect: () => setDraft({ videoDuration: n }) }))}
+                trigger={(p) => (
+                  <button type="button" {...p} title={t("Durée de la vidéo")} className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8">
+                    <Clock className="size-4" aria-hidden />
+                    {d.videoDuration} s
+                  </button>
+                )}
+              />
+              <Menu
+                label={t("Résolution")}
+                width={150}
+                items={["480p", "720p", "1080p"].map((r) => ({ label: r, checked: d.videoResolution === r, onSelect: () => setDraft({ videoResolution: r }) }))}
+                trigger={(p) => (
+                  <button type="button" {...p} title={t("Résolution de la vidéo")} className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8">
+                    <Monitor className="size-4" aria-hidden />
+                    {d.videoResolution}
+                  </button>
+                )}
+              />
+              <Menu
+                label={t("Format")}
+                width={150}
+                items={["16:9", "9:16", "1:1"].map((a) => ({ label: a, checked: d.videoAspect === a, onSelect: () => setDraft({ videoAspect: a }) }))}
+                trigger={(p) => (
+                  <button type="button" {...p} title={t("Format de la vidéo")} className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8">
+                    <RectangleHorizontal className="size-4" aria-hidden />
+                    {d.videoAspect}
+                  </button>
+                )}
+              />
+            </>
           )}
           {!chat && (
             <Menu
