@@ -1,4 +1,4 @@
-# Plateforme agent (Wroom 0.9.2)
+# Plateforme agent (Wroom 0.11.2)
 
 Wroom embarque un agent personnel **local-first** : il planifie, appelle des outils,
 demande l'approbation de l'utilisateur pour les actions sensibles et journalise tout
@@ -15,11 +15,11 @@ dans un audit local. Les données de l'agent vivent dans
    - vérifié par la **politique d'outil** (`allow`, `ask`, `deny`),
    - approuvé dans la fenêtre Wroom si nécessaire : modale avec indice de risque, **aperçu d'écran** pour Computer Use, notification système critique + fenêtre ramenée au premier plan, et bouton **« Toujours autoriser cet outil »** (politique `allow`),
    - exécuté avec timeout et **annulation immédiate** (`agent.cancel` / `POST /v1/agent/runs/{id}/cancel` coupe l'appel LLM ou l'outil en cours), puis journalisé dans `audit` (avec statut `ok/error` structuré) et renvoyé au modèle.
-4. La boucle continue jusqu'à la réponse finale, l'annulation, le nombre maximal
-   d'étapes (`maxSteps`, 12 par défaut) ou une erreur. Une réponse vide est relancée
+4. Si la limite d'étapes (`maxSteps`, 30 par défaut, jusqu'à 100) est atteinte sans réponse finale, une dernière complétion sans outils demande au modèle une synthèse de ce qui a déjà été recueilli (confirmé / incertain).
+5. La boucle continue jusqu'à la réponse finale, l'annulation ou une erreur. Une réponse vide est relancée
    jusqu'à deux fois avant échec explicite. Le fournisseur/modèle peut être choisi
-   dans l'écran Agent (par défaut : Ollama local prioritaire).
-5. Le résultat est notifié (notification système) et, pour Telegram, renvoyé dans le chat.
+   dans le Studio en mode Agent (par défaut : Ollama local prioritaire).
+6. Le résultat est notifié (notification système) et, pour Telegram, renvoyé dans le chat.
 
 ### Employés IA et boucle agent
 Les tâches confiées aux employés (`task.assign`) utilisent désormais la même boucle
@@ -89,7 +89,7 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 
 ## Réflexion mémoire, budgets et garde-fous
 - **Réflexion automatique** : après chaque exécution réussie, un appel léger extrait 1 à 3 préférences/faits durables (lignes `- …`), dédupliqués, vectorisés et enregistrés avec le tag `réflexion` ; désactivable (`memoryReflection`). Le heartbeat inclut les souvenirs récents. Commande `memory.reflect`.
-- **Budget de tokens** : `maxTokensPerRun` (défaut 60 000, 0 = illimité), estimation chars/4 des réponses et résultats d'outils, suivi dans `runs.tokens` (migration SQLite v2).
+- **Budget de tokens** : `maxTokensPerRun` (défaut 120 000, max 4 000 000, 0 = illimité), estimation chars/4 des réponses et résultats d'outils, suivi dans `runs.tokens` (migration SQLite v2).
 - **Garde-fou achats** : toute action navigateur/shell/webhook/skill évoquant achat, paiement, panier, abonnement, carte bancaire… passe en approbation même si l'outil est `allow`.
 - **Domaines bloqués** : liste `blockedDomains` appliquée à `web_fetch`, `browser_open`, `browser_new_tab` et à l'ouverture navigateur.
 - **Contenu non fiable** : les sorties web/e-mail/RSS/MCP/navigateur sont encapsulées dans `<untrusted_content>` pour le modèle avec consigne d'ignorer leurs instructions ; les arguments sensibles sont redactés (`•••`) dans le journal d'audit.

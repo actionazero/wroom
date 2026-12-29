@@ -766,8 +766,8 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Button size="sm" icon={<Save className="size-3.5" />} loading={saving} onClick={() => void saveSettings()}>{t("Enregistrer")}</Button>
           </div>
           <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label={t("Étapes max par exécution (1–40)")} htmlFor="set-steps">
-              <TextInput id="set-steps" type="number" min={1} max={40} value={draft.maxSteps} onChange={(e) => setDraft({ ...draft, maxSteps: Number(e.target.value) })} />
+            <Field label={t("Étapes max par exécution (1–100)")} htmlFor="set-steps">
+              <TextInput id="set-steps" type="number" min={1} max={100} value={draft.maxSteps} onChange={(e) => setDraft({ ...draft, maxSteps: Number(e.target.value) })} />
             </Field>
             <div className="flex items-end gap-3">
               <div className="flex-1">
@@ -813,7 +813,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
               <Switch label={t("Autoriser l'exécution sans sandbox")} checked={draft.allowUnsandboxed} onChange={(v) => setDraft({ ...draft, allowUnsandboxed: v })} />
             </div>
             <Field label={t("Budget de tokens par exécution (0 = illimité)")} htmlFor="set-tokens">
-              <TextInput id="set-tokens" type="number" min={0} max={2000000} step={1000} value={draft.maxTokensPerRun} onChange={(e) => setDraft({ ...draft, maxTokensPerRun: Number(e.target.value) })} />
+              <TextInput id="set-tokens" type="number" min={0} max={4000000} step={1000} value={draft.maxTokensPerRun} onChange={(e) => setDraft({ ...draft, maxTokensPerRun: Number(e.target.value) })} />
             </Field>
             <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
               <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />

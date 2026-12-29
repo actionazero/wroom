@@ -446,4 +446,5 @@ export default {
   "Dictée activée — parlez, puis cliquez sur « Désactiver la dictée ».": "Dictée activée — parlez, puis cliquez sur « Désactiver la dictée ».",
   "Désactiver la dictée": "Désactiver la dictée",
   "Transcription…": "Transcription…",
+  "Étapes max par exécution (1–100)": "Étapes max par exécution (1–100)",
 } satisfies Catalog;

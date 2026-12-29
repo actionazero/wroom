@@ -211,6 +211,29 @@ CREATE TABLE IF NOT EXISTS ideas (
             }
             let _ = conn.execute_batch("PRAGMA user_version = 4;");
         }
+        // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
+        let limits_migrated: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv WHERE key='migration:agentLimitsV2'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if limits_migrated.is_none() {
+            let _ = conn.execute(
+                "UPDATE kv SET value='30' WHERE key='maxSteps' AND value='12'",
+                [],
+            );
+            let _ = conn.execute(
+                "UPDATE kv SET value='120000' WHERE key='maxTokensPerRun' AND value='60000'",
+                [],
+            );
+            let _ = conn.execute(
+                "INSERT INTO kv(key,value) VALUES('migration:agentLimitsV2','1') ON CONFLICT(key) DO UPDATE SET value='1'",
+                [],
+            );
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1469,6 +1492,25 @@ mod tests {
         assert_eq!(mem["text"], "nouveau");
         assert_eq!(mem["tags"], "tag2");
         assert!(mem["embedding"].is_array());
+        let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
+    }
+    #[test]
+    fn migrates_old_agent_step_and_token_defaults_once() {
+        let store = temp_store("limits-migration");
+        store.init().unwrap();
+        store.kv_set("maxSteps", "12").unwrap();
+        store.kv_set("maxTokensPerRun", "60000").unwrap();
+        let conn = store.conn().unwrap();
+        conn.execute("DELETE FROM kv WHERE key='migration:agentLimitsV2'", [])
+            .unwrap();
+        drop(conn);
+        store.init().unwrap();
+        assert_eq!(store.kv_get("maxSteps").as_deref(), Some("30"));
+        assert_eq!(store.kv_get("maxTokensPerRun").as_deref(), Some("120000"));
+        // A later deliberate choice of 12 is kept across restarts.
+        store.kv_set("maxSteps", "12").unwrap();
+        store.init().unwrap();
+        assert_eq!(store.kv_get("maxSteps").as_deref(), Some("12"));
         let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
     }
 }

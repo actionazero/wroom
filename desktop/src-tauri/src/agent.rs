@@ -65,7 +65,7 @@ pub fn inbound_secret(store: &AgentStore) -> String {
 
 pub fn settings_view(store: &AgentStore) -> Value {
     json!({
-        "maxSteps": kv_i64(store, "maxSteps", 12).clamp(1, 40),
+        "maxSteps": kv_i64(store, "maxSteps", 30).clamp(1, 100),
         "heartbeatEnabled": kv_bool(store, "heartbeatEnabled", false),
         "heartbeatIntervalMin": kv_i64(store, "heartbeatIntervalMin", 60).clamp(5, 1440),
         "heartbeatQuietStart": kv_str(store, "heartbeatQuietStart", "22:00"),
@@ -80,7 +80,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "allowPrivateNetwork": kv_bool(store, "allowPrivateNetwork", false),
         "retentionDays": kv_i64(store, "retentionDays", 90).clamp(0, 3650),
         "memoryReflection": kv_bool(store, "memoryReflection", true),
-        "maxTokensPerRun": kv_i64(store, "maxTokensPerRun", 60_000).clamp(0, 2_000_000),
+        "maxTokensPerRun": kv_i64(store, "maxTokensPerRun", 120_000).clamp(0, 4_000_000),
         "purchaseGuard": kv_bool(store, "purchaseGuard", true),
         "blockedDomains": kv_str(store, "blockedDomains", ""),
         "assistantName": kv_str(store, "assistantName", "Wroom"),
@@ -609,13 +609,13 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     llm_messages.insert(0, json!({"role": "system", "content": system}));
     llm_messages.push(json!({"role": "user", "content": goal}));
 
-    let max_steps = kv_i64(&store, "maxSteps", 12).clamp(1, 40);
+    let max_steps = kv_i64(&store, "maxSteps", 30).clamp(1, 100);
     let mut steps_done: i64 = 0;
     let mut final_result: Option<String> = None;
     let mut final_error: Option<String> = None;
     let mut cancelled = false;
     let mut empty_retries = 0u8;
-    let max_tokens = kv_i64(&store, "maxTokensPerRun", 60_000).clamp(0, 2_000_000);
+    let max_tokens = kv_i64(&store, "maxTokensPerRun", 120_000).clamp(0, 4_000_000);
     let mut tokens_used: i64 = 0;
     let purchase_guard = kv_bool(&store, "purchaseGuard", true);
 
@@ -885,6 +885,65 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         }
     }
 
+    // Soft landing when the step budget is exhausted: ask the model for a final answer using
+    // everything already gathered, without tools, instead of failing the whole run.
+    if !cancelled && final_result.is_none() && final_error.is_none() {
+        emit_agent(
+            &app,
+            "agent.status",
+            json!({"runId": run_id, "sessionId": session_id, "status": "thinking"}),
+        );
+        llm_messages.push(json!({
+            "role": "user",
+            "content": format!(
+                "Tu as atteint la limite d'étapes ({max_steps}). Réponds maintenant à l'utilisateur avec les informations déjà recueillies, sans appeler d'outils. Indique clairement ce qui est confirmé et ce qui reste incertain ou incomplet."
+            )
+        }));
+        let on_delta = |delta: &str| {
+            emit_agent(
+                &app,
+                "agent.delta",
+                json!({"runId": run_id, "sessionId": session_id, "delta": delta}),
+            );
+        };
+        let synthesis = tokio::select! {
+            r = crate::agent_llm::chat_with_tools_stream(&providers, provider_id.as_deref(), model.as_deref(), reasoning_effort.as_deref(), &llm_messages, &[], &on_delta) => Some(r),
+            _ = wait_cancelled(cancel_rx.clone()) => { cancelled = true; None },
+        };
+        match synthesis {
+            Some(Ok((r, _label, used_model))) if !r.content.trim().is_empty() => {
+                model = Some(used_model);
+                let content = r.content.trim().to_string();
+                tokens_used += estimate_tokens(&content);
+                let _ = store.message_add(
+                    &session_id,
+                    Some(&run_id),
+                    "assistant",
+                    &content,
+                    None,
+                    None,
+                    None,
+                );
+                let _ = store.session_touch(&session_id, Some(&goal));
+                emit_agent(
+                    &app,
+                    "agent.message",
+                    json!({"runId": run_id, "sessionId": session_id, "message": {"role": "assistant", "content": content}}),
+                );
+                let _ = store.run_update(
+                    &run_id,
+                    &[("model", json!(model)), ("tokens", json!(tokens_used))],
+                );
+                final_result = Some(content);
+            }
+            Some(Err(e)) => {
+                final_error = Some(format!(
+                    "Nombre maximal d'étapes atteint ({max_steps}) et synthèse finale impossible : {e}"
+                ));
+            }
+            _ => {}
+        }
+    }
     if !cancelled && final_result.is_none() && final_error.is_none() {
         final_error = Some(format!("Nombre maximal d'étapes atteint ({max_steps})."));
     }
@@ -1066,7 +1125,7 @@ pub async fn run_employee_loop(
     } else {
         messages.push(json!({"role": "system", "content": guidance}));
     }
-    let max_steps = kv_i64(&store, "maxSteps", 12).clamp(1, 40);
+    let max_steps = kv_i64(&store, "maxSteps", 30).clamp(1, 100);
     let effort_setting = kv_str(&store, "reasoningEffort", "auto");
     let reasoning_effort = if matches!(effort_setting.as_str(), "low" | "medium" | "high") {
         Some(effort_setting.as_str())
@@ -2572,8 +2631,8 @@ pub async fn handle_command(
                     let n = value
                         .as_i64()
                         .or_else(|| sval.parse().ok())
-                        .unwrap_or(12)
-                        .clamp(1, 40);
+                        .unwrap_or(30)
+                        .clamp(1, 100);
                     store.kv_set(key, &n.to_string())?;
                 }
                 "heartbeatEnabled"
@@ -2614,8 +2673,8 @@ pub async fn handle_command(
                     let n = value
                         .as_i64()
                         .or_else(|| sval.parse().ok())
-                        .unwrap_or(60_000)
-                        .clamp(0, 2_000_000);
+                        .unwrap_or(120_000)
+                        .clamp(0, 4_000_000);
                     store.kv_set(key, &n.to_string())?;
                 }
                 "blockedDomains" => {
@@ -3540,5 +3599,17 @@ mod safety_tests {
     fn estimates_tokens() {
         assert!(estimate_tokens("bonjour") >= 1);
         assert!(estimate_tokens(&"a".repeat(400)) >= 100);
+    }
+    #[test]
+    fn agent_defaults_allow_long_runs() {
+        let base =
+            std::env::temp_dir().join(format!("wroom-agent-defaults-{}", std::process::id()));
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let v = settings_view(&store);
+        assert_eq!(v["maxSteps"], 30);
+        assert_eq!(v["maxTokensPerRun"], 120_000);
+        assert_eq!(v["reasoningEffort"], "auto");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
