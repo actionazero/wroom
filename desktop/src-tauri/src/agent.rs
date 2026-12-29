@@ -117,6 +117,7 @@ pub fn is_untrusted_tool(name: &str) -> bool {
             | "browser_open"
             | "browser_screenshot"
             | "browser_snapshot"
+            | "browser_downloads"
             | "email_read"
             | "email_list"
             | "rss_latest"

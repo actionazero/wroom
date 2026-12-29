@@ -1,4 +1,4 @@
-# Wroom 0.18.0
+# Wroom 0.19.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Téléchargements navigateur 0.19.0** : téléchargements redirigés vers `~/.local/share/wroom/downloads`, outil `browser_downloads` listant les fichiers et mettant automatiquement en **quarantaine** les extensions dangereuses (exe, bat, cmd, ps1, sh, run, AppImage, jar, desktop, msi, dll, vbs, js, py…), contenu traité comme non fiable.
 - **Navigateur — pause prise en main 0.18.0** : bouton **« Mettre en pause (prise en main) » / « Reprendre l'agent »** dans Connecteurs, commandes `browser.pause`/`browser.resume`, blocage des actions agent pendant la pause (les captures PWA restent disponibles), statut `paused`.
 - **Presets créatifs 0.17.0** : nouvelles suggestions Studio prêtes à l'emploi — **photo produit packshot**, **essai virtuel vêtement** (avec image de référence), **portrait studio**, **mini-film 3 scènes** (vidéo multi-scènes jusqu'à 30 s selon modèle).
 - **Espaces collaboratifs 0.16.0** : partage en **édition** (`space.share {editable:true}`), jeton d'édition `edit_token` (migration SQLite v7), endpoint `POST /v1/spaces/share/{token}` authentifié par jeton d'édition pour modifier HTML/titre/état, persistance collaborative de l'état depuis la page partagée (`window.wroomSpace.save` → API), révocation des deux jetons par `space.unshare`, UI « Partager en édition » et pastille de statut.
@@ -107,9 +108,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.18.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.18.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.18.0-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.19.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.19.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.19.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

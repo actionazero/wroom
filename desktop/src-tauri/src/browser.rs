@@ -296,6 +296,33 @@ pub async fn start_full(
         "Chromium introuvable : installez chromium (pacman -S chromium).".to_string()
     })?;
     std::fs::create_dir_all(&profile).map_err(|e| format!("Profil navigateur : {e}"))?;
+    // Send browser downloads to a dedicated Wroom folder so they can be inspected/quarantined.
+    let downloads_dir = data_dir.join("downloads");
+    let _ = std::fs::create_dir_all(&downloads_dir);
+    let prefs_dir = profile.join("Default");
+    let _ = std::fs::create_dir_all(&prefs_dir);
+    let prefs_path = prefs_dir.join("Preferences");
+    let mut prefs: Value = std::fs::read_to_string(&prefs_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    if let Some(obj) = prefs.as_object_mut() {
+        let dl = obj
+            .entry("download".to_string())
+            .or_insert_with(|| json!({}));
+        if let Some(dlo) = dl.as_object_mut() {
+            dlo.insert(
+                "default_directory".into(),
+                json!(downloads_dir.to_string_lossy()),
+            );
+            dlo.insert("prompt_for_download".into(), json!(false));
+            dlo.insert("directory_upgrade".into(), json!(true));
+        }
+    }
+    let _ = std::fs::write(
+        &prefs_path,
+        serde_json::to_string(&prefs).unwrap_or_default(),
+    );
     let mut cmd = tokio::process::Command::new(bin);
     if !wants_visible {
         cmd.args([
@@ -684,6 +711,75 @@ pub async fn screenshot(data_dir: &Path, requested: Option<&str>) -> Result<Valu
     std::fs::write(&path, bytes).map_err(|e| format!("Écriture capture : {e}"))?;
     Ok(
         json!({"path": path.to_string_lossy().to_string(), "message": format!("Capture navigateur enregistrée : {}", path.to_string_lossy())}),
+    )
+}
+
+/// Lists browser downloads and moves potentially dangerous files to downloads/quarantine.
+pub async fn downloads(data_dir: &Path) -> Result<Value, String> {
+    let dir = data_dir.join("downloads");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Dossier téléchargements : {e}"))?;
+    let quarantine = dir.join("quarantine");
+    let mut items = Vec::new();
+    let mut quarantined = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.ends_with(".crdownload") || name.ends_with(".part") {
+                continue;
+            }
+            let meta = e.metadata().ok();
+            let ext = p
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let dangerous = matches!(
+                ext.as_str(),
+                "exe"
+                    | "bat"
+                    | "cmd"
+                    | "ps1"
+                    | "sh"
+                    | "run"
+                    | "appimage"
+                    | "jar"
+                    | "desktop"
+                    | "scr"
+                    | "msi"
+                    | "dll"
+                    | "vbs"
+                    | "js"
+                    | "py"
+            );
+            let mut is_quarantined = false;
+            if dangerous {
+                let _ = std::fs::create_dir_all(&quarantine);
+                if std::fs::rename(&p, quarantine.join(&name)).is_ok() {
+                    is_quarantined = true;
+                    quarantined += 1;
+                }
+            }
+            items.push(json!({
+                "name": name,
+                "bytes": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                "modifiedAt": meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0),
+                "quarantined": is_quarantined,
+                "dangerous": dangerous
+            }));
+        }
+    }
+    items.sort_by(|a, b| {
+        b["modifiedAt"]
+            .as_i64()
+            .unwrap_or(0)
+            .cmp(&a["modifiedAt"].as_i64().unwrap_or(0))
+    });
+    Ok(
+        json!({"dir": dir.to_string_lossy(), "quarantineDir": quarantine.to_string_lossy(), "items": items, "quarantined": quarantined}),
     )
 }
 
