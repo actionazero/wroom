@@ -4629,16 +4629,22 @@ pub async fn handle_command(
             let piper = store.kv_get("voicePiperModel");
             let rate = kv_str(&store, "voiceRate", "1.0").parse::<f64>().unwrap_or(1.0);
             let voice_name = store.kv_get("voiceName");
-            Some(ok(crate::voice::speak(
+            let barge_in = input
+                .get("bargeIn")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let whisper_model = store.kv_get("voiceModelPath");
+            Some(ok(crate::voice::speak_ex(
                 text,
                 &lang,
                 piper.as_deref(),
                 Some(&data_dir),
                 rate,
                 voice_name.as_deref(),
+                barge_in,
+                whisper_model.as_deref(),
             )
-            .await
-            .map(|m| json!({"message": m}))))
+            .await))
         }
         "voice.stopSpeak" => {
             crate::voice::stop_speaking();

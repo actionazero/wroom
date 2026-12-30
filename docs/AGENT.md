@@ -181,6 +181,13 @@ Les en-têtes HTTP (jetons) sont stockés dans le trousseau.
 - **Transcription** : `whisper-cli` (paquet `whisper-cpp`) + modèle ggml
   (`~/.local/share/wroom/models/whisper/ggml-base.bin` par défaut ou chemin configuré).
 - **Synthèse** : `espeak-ng` (voix `fr`/`en`) ou `piper` avec un modèle `.onnx`.
+- **Temps réel et barge-in (0.24.0)** : la réponse est découpée en phrases et synthétisée/lue
+  phrase par phrase (première audio plus rapide, arrêt propre entre phrases). En mode vocal,
+  `voice.speak { bargeIn: true }` lance en parallèle une écoute continue (VAD + whisper) ;
+  un transcript qui n'est pas l'écho du texte lu (`transcript_is_echo`) déclenche
+  `stop_speaking()` et est renvoyé dans `userText`, que l'UI envoie immédiatement à l'agent.
+  La réponse JSON expose `interrupted`, `userText`, `bargeInAvailable` et `sentences`.
+  L'avatar du mode Agent anime écoute, réflexion et parole (barres audio) avec libellé accessible.
 - **Enregistrement** : `pw-record` (PipeWire), `parecord` ou `arecord` — bouton
   « Dicter 5 s » dans l'Agent et l'écran Connecteurs.
 

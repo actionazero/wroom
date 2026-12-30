@@ -821,6 +821,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           <Pill tone={voice?.ttsBinary ? "ok" : "neutral"}>{`TTS: ${voice?.ttsBinary ?? "absent"}`}</Pill>
           <Pill tone={voice?.canSpeakPiper ? "ok" : "neutral"}>{voice?.canSpeakPiper ? t("voix neuronale Piper prête") : "Piper: absent"}</Pill>
           <Pill tone={voice?.recorderBinary ? "ok" : "neutral"}>{`micro: ${voice?.recorderBinary ?? "absent"}`}</Pill>
+          <Pill tone={voice?.bargeInAvailable ? "ok" : "neutral"}>{voice?.bargeInAvailable ? t("barge-in prêt (micro + whisper)") : t("barge-in indisponible (micro/whisper)")}</Pill>
         </div>
         {!voice?.modelPath && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-3">

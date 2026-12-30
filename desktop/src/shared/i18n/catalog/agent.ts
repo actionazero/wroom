@@ -572,4 +572,12 @@ export default {
   "Méthodes refusées par le proxy egress (TRACE et TRACK sont toujours bloquées).": "Methods refused by the egress proxy (TRACE and TRACK are always blocked).",
   "Proxy egress local": "Local egress proxy",
   "Toutes les requêtes sortantes de l'agent (navigateur, web_fetch, connecteurs, MCP distant, shell réseau) passent par ce proxy local avec règles de domaines/méthodes, DNS pinning et journal d'audit (Activité, type egress).": "All outbound agent requests (browser, web_fetch, connectors, remote MCP, network shell) go through this local proxy with domain/method rules, DNS pinning and audit logging (Activity, egress kind).",
+  "Parlez pour interrompre": "Speak to interrupt",
+  "Je parle — parlez pour m'interrompre": "Speaking — speak to interrupt me",
+  "À l'écoute…": "Listening…",
+  "Je réfléchis…": "Thinking…",
+  "Prêt": "Ready",
+  "barge-in prêt (micro + whisper)": "barge-in ready (mic + whisper)",
+  "barge-in indisponible (micro/whisper)": "barge-in unavailable (mic/whisper)",
+  "Conversation vocale continue : détection de silence, envoi à l'agent, lecture phrase par phrase, barge-in automatique (parlez pour interrompre) puis réécoute.": "Continuous voice conversation: silence detection, send to agent, phrase-by-phrase playback, automatic barge-in (speak to interrupt), then listen again.",
 } satisfies Catalog;

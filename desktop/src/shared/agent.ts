@@ -228,6 +228,7 @@ export interface VoiceStatus {
   canTranscribe: boolean;
   canRecord: boolean;
   canSpeak: boolean;
+  bargeInAvailable?: boolean;
 }
 
 export interface AgentEvent {

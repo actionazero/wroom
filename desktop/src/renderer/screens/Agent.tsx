@@ -24,22 +24,75 @@ const SUGGESTIONS = [
 
 type AvatarMood = "idle" | "listening" | "thinking" | "speaking";
 
-function ExpressiveAvatar({ mood, size = 32 }: { mood: AvatarMood; size?: number }) {
+function ExpressiveAvatar({ mood, size = 32, label }: { mood: AvatarMood; size?: number; label?: string }) {
   const ring =
     mood === "listening"
-      ? "bg-emerald-400/40"
+      ? "bg-emerald-400/45"
       : mood === "speaking"
-        ? "bg-accent/40"
+        ? "bg-accent/45"
         : mood === "thinking"
-          ? "bg-amber-400/40"
+          ? "bg-amber-400/45"
           : "";
-  const badge = mood === "listening" ? "🎧" : mood === "speaking" ? "🔊" : mood === "thinking" ? "💭" : "";
+  const badge =
+    mood === "listening" ? (
+      <Mic className="size-2.5" aria-hidden />
+    ) : mood === "speaking" ? (
+      <Volume2 className="size-2.5" aria-hidden />
+    ) : mood === "thinking" ? (
+      <Sparkles className="size-2.5" aria-hidden />
+    ) : null;
+  const badgeClass =
+    mood === "listening"
+      ? "bg-emerald-500 text-white"
+      : mood === "speaking"
+        ? "bg-accent text-white"
+        : "bg-amber-500 text-white";
   return (
-    <span className="relative inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }} aria-label={mood}>
-      {mood !== "idle" && <span className={cx("absolute inset-0 animate-ping rounded-[10px] opacity-60", ring)} aria-hidden />}
-      <img src={logo} alt="" width={size} height={size} className={cx("relative rounded-[9px]", mood === "speaking" && "animate-pulse")} />
+    <span
+      className="relative inline-flex shrink-0 items-center justify-center"
+      style={{ width: size, height: size }}
+      role="img"
+      aria-label={label ?? mood}
+      data-mood={mood}
+    >
+      {mood === "listening" && (
+        <>
+          <span className={cx("pointer-events-none absolute inset-0 animate-listen-ring rounded-[12px] border-2 border-emerald-400/50", ring)} aria-hidden />
+          <span className={cx("pointer-events-none absolute inset-0 animate-listen-ring rounded-[12px] border-2 border-emerald-400/35", ring)} style={{ animationDelay: "0.55s" }} aria-hidden />
+        </>
+      )}
+      {mood === "thinking" && (
+        <span className="pointer-events-none absolute -inset-0.5 animate-spin-slow rounded-[12px] border-2 border-dashed border-amber-400/70" aria-hidden />
+      )}
+      {mood === "speaking" && (
+        <span className={cx("pointer-events-none absolute -inset-0.5 animate-breathe rounded-[12px] opacity-70 blur-[6px]", ring)} aria-hidden />
+      )}
+      <img
+        src={logo}
+        alt=""
+        width={size}
+        height={size}
+        draggable={false}
+        className={cx(
+          "relative rounded-[9px] transition-transform duration-300",
+          mood === "speaking" && "scale-[1.04] animate-breathe",
+          mood === "listening" && "-rotate-1",
+          mood === "thinking" && "rotate-1",
+        )}
+      />
+      {mood === "speaking" && (
+        <span className="absolute -bottom-1 left-1/2 flex h-2.5 -translate-x-1/2 items-end gap-[2px] rounded-full bg-surface/90 px-1 py-0.5 shadow-sm ring-1 ring-line" aria-hidden>
+          {[0, 1, 2, 3, 4].map((i) => (
+            <span
+              key={i}
+              className="w-[2px] origin-bottom animate-talk rounded-full bg-accent"
+              style={{ height: `${[6, 10, 8, 11, 7][i]}px`, animationDelay: `${i * 0.11}s` }}
+            />
+          ))}
+        </span>
+      )}
       {badge && (
-        <span className="absolute -bottom-1 -right-1 rounded-full bg-surface px-1 text-[10px] leading-4 shadow-sm ring-1 ring-line" aria-hidden>
+        <span className={cx("absolute -bottom-1 -right-1 flex size-4 items-center justify-center rounded-full shadow-sm ring-2 ring-surface", badgeClass)} aria-hidden>
           {badge}
         </span>
       )}
@@ -337,12 +390,22 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
         const text = latest.result;
         void (async () => {
           setSpeaking(true);
+          let bargedText = "";
           try {
-            await call("voice.speak", { text: text.slice(0, 1200) }, { quiet: true });
+            const r = await call<{ message?: string; interrupted?: boolean; userText?: string | null }>(
+              "voice.speak",
+              { text: text.slice(0, 1200), bargeIn: true },
+              { quiet: true },
+            );
+            if (voiceModeRef.current && r?.userText && r.userText.trim()) bargedText = r.userText.trim();
           } catch (e) {
             pushToast({ tone: "danger", title: (e as Error).message }, 5000);
           } finally {
             setSpeaking(false);
+          }
+          if (bargedText) {
+            const sent = await sendRef.current(bargedText);
+            if (sent) return;
           }
           if (voiceModeRef.current) {
             await new Promise((r) => setTimeout(r, 250));
@@ -468,6 +531,14 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   };
 
   const avatarMood: AvatarMood = speaking ? "speaking" : listening ? "listening" : statusLine ? "thinking" : "idle";
+  const avatarLabel =
+    avatarMood === "speaking"
+      ? t("Je parle — parlez pour m'interrompre")
+      : avatarMood === "listening"
+        ? t("À l'écoute…")
+        : avatarMood === "thinking"
+          ? t("Je réfléchis…")
+          : t("Prêt");
   const actions = (
     <>
       <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshSessions().then((items) => { if (sessionId) void loadSession(sessionId); else if (items[0]) setSessionId(items[0].id); })}>
@@ -490,11 +561,17 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                   type="button"
                   onClick={toggleVoiceMode}
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 disabled:opacity-50 ${voiceMode ? "bg-accent/15 font-medium text-accent-ink" : "bg-ink/5 text-ink-2 hover:text-ink"}`}
-                  title={t("Conversation vocale continue : détection de silence, envoi à l'agent, lecture de la réponse (interruptible) puis réécoute automatique.")}
+                  title={t("Conversation vocale continue : détection de silence, envoi à l'agent, lecture phrase par phrase, barge-in automatique (parlez pour interrompre) puis réécoute.")}
                 >
                   <Volume2 className="size-3.5" aria-hidden />
                   {voiceMode ? (speaking ? t("Lecture… (cliquer pour couper)") : listening ? t("Écoute…") : t("Mode vocal actif")) : t("Mode vocal")}
                 </button>
+                {voiceMode && speaking && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+                    <Mic className="size-3" aria-hidden />
+                    {t("Parlez pour interrompre")}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => void toggleDictate()}
@@ -555,7 +632,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
       {embedded ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <ExpressiveAvatar mood={avatarMood} size={28} />
+            <ExpressiveAvatar mood={avatarMood} size={28} label={avatarLabel} />
             <h1 className="shrink-0 text-md font-semibold text-ink">{t("Agent")}</h1>
             <span className="hidden truncate text-xs text-ink-3 lg:inline">{t("Outils, mémoire, navigateur, connecteurs et approbations.")}</span>
           </div>
@@ -656,7 +733,10 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="scroll-area min-h-0 flex-1 overflow-y-auto px-5 py-4">
               {!hasConversation ? (
                 <div className="flex h-full flex-col items-center justify-center text-center">
-                  <div className="flex size-16 items-center justify-center rounded-2xl bg-ink/5"><ExpressiveAvatar mood={avatarMood} size={52} /></div>
+                  <div className="flex flex-col items-center gap-2">
+                    <div className="flex size-16 items-center justify-center rounded-2xl bg-ink/5"><ExpressiveAvatar mood={avatarMood} size={52} label={avatarLabel} /></div>
+                    <span className="text-xs font-medium text-ink-3" data-testid="avatar-status">{avatarLabel}</span>
+                  </div>
                   <h2 className="mt-3 text-lg font-semibold text-ink">{t("Que voulez-vous accomplir ?")}</h2>
                   <p className="mt-1 max-w-xl text-sm text-ink-2">{t("Décrivez un objectif : Wroom planifie, utilise ses outils et vous montre chaque étape. Les actions sensibles attendent votre approbation.")}</p>
                   <div className="mt-4 grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-2">

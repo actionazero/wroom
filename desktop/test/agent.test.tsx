@@ -9,7 +9,7 @@ import { setState } from "../src/renderer/lib/store";
 import type { Snapshot } from "@shared/types";
 import { Composer } from "../src/renderer/screens/Composer";
 import { getDraft, setDraft } from "../src/renderer/lib/composer";
-import { registerAgentSend } from "../src/renderer/lib/agentBridge";
+import { registerAgentSend, rememberAgentSession } from "../src/renderer/lib/agentBridge";
 
 function setInvoke(fn: (command: string, input: Record<string, unknown>) => Promise<unknown>): Mock {
   const mock = vi.fn(fn);
@@ -54,6 +54,49 @@ describe("Agent dictation toggle", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Désactiver la dictée" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("voice.recordStop", {}));
     await waitFor(() => expect(screen.getByPlaceholderText(/Décrivez votre objectif/)).toHaveValue("bonjour tout le monde"));
+  });
+});
+
+describe("Agent voice barge-in", () => {
+  it("sends the interrupting utterance immediately when voice.speak reports barge-in", async () => {
+    const { applyEvents } = await import("../src/renderer/lib/store");
+    rememberAgentSession(null);
+    let completed = false;
+    const invoke = setInvoke(async (command, input) => {
+      if (command === "agent.sessions") {
+        return { ok: true, data: { items: [{ id: "ses_v", title: "Voix", kind: "main", createdAt: 0, updatedAt: 0 }] } };
+      }
+      if (command === "agent.settings") return { ok: true, data: { reasoningEffort: "auto" } };
+      if (command === "agent.session") {
+        return {
+          ok: true,
+          data: {
+            session: { id: "ses_v", title: "Voix" },
+            messages: [],
+            runs: completed
+              ? [{ id: "run_v1", sessionId: "ses_v", status: "completed", result: "Réponse complète de l'assistant.", createdAt: 0 }]
+              : [{ id: "run_v1", sessionId: "ses_v", status: "running", createdAt: 0 }],
+          },
+        };
+      }
+      if (command === "voice.listen") return new Promise(() => undefined);
+      if (command === "voice.speak") {
+        return { ok: true, data: { message: "Lecture interrompue.", interrupted: true, userText: "nouvelle question", bargeInAvailable: true } };
+      }
+      if (command === "agent.start") return { ok: true, data: { runId: "run_v2", sessionId: "ses_v" } };
+      expect(input).toBeTypeOf("object");
+      return { ok: true, data: {} };
+    });
+    render(<Agent />);
+    await screen.findByText("Que voulez-vous accomplir ?");
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.session", { sessionId: "ses_v" }));
+    fireEvent.click(screen.getByRole("button", { name: /Mode vocal/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("voice.listen", { seconds: 20, vad: true }));
+    completed = true;
+    applyEvents([{ type: "agent.run", payload: { sessionId: "ses_v", run: { id: "run_v1", sessionId: "ses_v", status: "completed", result: "Réponse complète de l'assistant." } }, rev: 0 }]);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("voice.speak", { text: "Réponse complète de l'assistant.", bargeIn: true }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.start", expect.objectContaining({ prompt: "nouvelle question" })));
+    expect(invoke).not.toHaveBeenCalledWith("voice.listen", { seconds: 20, vad: true }, expect.anything());
   });
 });
 
