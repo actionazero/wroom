@@ -755,9 +755,9 @@ pub fn execute<'a>(
                 .kv_get("allowUnsandboxed")
                 .map(|v| v == "true")
                 .unwrap_or(false);
-            return sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed)
-                .await
-                .map(|o| o.to_json());
+            let out = sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed).await;
+            let _ = crate::workspace::sync(ctx.data_dir);
+            return out.map(|o| o.to_json());
         }
         let ws = sandbox::workspace_dir(ctx.data_dir);
         let allow_unsandboxed = ctx
@@ -823,6 +823,7 @@ pub fn execute<'a>(
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
                 std::fs::write(&path, content).map_err(|e| format!("Écriture impossible : {e}"))?;
+                let _ = crate::workspace::sync(ctx.data_dir);
                 Ok(json!({"path": rel, "bytes": content.len()}))
             }
             "delete_file" => {
@@ -840,6 +841,7 @@ pub fn execute<'a>(
                     std::fs::remove_file(&path)
                         .map_err(|e| format!("Suppression impossible : {e}"))?;
                 }
+                let _ = crate::workspace::sync(ctx.data_dir);
                 Ok(json!({"deleted": rel}))
             }
             "run_shell" => {
@@ -858,6 +860,7 @@ pub fn execute<'a>(
                     .unwrap_or(false);
                 let out =
                     sandbox::run_command(&ws, command, timeout, network, allow_unsandboxed).await?;
+                let _ = crate::workspace::sync(ctx.data_dir);
                 Ok(out.to_json())
             }
             "run_python" => {
@@ -871,6 +874,7 @@ pub fn execute<'a>(
                     .unwrap_or(30)
                     .clamp(1, 300) as u64;
                 let out = sandbox::run_python(&ws, code, timeout, allow_unsandboxed).await?;
+                let _ = crate::workspace::sync(ctx.data_dir);
                 Ok(out.to_json())
             }
             "web_fetch" => {

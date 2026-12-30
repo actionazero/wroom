@@ -70,14 +70,26 @@ async function main() {
     try { title = await exec("return document.title;"); break; } catch { await sleep(500); }
   }
   if (!String(title).includes("Wroom")) throw new Error(`Titre inattendu: ${title}`);
-  const clicked = await exec(
-    "const b=[...document.querySelectorAll('button')].find(x=>x.innerText.trim()==='Connecteurs'); if(!b) return false; b.click(); return true;",
-  );
-  if (clicked !== true) throw new Error("Bouton Connecteurs introuvable dans la WebView Tauri");
-  await waitText("Connecteurs & outils");
+  const screens = [
+    ["Connecteurs", "Connecteurs & outils"],
+    ["Espaces", "Espaces interactifs"],
+    ["Activité", "Journal d'audit complet"],
+    ["Objectifs", "Objectifs"],
+    ["Automatisations", "Automatisations"],
+    ["Bibliothèque", "Bibliothèque"],
+    ["Studio", "aimeriez-vous créer"],
+  ];
+  for (const [label, expected] of screens) {
+    const clicked = await exec(
+      "const label=arguments[0]; const b=[...document.querySelectorAll('button')].find(x=>x.innerText.trim()===label); if(!b) return false; b.click(); return true;",
+      [label],
+    );
+    if (clicked !== true) throw new Error(`Bouton ${label} introuvable dans la WebView Tauri`);
+    await waitText(expected, 15000);
+  }
   const bodyLen = await exec("return document.body.innerText.length;");
   if (!(bodyLen > 100)) throw new Error("WebView vide");
-  console.log(`Tauri WebDriver OK: ${app} — titre="${title}", écran Connecteurs rendu (${bodyLen} caractères).`);
+  console.log(`Tauri WebDriver OK: ${app} — titre="${title}", ${screens.length} écrans rendus (${bodyLen} caractères).`);
 }
 
 try {

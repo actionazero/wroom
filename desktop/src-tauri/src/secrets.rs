@@ -7,11 +7,31 @@ use std::sync::OnceLock;
 const SERVICE: &str = "app.wroom.desktop";
 
 fn fallback_path() -> PathBuf {
-    let base = dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+    // Keep the keyring fallback outside the data directory (where agent.db/workspace.db live)
+    // so copying the data directory alone does not copy the encryption keys with the databases.
+    let base = dirs::config_dir()
+        .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))
         .join("wroom");
     let _ = fs::create_dir_all(&base);
-    base.join("secrets.json")
+    let new_path = base.join("secrets.json");
+    // One-time migration from the legacy location (same folder as the data).
+    if !new_path.exists() {
+        if let Some(legacy_base) = dirs::data_dir() {
+            let legacy = legacy_base.join("wroom").join("secrets.json");
+            if legacy.is_file() {
+                if let Ok(raw) = fs::read_to_string(&legacy) {
+                    let _ = fs::write(&new_path, raw);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&new_path, fs::Permissions::from_mode(0o600));
+                    }
+                    let _ = fs::remove_file(&legacy);
+                }
+            }
+        }
+    }
+    new_path
 }
 
 fn load_fallback() -> HashMap<String, String> {

@@ -27,7 +27,7 @@ pub fn secret_fields(kind: &str) -> &'static [&'static str] {
         "metaAds" | "hubspot" | "customHttp" => &["token"],
         "xero" => &["clientSecret", "refreshToken"],
         "discord" => &["botToken"],
-        "slack" => &["botToken", "signingSecret"],
+        "slack" => &["botToken", "signingSecret", "appToken"],
         "webhook" | "rss" => &[],
         _ => &["token"],
     }
@@ -62,6 +62,7 @@ pub fn kind_schema() -> Value {
                 {"name": "webhookUrl", "label": "URL du webhook (optionnelle)", "required": false},
                 {"name": "botToken", "label": "Jeton de bot Slack (xoxb-…)", "secret": true, "required": false},
                 {"name": "signingSecret", "label": "Signing secret Slack (événements entrants /v1/connectors/slack/events)", "secret": true, "required": false},
+                {"name": "appToken", "label": "Jeton d'application Slack (xapp-…, Socket Mode persistant)", "secret": true, "required": false},
                 {"name": "channel", "label": "Canal par défaut (ex. #general ou C123)", "required": false}
             ]
         },
@@ -5103,7 +5104,10 @@ mod tests {
             assert!(kinds.iter().any(|x| x == k), "missing {k}");
         }
         assert_eq!(secret_fields("discord"), &["botToken"]);
-        assert_eq!(secret_fields("slack"), &["botToken", "signingSecret"]);
+        assert_eq!(
+            secret_fields("slack"),
+            &["botToken", "signingSecret", "appToken"]
+        );
         assert_eq!(
             secret_fields("googleDrive"),
             &["oauthClientSecret", "oauthRefreshToken"]

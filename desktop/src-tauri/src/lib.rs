@@ -11,6 +11,7 @@ mod connectors;
 mod documents;
 mod egress;
 mod engine;
+mod gateway;
 mod jobs;
 mod mcp_client;
 mod media;
@@ -373,11 +374,42 @@ pub fn run() {
             let _ = workspace::workspace_dir(&dd);
             let _ = workspace::sync(&dd);
             {
+                let gw_handle = app.handle().clone();
+                let gw_dd = dd.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        let has = {
+                            let state = gw_handle.state::<AppState>();
+                            state
+                                .agent
+                                .connectors_list(true)
+                                .map(|rows| {
+                                    rows.iter().any(|r| {
+                                        matches!(r["kind"].as_str(), Some("slack" | "discord"))
+                                    })
+                                })
+                                .unwrap_or(false)
+                        };
+                        if !has {
+                            continue;
+                        }
+                        if let Ok(v) = crate::worker::gateway_poll(&gw_dd).await {
+                            if let Some(arr) = v["events"].as_array() {
+                                for ev in arr {
+                                    let _ = crate::agent::start_run(&gw_handle, ev).await;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            {
                 let sync_dd = dd.clone();
                 std::thread::Builder::new()
                     .name("wroom-ws-sync".into())
                     .spawn(move || loop {
-                        std::thread::sleep(Duration::from_secs(2));
+                        std::thread::sleep(Duration::from_millis(250));
                         if workspace::runtime_dir(&sync_dd).is_dir() {
                             let _ = workspace::sync(&sync_dd);
                         }

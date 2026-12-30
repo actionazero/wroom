@@ -171,10 +171,12 @@ pub fn workspace_dir(data_dir: &Path) -> PathBuf {
         !guard.insert(key)
     };
     if already && runtime.is_dir() {
+        sync_throttled(data_dir);
         return runtime;
     }
     if runtime.is_dir() {
         // Existing runtime directory shared with another Wroom process (e.g. connector worker).
+        sync_throttled(data_dir);
         return runtime;
     }
     let _ = std::fs::create_dir_all(&runtime);

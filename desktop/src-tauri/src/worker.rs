@@ -281,6 +281,15 @@ pub async fn secret_hmac_check_prefix(
     .await
 }
 
+pub async fn gateway_poll(data_dir: &Path) -> Result<Value, String> {
+    request(
+        "gateway_poll",
+        json!({"dataDir": data_dir.to_string_lossy()}),
+        20,
+    )
+    .await
+}
+
 pub async fn oauth_exchange(
     connector_id: &str,
     provider: &str,
@@ -476,6 +485,11 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
                     Ok(json!({"present": true, "valid": valid}))
                 }
             }
+        }
+        "gateway_poll" => {
+            let data_dir = req_str(&req, "dataDir")?;
+            crate::gateway::ensure_gateways(Path::new(data_dir));
+            Ok(json!({"events": crate::gateway::drain_events()}))
         }
         "oauth_exchange" => oauth_exchange_request(&req).await,
         other => Err(format!("Opération worker inconnue : {other}")),

@@ -253,6 +253,9 @@ l'application arrêtent Chromium.
 - **Anti-injection avancé (0.26.0)** : normalisation des caractères invisibles/bidi, détection
   FR/EN des tentatives de fuite de prompt, exfiltration de secrets, contournement
   d'approbation, coercition d'outil, usurpation système et payloads encodés.
+- **Synchronisation workspace (0.29.0)** : flush toutes les 250 ms + après chaque outil
+  fichiers/shell/Python/worker/API ; clés de repli déplacées dans `~/.config/wroom/secrets.json`
+  (hors du dossier `agent.db`/`workspace.db`).
 - **Chiffrement continu au repos (0.28.0)** : `agent.db` est chiffré en continu par SQLCipher
   (AES-256, clé `agentDbKey` au trousseau, migration automatique des bases en clair) et le
   workspace vit dans `workspace.db` SQLCipher (clé `workspaceDbKey`) avec vue de travail
@@ -279,6 +282,10 @@ l'application arrêtent Chromium.
 - **C2PA signé (0.27.0)** : `provenance.setCertificate` stocke certificat X.509 + clé PEM au
   trousseau ; `sign_manifest_in_place` signe les manifestes (openssl SHA-256) et
   `verify_manifest` vérifie signature + empreinte. `provenance.status/clearCertificate`.
+- **Entrants persistants Slack/Discord (0.29.0)** : Socket Mode Slack (`appToken` xapp-,
+  `apps.connections.open`, ack des enveloppes) et Discord Gateway (WebSocket, heartbeat,
+  IDENTIFY, MESSAGE_CREATE) exécutés dans le worker connecteurs isolé (les jetons n'en sortent
+  pas) ; événements drainés par `gateway_poll` et transformés en runs agent + réponses.
 - **Entrants Slack/Discord (0.27.0)** : `/v1/connectors/slack/events` (HMAC v0 signing secret)
   et `/v1/connectors/discord/interactions` (Ed25519 clé publique) ; réponses agent via
   `slack_send_message`/`discord_send_message` (webhook ou bot).
