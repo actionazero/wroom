@@ -588,6 +588,25 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       setBusyProv(false);
     }
   };
+  const verifyBackup = async (name: string) => {
+    try {
+      const r = await call<{ ok: boolean; entries: number; workspaceFiles: number }>("agent.backupVerify", { name }, { quiet: true });
+      pushToast({ tone: "ok", title: t("Sauvegarde vérifiée ({count} entrées, {ws} fichiers workspace)", { count: r.entries, ws: r.workspaceFiles }) }, 4000);
+    } catch {
+      /* toast */
+    }
+  };
+  const rotateKeys = async () => {
+    setBusyVault(true);
+    try {
+      await call("vault.rotateKeys", {});
+      pushToast({ tone: "ok", title: t("Clés de chiffrement renouvelées (agent.db + workspace)") }, 4500);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyVault(false);
+    }
+  };
   const enableVault = async () => {
     if (vaultPass.trim().length < 8) {
       pushToast({ tone: "danger", title: t("Le mot de passe du coffre doit contenir au moins 8 caractères.") }, 5000);
@@ -951,6 +970,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Pill tone="ok">{t("Chiffrement continu actif")}</Pill>
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={busyVault} onClick={() => void rotateKeys()}>{t("Renouveler les clés de chiffrement")}</Button>
           </div>
         </div>
         {vault?.note && <p className="mt-2 text-xs text-ink-3">{t(vault.note)}</p>}
@@ -1013,6 +1033,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
                   <div className="text-xs text-ink-3">{new Date(b.modifiedAt).toLocaleString()} · {Math.max(1, Math.round(b.bytes / 1024))} Ko</div>
                 </div>
                 {b.encrypted && <Pill tone="ok">{t("Chiffrée")}</Pill>}
+                <Button size="sm" variant="ghost" disabled={!!busyBackup} onClick={() => void verifyBackup(b.name)}>{t("Vérifier")}</Button>
                 <Button size="sm" variant="ghost" disabled={!!busyBackup} onClick={() => setRestoreTarget(b.name)}>{t("Restaurer")}</Button>
               </div>
             ))}

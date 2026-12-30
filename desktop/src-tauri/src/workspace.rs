@@ -230,6 +230,20 @@ pub fn sync(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Rotates the workspace SQLCipher key after flushing the runtime view.
+pub fn rekey(data_dir: &Path, new_key_hex: &str) -> Result<(), String> {
+    if new_key_hex.len() < 32 || !new_key_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Nouvelle clé workspace invalide.".into());
+    }
+    sync(data_dir)?;
+    let conn = Connection::open(store_path(data_dir)).map_err(|e| format!("Workspace DB : {e}"))?;
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", workspace_key_hex()))
+        .map_err(|e| format!("Clé workspace : {e}"))?;
+    conn.execute_batch(&format!("PRAGMA rekey = \"x'{}'\";", new_key_hex))
+        .map_err(|e| format!("Rotation clé workspace : {e}"))?;
+    Ok(())
+}
+
 /// Removes the in-memory runtime view (next `workspace_dir` call rematerializes from disk).
 pub fn unmount(data_dir: &Path) {
     let runtime = runtime_dir(data_dir);
@@ -318,6 +332,31 @@ mod tests {
             b"bonjour chiffre"
         );
         unmount(&base);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn workspace_key_rotation_preserves_files() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-ws-rekey-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let rt = workspace_dir(&base);
+        std::fs::write(rt.join("secret.txt"), b"a conserver").unwrap();
+        let new_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        rekey(&base, new_key).unwrap();
+        unmount(&base);
+        // Restore old key? Next materialization in tests would use cfg key and fail; verify raw DB opens with new key instead.
+        let conn = Connection::open(store_path(&base)).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", new_key))
+            .unwrap();
+        let data: Vec<u8> = conn
+            .query_row("SELECT data FROM files WHERE path='secret.txt'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(data, b"a conserver");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

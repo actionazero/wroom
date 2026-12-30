@@ -327,6 +327,26 @@ export function Lightbox() {
   const [audioPath, setAudioPath] = useState("");
   const [keyTimes, setKeyTimes] = useState("0.5, 1, 2");
   const [busyTimeline, setBusyTimeline] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [wavePeaks, setWavePeaks] = useState<number[]>([]);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (!timelineOpen) return;
+    const path = audioPath.trim();
+    if (!path) {
+      setWavePeaks([]);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(() => {
+      call<{ peaks: number[] }>("media.waveform", { path, buckets: 96 }, { quiet: true })
+        .then((r) => { if (live) setWavePeaks(r.peaks ?? []); }, () => { if (live) setWavePeaks([]); });
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [timelineOpen, audioPath]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const ref = useFocusTrap(!!lb);
   const isTop = useLayer(!!lb);
@@ -428,6 +448,38 @@ export function Lightbox() {
       setBusyTimeline(false);
     }
   };
+  const dragSegment = (index: number, side: "startS" | "endS", event: React.PointerEvent<HTMLElement>) => {
+    if (!asset) return;
+    const track = (event.currentTarget as HTMLElement).closest("[data-timeline-track]") as HTMLElement | null;
+    if (!track) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = track.getBoundingClientRect();
+    const dur = Math.max(1, (asset.durationMs ?? 5000) / 1000);
+    const move = (ev: PointerEvent) => {
+      const time = Math.max(0, Math.min(dur, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * dur));
+      setSegments((cur) => cur.map((seg, j) => {
+        if (j !== index) return seg;
+        if (side === "startS") return { ...seg, startS: Math.min(Math.round(time * 10) / 10, Math.max(0, seg.endS - 0.1)) };
+        return { ...seg, endS: Math.max(Math.round(time * 10) / 10, seg.startS + 0.1) };
+      }));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const seekPreview = (event: React.MouseEvent<HTMLElement>) => {
+    if (!asset || !previewVideoRef.current) return;
+    const track = (event.currentTarget as HTMLElement).closest("[data-timeline-track]") as HTMLElement | null;
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    const dur = Math.max(1, (asset.durationMs ?? 5000) / 1000);
+    previewVideoRef.current.currentTime = Math.max(0, Math.min(dur - 0.05, ((event.clientX - rect.left) / Math.max(1, rect.width)) * dur));
+  };
+
   const openProvenance = async () => {
     if (!asset) return;
     try {
@@ -633,18 +685,53 @@ export function Lightbox() {
           }
         >
           <div className="flex flex-col gap-3 text-sm">
-            {/* Visual timeline strip: proportional blocks for each segment. */}
-            <div className="flex h-12 w-full overflow-hidden rounded-[12px] border border-line bg-ink/5" role="img" aria-label={t("Aperçu de la timeline")}>
-              {segments.map((s, i) => {
-                const total = segments.reduce((sum, x) => sum + Math.max(0.1, x.endS - x.startS), 0);
-                const width = `${Math.max(8, ((Math.max(0.1, s.endS - s.startS)) / total) * 100)}%`;
-                return (
-                  <div key={i} style={{ width }} className={cx("flex items-center justify-center border-r border-surface/60 text-xs font-semibold text-white", ["bg-accent", "bg-emerald-600", "bg-amber-600", "bg-purple-600"][i % 4])}>
-                    {i + 1}
+            {/* Graphical timeline: zoomable ruler, draggable segment handles, waveform, keyframe markers and preview. */}
+            {(() => {
+              const dur = Math.max(1, (asset.durationMs ?? 5000) / 1000);
+              const marks = keyTimes.split(/[;\s]+/).map((x) => Number(x.replace(",", "."))).filter((x) => Number.isFinite(x) && x >= 0 && x <= dur);
+              const ticks = Math.max(2, Math.min(24, Math.round(dur)));
+              return (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2 text-xs text-ink-2">{t("Zoom")}<input type="range" min={1} max={6} step={1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} aria-label={t("Zoom timeline")} /></label>
+                    <span className="text-xs text-ink-3">{t("Durée source :")} {dur.toFixed(1)} s</span>
+                    <Button size="sm" variant="ghost" onClick={() => asset && previewVideoRef.current && previewVideoRef.current.play().catch(() => undefined)}>{t("Lire l'aperçu")}</Button>
                   </div>
-                );
-              })}
-            </div>
+                  <div className="overflow-x-auto rounded-[12px] border border-line bg-ink/5 p-2">
+                    <div data-timeline-track onClick={seekPreview} className="relative h-32 select-none" style={{ width: `${zoom * 100}%`, minWidth: "100%" }}>
+                      {Array.from({ length: ticks + 1 }).map((_, i) => {
+                        const sec = (i / ticks) * dur;
+                        return (
+                          <div key={i} className="absolute inset-y-0 border-l border-line/50" style={{ left: `${(i / ticks) * 100}%` }}>
+                            <span className="absolute -top-0.5 left-1 text-[10px] text-ink-3">{sec.toFixed(sec < 10 ? 1 : 0)}s</span>
+                          </div>
+                        );
+                      })}
+                      {wavePeaks.length > 0 && (
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-10 items-end gap-[1px] px-0.5 opacity-60" aria-label={t("Waveform audio")}>
+                          {wavePeaks.map((p, i) => <span key={i} className="flex-1 rounded-t bg-emerald-600" style={{ height: `${Math.max(4, p * 100)}%` }} />)}
+                        </div>
+                      )}
+                      {segments.map((s, i) => {
+                        const left = Math.max(0, Math.min(100, (s.startS / dur) * 100));
+                        const width = Math.max(1.5, Math.min(100 - left, ((s.endS - s.startS) / dur) * 100));
+                        return (
+                          <div key={i} style={{ left: `${left}%`, width: `${width}%` }} className={cx("absolute top-4 flex h-14 items-center justify-center rounded-[8px] border border-white/40 text-xs font-semibold text-white shadow-sm", ["bg-accent/85", "bg-emerald-600/85", "bg-amber-600/85", "bg-purple-600/85"][i % 4])} title={`${s.startS.toFixed(1)}–${s.endS.toFixed(1)} s`}>
+                            <span className="pointer-events-none">{i + 1} · {(s.endS - s.startS).toFixed(1)}s</span>
+                            <span role="slider" aria-label={t("Début du segment {index}", { index: i + 1 })} tabIndex={0} onPointerDown={(e) => dragSegment(i, "startS", e)} className="absolute -left-1 top-0 h-full w-2.5 cursor-ew-resize rounded-l bg-white/85 shadow" />
+                            <span role="slider" aria-label={t("Fin du segment {index}", { index: i + 1 })} tabIndex={0} onPointerDown={(e) => dragSegment(i, "endS", e)} className="absolute -right-1 top-0 h-full w-2.5 cursor-ew-resize rounded-r bg-white/85 shadow" />
+                          </div>
+                        );
+                      })}
+                      {marks.map((tmark, i) => (
+                        <span key={i} style={{ left: `${Math.min(100, (tmark / dur) * 100)}%` }} className="pointer-events-none absolute top-1 -translate-x-1/2 text-[11px] text-attention-ink" title={`${tmark}s`}>◆</span>
+                      ))}
+                    </div>
+                  </div>
+                  <video ref={previewVideoRef} src={assetUrl(asset.id)} muted className="h-28 w-full rounded-[10px] bg-black object-contain" />
+                </div>
+              );
+            })()}
             <div className="flex max-h-[230px] flex-col gap-2 overflow-y-auto">
               {segments.map((s, i) => (
                 <div key={i} className="flex flex-wrap items-end gap-2 rounded-[10px] bg-ink/5 p-2">

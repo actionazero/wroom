@@ -144,6 +144,9 @@ test.describe("Connecteurs", () => {
     await page.getByRole("button", { name: "Sauvegarder maintenant" }).click();
     await expect.poll(async () => (await calls(page)).filter((c) => c.command === "agent.backupCreate").length).toBe(2);
     await expect(page.getByText("Chiffrée").first()).toBeVisible();
+    await clearCalls(page);
+    await page.getByRole("button", { name: "Vérifier" }).first().click();
+    await expect.poll(async () => (await calls(page)).some((c) => c.command === "agent.backupVerify")).toBe(true);
 
     await page.getByRole("button", { name: "Restaurer" }).first().click();
     const confirm = page.getByRole("dialog");

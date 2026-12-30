@@ -613,6 +613,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
             kind: inp.kind ?? "video",
             continuity: "Cohérence stricte",
             summary: `${n} scènes cohérentes`,
+            modelUsed: !!inp.useModel,
             scenes: Array.from({ length: n }, (_, i) => ({
               index: i + 1,
               title: `Scène ${i + 1}`,
@@ -678,6 +679,12 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         case "vault.disable":
           state.vaultEnabled = false;
           return ok({ enabled: false, lockedOnDisk: false });
+        case "vault.rotateKeys":
+          return ok({ rotated: true, status: { enabled: true, continuous: true } });
+        case "agent.backupVerify":
+          return ok({ ok: true, name: inp.name, entries: 3, workspaceFiles: 1 });
+        case "media.waveform":
+          return ok({ peaks: Array.from({ length: 24 }, (_, i) => 0.2 + 0.6 * Math.abs(Math.sin(i / 3))) });
         case "computer.resolveApproval":
         case "agent.resolveApproval":
           return ok({ resolved: true });

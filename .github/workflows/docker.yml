@@ -41,3 +41,8 @@ jobs:
           docker tag wroom:ci "$IMAGE:sha-${GITHUB_SHA}"
           docker push "$IMAGE:latest"
           docker push "$IMAGE:sha-${GITHUB_SHA}"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            docker tag wroom:ci "$IMAGE:${VERSION}"
+            docker push "$IMAGE:${VERSION}"
+          fi

@@ -3277,8 +3277,118 @@ fn prune_backups(data_dir: &std::path::Path, retention_days: i64) {
     }
 }
 
+/// Verifies a backup archive end-to-end: SHA-256 sidecar, optional decryption, ZIP CRC,
+/// state.json JSON validity, agent.db presence and workspace entries. Never modifies live data.
+fn verify_backup_archive(data_dir: &std::path::Path, name: &str) -> Result<Value, String> {
+    use std::io::Read;
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("Nom de sauvegarde invalide.".into());
+    }
+    let path = backup_dir(data_dir).join(name);
+    if !path.is_file() {
+        return Err("Sauvegarde introuvable.".into());
+    }
+    let sidecar = path.with_file_name(format!("{name}.sha256"));
+    let actual_sha = file_sha256(&path)?;
+    if let Ok(expected_line) = std::fs::read_to_string(&sidecar) {
+        let expected = expected_line
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        if !expected.is_empty() && expected != actual_sha {
+            return Err("Empreinte SHA-256 invalide : archive corrompue ou modifiée.".into());
+        }
+    }
+    let decrypted = name.ends_with(".enc");
+    let zip_path = if decrypted {
+        let pass = crate::secrets::get_secret("backupPassphrase")
+            .filter(|s| !s.is_empty())
+            .ok_or("Mot de passe de sauvegarde manquant.")?;
+        let tmp = std::env::temp_dir().join(format!(
+            "wroom-verify-{}.zip",
+            uuid::Uuid::new_v4().simple()
+        ));
+        use std::io::Write;
+        let mut child = std::process::Command::new("openssl")
+            .args([
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-pass",
+                "stdin",
+                "-in",
+            ])
+            .arg(&path)
+            .arg("-out")
+            .arg(&tmp)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Déchiffrement openssl impossible : {e}"))?;
+        if let Some(mut si) = child.stdin.take() {
+            let _ = si.write_all(pass.as_bytes());
+        }
+        if !child.wait().map(|s| s.success()).unwrap_or(false) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("Mot de passe incorrect ou archive corrompue.".into());
+        }
+        tmp
+    } else {
+        path.clone()
+    };
+    let file = std::fs::File::open(&zip_path).map_err(|e| format!("Lecture archive : {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Archive ZIP invalide : {e}"))?;
+    let mut entries = 0i64;
+    let mut workspace_files = 0i64;
+    let mut state_valid = false;
+    let mut has_db = false;
+    let mut total_bytes: u64 = 0;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Entrée ZIP invalide : {e}"))?;
+        let name_in = entry.name().to_string();
+        if entry.is_dir() {
+            continue;
+        }
+        let mut content = Vec::new();
+        entry
+            .read_to_end(&mut content)
+            .map_err(|e| format!("Archive corrompue ({name_in}) : {e}"))?;
+        total_bytes += content.len() as u64;
+        entries += 1;
+        if name_in == "state.json" {
+            state_valid = serde_json::from_slice::<Value>(&content)
+                .map(|v| v.is_object())
+                .unwrap_or(false);
+        } else if name_in == "agent.db" {
+            has_db = content.len() > 100;
+        } else if name_in.starts_with("workspace/") {
+            workspace_files += 1;
+        }
+    }
+    if decrypted {
+        let _ = std::fs::remove_file(&zip_path);
+    }
+    if !has_db {
+        return Err("Archive invalide : agent.db manquant ou vide.".into());
+    }
+    if !state_valid {
+        return Err("Archive invalide : state.json absent ou JSON invalide.".into());
+    }
+    Ok(json!({
+        "ok": true, "name": name, "entries": entries, "workspaceFiles": workspace_files,
+        "stateValid": state_valid, "hasDb": has_db, "bytes": total_bytes, "sha256": actual_sha
+    }))
+}
+
 fn restore_backup_to_pending(data_dir: &std::path::Path, name: &str) -> Result<Value, String> {
     use std::io::Read;
+    verify_backup_archive(data_dir, name)?;
     if name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err("Nom de sauvegarde invalide.".into());
     }
@@ -3573,15 +3683,49 @@ pub async fn handle_command(
             let resolved = resolve_approval_with_info(&app, &state.approvals, id, allow).await;
             Some(ok(Ok(json!({"resolved": resolved}))))
         }
-        "media.storyboard" => Some(ok(Ok(crate::media::storyboard_plan(
-            input
+        "media.storyboard" => {
+            let idea = input
                 .get("prompt")
                 .or_else(|| input.get("idea"))
                 .and_then(|v| v.as_str())
-                .unwrap_or(""),
-            input.get("scenes").and_then(|v| v.as_u64()).unwrap_or(3) as usize,
-            input.get("kind").and_then(|v| v.as_str()).unwrap_or("video"),
-        )))),
+                .unwrap_or("")
+                .to_string();
+            let scenes = input.get("scenes").and_then(|v| v.as_u64()).unwrap_or(3) as usize;
+            let kind = input.get("kind").and_then(|v| v.as_str()).unwrap_or("video").to_string();
+            let use_model = input.get("useModel").and_then(|v| v.as_bool()).unwrap_or(false);
+            let store2 = store.clone();
+            let db = state.db.clone();
+            Some(ok(async move {
+                if use_model && !idea.trim().is_empty() {
+                    let providers = db.lock().await.providers.clone();
+                    let (upid, umodel) = utility_target(&store2);
+                    let msgs = vec![
+                        json!({"role": "system", "content": "Tu es un scénariste vidéo. Réponds uniquement en JSON valide : {\"scenes\":[{\"title\":\"…\",\"shot\":\"…\",\"prompt\":\"…\",\"durationS\":5,\"transition\":\"fondu\"}]}. Garde une cohérence stricte de personnage, style, palette et lumière entre les scènes. Les prompts doivent être descriptifs et prêts pour un générateur vidéo."}),
+                        json!({"role": "user", "content": format!("Idée : {idea}. Génère exactement {scenes} scènes cohérentes en français.")}),
+                    ];
+                    if let Ok((reply, _, _)) = crate::agent_llm::chat_with_tools(&providers, upid.as_deref(), umodel.as_deref(), None, &msgs, &[]).await {
+                        let plan = crate::media::parse_llm_storyboard(&reply.content, idea.trim(), &kind, scenes);
+                        if plan["modelUsed"].as_bool() == Some(true) {
+                            return Ok(plan);
+                        }
+                    }
+                }
+                let mut plan = crate::media::storyboard_plan(idea.trim(), scenes, &kind);
+                plan["modelUsed"] = json!(false);
+                Ok(plan)
+            }.await))
+        }
+        "media.waveform" => {
+            let rel = input.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let buckets = input.get("buckets").and_then(|v| v.as_u64()).unwrap_or(120) as usize;
+            let dir = data_dir.clone();
+            Some(ok(async move {
+                let ws = crate::sandbox::workspace_dir(&dir);
+                let path = crate::sandbox::safe_join(&ws, &rel)?;
+                let peaks = crate::media::audio_waveform(&path, buckets).await?;
+                Ok(json!({"peaks": peaks}))
+            }.await))
+        }
         "agent.sessions" => {
             let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
             Some(ok(store
@@ -3705,6 +3849,16 @@ pub async fn handle_command(
             crate::provenance::certificate_status()
         }))),
         "vault.status" => Some(ok(Ok(crate::vault::status(&data_dir)))),
+        "vault.rotateKeys" => Some(ok((|| {
+            let new_db = hex::encode(rand::random::<[u8; 32]>());
+            store.rekey(&new_db)?;
+            crate::secrets::set_secret("agentDbKey", &new_db)?;
+            let new_ws = hex::encode(rand::random::<[u8; 32]>());
+            crate::workspace::rekey(&data_dir, &new_ws)?;
+            crate::secrets::set_secret("workspaceDbKey", &new_ws)?;
+            store.audit_add(None, None, "maintenance", Some("vault.rotateKeys"), None, None, "ok", Some("Clés SQLCipher agent.db et workspace renouvelées"), None);
+            Ok(json!({"rotated": true, "status": crate::vault::status(&data_dir)}))
+        })())),
         "vault.enable" => Some(ok((|| {
             let pass = input.get("passphrase").and_then(|v| v.as_str()).unwrap_or("").trim();
             if pass.chars().count() < 8 {
@@ -3783,6 +3937,10 @@ pub async fn handle_command(
         "agent.backupList" => Some(ok(Ok(
             json!({"items": list_backups(&data_dir), "hasPassphrase": crate::secrets::get_secret("backupPassphrase").map(|s| !s.is_empty()).unwrap_or(false)}),
         ))),
+        "agent.backupVerify" => Some(ok((|| {
+            let name = input.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            verify_backup_archive(&data_dir, name)
+        })())),
         "agent.backupRestore" => Some(ok((|| {
             let name = input.get("name").and_then(|v| v.as_str()).unwrap_or("");
             restore_backup_to_pending(&data_dir, name)
@@ -5276,5 +5434,23 @@ mod safety_tests {
         assert!(estimate_usage_cost("gpt-4o-mini", 1_000_000, 0) > 0.1);
         assert!(estimate_usage_cost("claude-sonnet", 0, 1_000_000) > 10.0);
         assert!(estimate_usage_cost("unknown-model", 1000, 1000) >= 0.0);
+    }
+    #[test]
+    fn backup_verify_reports_valid_archive() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-backup-verify-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        std::fs::write(base.join("state.json"), "{\"rev\":1}").unwrap();
+        let info = create_backup_archive(&base, &store, None).unwrap();
+        let name = info["name"].as_str().unwrap();
+        let verified = verify_backup_archive(&base, name).unwrap();
+        assert_eq!(verified["ok"], true);
+        assert_eq!(verified["stateValid"], true);
+        assert_eq!(verified["hasDb"], true);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

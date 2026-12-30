@@ -282,6 +282,11 @@ l'application arrêtent Chromium.
 - **C2PA signé (0.27.0)** : `provenance.setCertificate` stocke certificat X.509 + clé PEM au
   trousseau ; `sign_manifest_in_place` signe les manifestes (openssl SHA-256) et
   `verify_manifest` vérifie signature + empreinte. `provenance.status/clearCertificate`.
+- **Tests & release (0.30.0)** : connecteurs avec `apiBase` configurable pour tests mockés ;
+  `vault.rotateKeys` (rekey SQLCipher agent.db + workspace) ; `agent.backupVerify` (CRC ZIP,
+  state.json, agent.db, workspace, checksum) ; timeline graphique (poignées, zoom, waveform
+  `media.waveform`, keyframes, aperçu) ; storyboard LLM (`media.storyboard {useModel:true}`) ;
+  workflow GitHub Release (deb/rpm/tar.gz/SHA256SUMS) et image Docker versionnée sur tag.
 - **Entrants persistants Slack/Discord (0.29.0)** : Socket Mode Slack (`appToken` xapp-,
   `apps.connections.open`, ack des enveloppes) et Discord Gateway (WebSocket, heartbeat,
   IDENTIFY, MESSAGE_CREATE) exécutés dans le worker connecteurs isolé (les jetons n'en sortent

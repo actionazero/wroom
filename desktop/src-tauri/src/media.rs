@@ -166,6 +166,145 @@ pub async fn extract_frame(input: &Path, output: &Path, at_s: f64) -> Result<(),
     }
 }
 
+/// Parses an LLM JSON storyboard response; falls back to the deterministic planner if invalid.
+pub fn parse_llm_storyboard(raw: &str, idea: &str, kind: &str, scenes: usize) -> Value {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let parsed: Option<Value> = serde_json::from_str(cleaned).ok().or_else(|| {
+        let start = cleaned.find(['{', '['])?;
+        let end = cleaned.rfind(['}', ']'])?;
+        serde_json::from_str(&cleaned[start..=end]).ok()
+    });
+    let array = parsed.as_ref().and_then(|v| {
+        v.get("scenes")
+            .and_then(|s| s.as_array())
+            .cloned()
+            .or_else(|| v.as_array().cloned())
+    });
+    let Some(items) = array else {
+        let mut fallback = storyboard_plan(idea, scenes, kind);
+        fallback["modelUsed"] = json!(false);
+        fallback["fallback"] = json!(true);
+        return fallback;
+    };
+    let continuity = "Cohérence stricte : même personnage (visage, coiffure, vêtements), même style visuel, même palette et même éclairage entre toutes les scènes.";
+    let mut list = Vec::new();
+    for (i, item) in items.iter().take(6).enumerate() {
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("Scène {}", i + 1));
+        let shot = item
+            .get("shot")
+            .and_then(|v| v.as_str())
+            .unwrap_or("plan cohérent")
+            .to_string();
+        let prompt = item
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{title} — {shot}. Sujet : {idea}. {continuity}"));
+        let duration = item
+            .get("durationS")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(if kind == "video" { 5.0 } else { 0.0 })
+            .clamp(1.0, 30.0);
+        let transition = item
+            .get("transition")
+            .and_then(|v| v.as_str())
+            .unwrap_or(if i + 1 == items.len().min(6) {
+                "fondu au noir"
+            } else {
+                "coupe franche"
+            })
+            .to_string();
+        list.push(json!({
+            "index": (i + 1) as i64,
+            "title": title,
+            "shot": shot,
+            "prompt": prompt,
+            "durationS": if kind == "video" { duration.round() as i64 } else { 0 },
+            "transition": transition
+        }));
+    }
+    if list.is_empty() {
+        let mut fallback = storyboard_plan(idea, scenes, kind);
+        fallback["modelUsed"] = json!(false);
+        fallback["fallback"] = json!(true);
+        return fallback;
+    }
+    json!({
+        "idea": idea,
+        "kind": if kind == "image" { "image" } else { "video" },
+        "scenes": list,
+        "continuity": continuity,
+        "summary": format!("{} scènes générées par le modèle pour : {}", list.len(), crate::sandbox::truncate_chars(idea, 80)),
+        "modelUsed": true,
+        "fallback": false
+    })
+}
+
+/// Computes normalized waveform peaks (0..1) from an audio file via ffmpeg raw PCM.
+pub async fn audio_waveform(path: &Path, buckets: usize) -> Result<Vec<f32>, String> {
+    if !path.is_file() {
+        return Err("Fichier audio introuvable.".into());
+    }
+    let buckets = buckets.clamp(16, 400);
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("ffmpeg indisponible : {e}"))?;
+    let out = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output())
+        .await
+        .map_err(|_| "Analyse audio trop longue.".to_string())?
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg a échoué : {}",
+            crate::sandbox::truncate_chars(&String::from_utf8_lossy(&out.stderr), 200)
+        ));
+    }
+    let samples: Vec<i16> = out
+        .stdout
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    if samples.is_empty() {
+        return Ok(vec![0.0; buckets]);
+    }
+    let size = (samples.len() as f64 / buckets as f64).ceil().max(1.0) as usize;
+    let mut peaks = Vec::with_capacity(buckets);
+    let mut max_peak = 0.0f32;
+    for b in 0..buckets {
+        let slice = &samples[(b * size).min(samples.len())..((b + 1) * size).min(samples.len())];
+        let peak = slice
+            .iter()
+            .map(|s| (*s as f32).abs() / 32768.0)
+            .fold(0.0f32, f32::max);
+        max_peak = max_peak.max(peak);
+        peaks.push(peak);
+    }
+    let max_peak = max_peak.max(1e-6);
+    for p in &mut peaks {
+        *p = (*p / max_peak).clamp(0.0, 1.0);
+    }
+    Ok(peaks)
+}
+
 /// Composes a multi-segment timeline with ffmpeg: trims each clip, joins with transition(s) and
 /// optionally muxes an audio track from the workspace. `cut` concatenates without transition.
 pub async fn compose_timeline(
@@ -467,6 +606,59 @@ mod tests {
         assert!(std::fs::metadata(&out)
             .map(|m| m.len() > 1000)
             .unwrap_or(false));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn llm_storyboard_json_is_parsed_with_fallback() {
+        let raw = r#"```json
+{"scenes":[{"title":"Ouverture","shot":"plan large","prompt":"Un astronaute sur la glace","durationS":6,"transition":"fondu"},{"title":"Final","shot":"gros plan","prompt":"Regard vers l'horizon","durationS":4}]}
+```"#;
+        let plan = parse_llm_storyboard(raw, "Un astronaute", "video", 3);
+        assert_eq!(plan["modelUsed"], true);
+        assert_eq!(plan["scenes"].as_array().unwrap().len(), 2);
+        assert_eq!(plan["scenes"][0]["title"], "Ouverture");
+        assert_eq!(plan["scenes"][0]["durationS"], 6);
+        let bad = parse_llm_storyboard("pas du json", "Un astronaute", "video", 3);
+        assert_eq!(bad["modelUsed"], false);
+        assert_eq!(bad["fallback"], true);
+        assert_eq!(bad["scenes"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn waveform_peaks_when_ffmpeg_available() {
+        if !crate::sandbox::binary_available("ffmpeg") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "wroom-wave-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let wav = base.join("tone.wav");
+        let ok = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.5",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&wav)
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok && wav.is_file() {
+            let peaks = audio_waveform(&wav, 32).await.unwrap();
+            assert_eq!(peaks.len(), 32);
+            assert!(peaks.iter().any(|p| *p > 0.5), "peaks={peaks:?}");
+            assert!(peaks.iter().all(|p| (0.0..=1.0).contains(p)));
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

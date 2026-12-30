@@ -142,6 +142,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [storyScenes, setStoryScenes] = useState(3);
   const [storyPlan, setStoryPlan] = useState<{ scenes: { index: number; title: string; prompt: string }[]; summary?: string } | null>(null);
   const [storyBusy, setStoryBusy] = useState(false);
+  const [storyUseModel, setStoryUseModel] = useState(false);
   const ta = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
@@ -213,7 +214,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (!storyIdea.trim() || storyBusy) return;
     setStoryBusy(true);
     try {
-      const r = await call<{ scenes: { index: number; title: string; prompt: string }[]; summary?: string }>("media.storyboard", { prompt: storyIdea.trim() + consistencySuffix(), scenes: storyScenes, kind: "video" });
+      const r = await call<{ scenes: { index: number; title: string; prompt: string }[]; summary?: string }>("media.storyboard", { prompt: storyIdea.trim() + consistencySuffix(), scenes: storyScenes, kind: "video", useModel: storyUseModel });
       setStoryPlan(r);
     } catch {
       /* toast */
@@ -587,6 +588,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             <label className="flex flex-col gap-1 text-sm text-ink-2">
               {t("Idée du film")}
               <textarea value={storyIdea} onChange={(e) => setStoryIdea(e.target.value)} rows={2} placeholder={t("Ex. Un astronaute explore une planète de glace")} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:outline-none" />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-ink-2">
+              <input type="checkbox" checked={storyUseModel} onChange={(e) => setStoryUseModel(e.target.checked)} />
+              {t("Utiliser le modèle IA pour scénariser (repli local si indisponible)")}
             </label>
             <label className="flex items-center gap-2 text-sm text-ink-2">
               {t("Nombre de scènes")}

@@ -248,9 +248,33 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+fn test_secrets() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    static MAP: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_secret(connector_id: &str, field: &str, value: &str) {
+    test_secrets()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(secret_id(connector_id, field), value.to_string());
+}
+
 pub(crate) fn secret_value_local(connector_id: &str, field: &str) -> Option<String> {
     if !crate::worker::is_worker_context() {
         return None;
+    }
+    #[cfg(test)]
+    {
+        if let Some(v) = test_secrets()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&secret_id(connector_id, field))
+        {
+            return Some(v.clone());
+        }
     }
     crate::secrets::get_secret(&secret_id(connector_id, field))
 }
@@ -465,6 +489,15 @@ fn cfg_str(row: &Value, key: &str) -> String {
         .unwrap_or("")
         .trim()
         .to_string()
+}
+
+fn api_base(row: &Value, default: &str) -> String {
+    let custom = cfg_str(row, "apiBase");
+    if custom.is_empty() {
+        default.to_string()
+    } else {
+        custom.trim_end_matches('/').to_string()
+    }
 }
 
 fn cfg_bool(row: &Value, key: &str, default: bool) -> bool {
@@ -2096,7 +2129,8 @@ pub(crate) async fn call_tool_local(
             }
             let resp = http
                 .post(format!(
-                    "https://discord.com/api/v10/channels/{channel}/messages"
+                    "{}/channels/{channel}/messages",
+                    api_base(row, "https://discord.com/api/v10")
                 ))
                 .header("Authorization", format!("Bot {token}"))
                 .json(&json!({"content": content}))
@@ -2132,7 +2166,8 @@ pub(crate) async fn call_tool_local(
                 .clamp(1, 100);
             let resp = http
                 .get(format!(
-                    "https://discord.com/api/v10/channels/{channel}/messages"
+                    "{}/channels/{channel}/messages",
+                    api_base(row, "https://discord.com/api/v10")
                 ))
                 .query(&[("limit", limit.to_string())])
                 .header("Authorization", format!("Bot {token}"))
@@ -2179,7 +2214,10 @@ pub(crate) async fn call_tool_local(
                 return Err("Canal Slack manquant.".into());
             }
             let resp = http
-                .post("https://slack.com/api/chat.postMessage")
+                .post(format!(
+                    "{}/api/chat.postMessage",
+                    api_base(row, "https://slack.com")
+                ))
                 .bearer_auth(&token)
                 .json(&json!({"channel": channel, "text": text}))
                 .send()
@@ -2213,7 +2251,10 @@ pub(crate) async fn call_tool_local(
                 .unwrap_or(20)
                 .clamp(1, 100);
             let resp = http
-                .get("https://slack.com/api/conversations.history")
+                .get(format!(
+                    "{}/api/conversations.history",
+                    api_base(row, "https://slack.com")
+                ))
                 .query(&[("channel", channel.as_str()), ("limit", &limit.to_string())])
                 .bearer_auth(&token)
                 .send()
@@ -3521,7 +3562,10 @@ pub(crate) async fn call_tool_local(
                 params.push(("q", query.trim().to_string()));
             }
             let resp = http
-                .get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
+                .get(format!(
+                    "{}/gmail/v1/users/me/messages",
+                    api_base(row, "https://gmail.googleapis.com")
+                ))
                 .query(&params)
                 .bearer_auth(&token)
                 .send()
@@ -3622,7 +3666,10 @@ pub(crate) async fn call_tool_local(
                 .unwrap_or(10)
                 .clamp(1, 50);
             let resp = http
-                .get("https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages")
+                .get(format!(
+                    "{}/v1.0/me/mailFolders/inbox/messages",
+                    api_base(row, "https://graph.microsoft.com")
+                ))
                 .query(&[
                     ("$top", limit.to_string()),
                     (
@@ -3698,7 +3745,10 @@ pub(crate) async fn call_tool_local(
                 .await
                 .ok_or("Jeton Google indisponible.")?;
             let resp = http
-                .get("https://gmail.googleapis.com/gmail/v1/users/me/labels")
+                .get(format!(
+                    "{}/gmail/v1/users/me/labels",
+                    api_base(row, "https://gmail.googleapis.com")
+                ))
                 .bearer_auth(&token)
                 .send()
                 .await
@@ -3836,7 +3886,10 @@ pub(crate) async fn call_tool_local(
                 .await
                 .ok_or("Jeton Microsoft indisponible.")?;
             let resp = http
-                .get("https://graph.microsoft.com/v1.0/me/mailFolders")
+                .get(format!(
+                    "{}/v1.0/me/mailFolders",
+                    api_base(row, "https://graph.microsoft.com")
+                ))
                 .query(&[("$top", "100")])
                 .bearer_auth(&token)
                 .send()
@@ -4119,7 +4172,10 @@ pub(crate) async fn call_tool_local(
                 .map(String::from)
                 .unwrap_or_else(|| cfg_str(row, "folder"));
             let resp = http
-                .post("https://api.dropboxapi.com/2/files/list_folder")
+                .post(format!(
+                    "{}/2/files/list_folder",
+                    api_base(row, "https://api.dropboxapi.com")
+                ))
                 .bearer_auth(&token)
                 .json(&json!({"path": path, "limit": 100}))
                 .send()
@@ -4239,7 +4295,10 @@ pub(crate) async fn call_tool_local(
                 params.push(("email", email.to_string()));
             }
             let resp = http
-                .get("https://api.stripe.com/v1/customers")
+                .get(format!(
+                    "{}/v1/customers",
+                    api_base(row, "https://api.stripe.com")
+                ))
                 .query(&params)
                 .bearer_auth(&key)
                 .send()
@@ -4259,7 +4318,10 @@ pub(crate) async fn call_tool_local(
                 .unwrap_or(10)
                 .clamp(1, 100);
             let resp = http
-                .get("https://api.stripe.com/v1/charges")
+                .get(format!(
+                    "{}/v1/charges",
+                    api_base(row, "https://api.stripe.com")
+                ))
                 .query(&[("limit", limit.to_string())])
                 .bearer_auth(&key)
                 .send()
@@ -4275,11 +4337,15 @@ pub(crate) async fn call_tool_local(
             let client_id = cfg_str(row, "clientId");
             let secret =
                 secret_value_local(id, "clientSecret").ok_or("Client secret PayPal manquant.")?;
-            let base = if cfg_str(row, "mode").eq_ignore_ascii_case("sandbox") {
-                "https://api-m.sandbox.paypal.com"
+            let custom = cfg_str(row, "apiBase");
+            let base = if !custom.is_empty() {
+                custom.trim_end_matches('/').to_string()
+            } else if cfg_str(row, "mode").eq_ignore_ascii_case("sandbox") {
+                "https://api-m.sandbox.paypal.com".to_string()
             } else {
-                "https://api-m.paypal.com"
+                "https://api-m.paypal.com".to_string()
             };
+            let base = base.as_str();
             let token_resp = http
                 .post(format!("{base}/v1/oauth2/token"))
                 .basic_auth(&client_id, Some(&secret))
@@ -5172,5 +5238,247 @@ mod tests {
         );
         assert!(body.as_object().unwrap().is_empty());
         assert!(!is_connector_tool("read_file"));
+    }
+    #[tokio::test]
+    async fn mocked_connectors_integration_gmail_outlook_slack_discord_stripe_dropbox_paypal_poppy()
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let mut n = 0usize;
+                    loop {
+                        match s.read(&mut buf[n..]).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(k) => {
+                                n += k;
+                                if n >= 4 && buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                                if n == buf.len() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first = text.lines().next().unwrap_or("");
+                    let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let (status, body) = if path.contains("/token") {
+                        ("200 OK", r#"{"access_token":"tok-mock","expires_in":3600,"token_type":"Bearer"}"#.to_string())
+                    } else if path.contains("/gmail/v1/users/me/labels") {
+                        ("200 OK", r#"{"labels":[{"id":"INBOX","name":"INBOX","type":"system","messagesTotal":3,"messagesUnread":1}]}"#.to_string())
+                    } else if path.contains("/gmail/v1/users/me/messages/m1") {
+                        ("200 OK", r#"{"id":"m1","snippet":"bonjour","payload":{"headers":[{"name":"From","value":"a@b.c"},{"name":"Subject","value":"Test"}]}}"#.to_string())
+                    } else if path.contains("/gmail/v1/users/me/messages") {
+                        ("200 OK", r#"{"messages":[{"id":"m1"}]}"#.to_string())
+                    } else if path.contains("/mailFolders/inbox/messages") {
+                        ("200 OK", r#"{"value":[{"id":"om1","subject":"Hello","from":{"emailAddress":{"address":"x@y.z"}},"receivedDateTime":"2026-01-01T00:00:00Z","bodyPreview":"aperçu","isRead":false}]}"#.to_string())
+                    } else if path.contains("/mailFolders") {
+                        ("200 OK", r#"{"value":[{"id":"inbox","displayName":"Boîte de réception","totalItemCount":5,"unreadItemCount":2}]}"#.to_string())
+                    } else if path.contains("/v1/customers") {
+                        ("200 OK", r#"{"data":[{"id":"cus_1","name":"Alice","email":"a@b.c","created":1}]}"#.to_string())
+                    } else if path.contains("/v1/charges") {
+                        ("200 OK", r#"{"data":[{"id":"ch_1","amount":1200,"currency":"eur","status":"succeeded","paid":true,"created":1,"description":"Test","customer":"cus_1"}]}"#.to_string())
+                    } else if path.contains("/2/files/list_folder") {
+                        ("200 OK", r#"{"entries":[{"name":"doc.txt",".tag":"file","path_display":"/doc.txt","size":12,"server_modified":"2026-01-01","id":"id:1"}],"cursor":"c"}"#.to_string())
+                    } else if path.contains("/v1/oauth2/token") {
+                        ("200 OK", r#"{"access_token":"pp-token"}"#.to_string())
+                    } else if path.contains("/v1/reporting/transactions") {
+                        ("200 OK", r#"{"transaction_details":[{"transaction_info":{"transaction_id":"T1","transaction_status":"S","transaction_amount":{"value":"12.00","currency_code":"EUR"},"transaction_initiation_date":"2026-01-01","transaction_subject":"Test"}}]}"#.to_string())
+                    } else if path.contains("/api/conversations.history") {
+                        ("200 OK", r#"{"ok":true,"messages":[{"ts":"1.1","user":"U1","text":"Salut Slack"}]}"#.to_string())
+                    } else if path.contains("/channels/C1/messages") {
+                        ("200 OK", r#"[{"id":"m1","content":"Salut Discord","author":{"username":"bob"},"timestamp":"2026-01-01"}]"#.to_string())
+                    } else if path.contains("/.well-known/poppy.json") {
+                        (
+                            "200 OK",
+                            r#"{"name":"poppy-mock","tools":[{"name":"hello"}]}"#.to_string(),
+                        )
+                    } else if path.contains("/tools/hello") {
+                        ("200 OK", r#"{"echo":true}"#.to_string())
+                    } else {
+                        ("404 Not Found", r#"{"error":"not found"}"#.to_string())
+                    };
+                    let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "wroom-conn-mock-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let store = AgentStore::new(&dir);
+        store.init().unwrap();
+        store.kv_set("allowPrivateNetwork", "true").unwrap();
+        // Slack / Discord bot APIs
+        store
+            .connector_save(
+                Some("con_slack"),
+                "slack",
+                "Slack mock",
+                &json!({"apiBase": base, "channel": "C1"}),
+                true,
+            )
+            .unwrap();
+        set_test_secret("con_slack", "botToken", "xoxb-test");
+        store
+            .connector_save(
+                Some("con_discord"),
+                "discord",
+                "Discord mock",
+                &json!({"apiBase": format!("{base}/api/v10"), "channelId": "C1"}),
+                true,
+            )
+            .unwrap();
+        set_test_secret("con_discord", "botToken", "discord-bot-token");
+        // Email connector for Gmail/Outlook
+        store.connector_save(Some("con_mail"), "email", "Mail mock", &json!({
+            "address": "me@example.test", "oauthClientId": "cid", "oauthTokenEndpoint": format!("{base}/token"),
+            "apiBase": base, "authMode": "oauth2"
+        }), true).unwrap();
+        set_test_secret("con_mail", "oauthRefreshToken", "refresh");
+        set_test_secret("con_mail", "oauthClientSecret", "secret");
+        store
+            .connector_save(
+                Some("con_stripe"),
+                "stripe",
+                "Stripe mock",
+                &json!({"apiBase": base}),
+                true,
+            )
+            .unwrap();
+        set_test_secret("con_stripe", "apiKey", "sk_test");
+        store
+            .connector_save(
+                Some("con_dropbox"),
+                "dropbox",
+                "Dropbox mock",
+                &json!({"apiBase": base}),
+                true,
+            )
+            .unwrap();
+        set_test_secret("con_dropbox", "token", "dbx-token");
+        store
+            .connector_save(
+                Some("con_paypal"),
+                "paypal",
+                "PayPal mock",
+                &json!({"apiBase": base, "clientId": "ppid"}),
+                true,
+            )
+            .unwrap();
+        set_test_secret("con_paypal", "clientSecret", "ppsecret");
+        store
+            .connector_save(
+                Some("con_poppy"),
+                "poppy",
+                "Poppy mock",
+                &json!({"baseUrl": base}),
+                true,
+            )
+            .unwrap();
+        let dir_path = dir.as_path();
+
+        let slack = call_tool_local(
+            &store,
+            dir_path,
+            "slack_read_messages",
+            &json!({"connector": "con_slack"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(slack["items"][0]["text"], "Salut Slack");
+        let discord = call_tool_local(
+            &store,
+            dir_path,
+            "discord_read_messages",
+            &json!({"connector": "con_discord"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(discord["items"][0]["content"], "Salut Discord");
+        let labels = call_tool_local(
+            &store,
+            dir_path,
+            "gmail_labels",
+            &json!({"connector": "con_mail"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(labels["items"][0]["name"], "INBOX");
+        let folders = call_tool_local(
+            &store,
+            dir_path,
+            "outlook_folders",
+            &json!({"connector": "con_mail"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(folders["items"][0]["name"], "Boîte de réception");
+        let customers = call_tool_local(
+            &store,
+            dir_path,
+            "stripe_list_customers",
+            &json!({"connector": "con_stripe"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(customers["items"][0]["email"], "a@b.c");
+        let payments = call_tool_local(
+            &store,
+            dir_path,
+            "stripe_list_payments",
+            &json!({"connector": "con_stripe"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(payments["items"][0]["amount"], 1200);
+        let dropbox = call_tool_local(
+            &store,
+            dir_path,
+            "dropbox_list",
+            &json!({"connector": "con_dropbox"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dropbox["items"][0]["name"], "doc.txt");
+        let paypal = call_tool_local(
+            &store,
+            dir_path,
+            "paypal_transactions",
+            &json!({"connector": "con_paypal"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(paypal["items"][0]["id"], "T1");
+        let manifest = call_tool_local(
+            &store,
+            dir_path,
+            "poppy_manifest",
+            &json!({"connector": "con_poppy"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(manifest["manifest"]["name"], "poppy-mock");
+        let called = call_tool_local(
+            &store,
+            dir_path,
+            "poppy_call",
+            &json!({"connector": "con_poppy", "path": "/tools/hello", "payload": {"x": 1}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(called["data"]["echo"], true);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

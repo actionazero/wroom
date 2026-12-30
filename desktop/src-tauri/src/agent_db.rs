@@ -604,6 +604,20 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         Ok(())
     }
 
+    /// Rotates the SQLCipher database key (PRAGMA rekey). The caller must update the keyring key
+    /// immediately after this call succeeds.
+    pub fn rekey(&self, new_key_hex: &str) -> Result<(), String> {
+        if new_key_hex.len() < 32 || !new_key_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(
+                "Nouvelle clé SQLCipher invalide (hexadécimal 32+ caractères attendu).".into(),
+            );
+        }
+        let conn = self.conn()?;
+        conn.execute_batch(&format!("PRAGMA rekey = \"x'{}'\";", new_key_hex))
+            .map_err(|e| format!("Rotation de clé SQLCipher : {e}"))?;
+        Ok(())
+    }
+
     /// Consistent copy of the SQLite database (secrets never live here).
     pub fn backup_to(&self, dest: &std::path::Path) -> Result<(), String> {
         if let Some(parent) = dest.parent() {
@@ -2731,5 +2745,30 @@ mod tests {
         );
         assert_eq!(store2.kv_get("legacy").as_deref(), Some("oui"));
         let _ = std::fs::remove_dir_all(&base2);
+    }
+    #[test]
+    fn sqlcipher_key_rotation_rekeys_database() {
+        let base =
+            std::env::temp_dir().join(format!("wroom-rekey-{}-{}", std::process::id(), now_ms()));
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let sid = store.session_create("Avant rotation", None).unwrap();
+        let new_key = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        store.rekey(new_key).unwrap();
+        // Old key no longer opens the DB.
+        assert!(store.conn().is_err());
+        // New key opens it and preserves the data.
+        let conn = Connection::open(&store.path).unwrap();
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", new_key))
+            .unwrap();
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id=?1",
+                params![sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "Avant rotation");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
