@@ -320,6 +320,13 @@ export function Lightbox() {
   const [busyEdit, setBusyEdit] = useState(false);
   const [provOpen, setProvOpen] = useState(false);
   const [prov, setProv] = useState<{ manifest?: unknown; verified?: boolean; signed?: boolean; sidecarPath?: string } | null>(null);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [segments, setSegments] = useState<{ startS: number; endS: number }[]>([{ startS: 0, endS: 5 }]);
+  const [transition, setTransition] = useState("fade");
+  const [transitionS, setTransitionS] = useState(0.5);
+  const [audioPath, setAudioPath] = useState("");
+  const [keyTimes, setKeyTimes] = useState("0.5, 1, 2");
+  const [busyTimeline, setBusyTimeline] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const ref = useFocusTrap(!!lb);
   const isTop = useLayer(!!lb);
@@ -379,6 +386,46 @@ export function Lightbox() {
       /* toast */
     } finally {
       setBusyEdit(false);
+    }
+  };
+  const openTimeline = () => {
+    if (!asset) return;
+    setSegments([{ startS: 0, endS: Math.max(1, Math.round(((asset.durationMs ?? 5000) / 1000) * 10) / 10) }]);
+    setTimelineOpen(true);
+  };
+  const runTimeline = async () => {
+    if (!asset || busyTimeline) return;
+    setBusyTimeline(true);
+    try {
+      const r = await call<{ asset: Asset }>("video.timeline", {
+        segments: segments.map((s) => ({ assetId: asset.id, startS: s.startS, endS: s.endS })),
+        transition,
+        transitionS,
+        audioPath: audioPath.trim() || undefined,
+      });
+      setTimelineOpen(false);
+      followDerived(r.asset);
+      pushToast({ tone: "ok", title: t("Montage timeline créé") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyTimeline(false);
+    }
+  };
+  const runFrames = async () => {
+    if (!asset || busyTimeline) return;
+    const times = keyTimes.split(/[;\s]+/).map((x) => Number(x.replace(",", "."))).filter((x) => Number.isFinite(x) && x >= 0).slice(0, 12);
+    if (!times.length) return;
+    setBusyTimeline(true);
+    try {
+      const r = await call<{ assets: Asset[] }>("video.frames", { assetId: asset.id, times });
+      setTimelineOpen(false);
+      followDerived(r.assets?.[0]);
+      pushToast({ tone: "ok", title: t("{count} image(s) clé(s) extraite(s)", { count: r.assets?.length ?? 0 }) }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyTimeline(false);
     }
   };
   const openProvenance = async () => {
@@ -537,6 +584,7 @@ export function Lightbox() {
                 </>
               )}
               {asset.kind === "video" && <Button icon={<Scissors className="size-4" />} onClick={openVideoEditor}>{t("Découper / image clé")}</Button>}
+              {asset.kind === "video" && <Button icon={<Film className="size-4" />} onClick={openTimeline}>{t("Timeline multi-scènes")}</Button>}
               {asset.kind === "video" && <Button icon={<Wand2 className="size-4" />} onClick={() => { close(); void useAsReference(asset, "video"); }}>{t("Sửa video")}</Button>}
               <Button icon={<ShieldCheck className="size-4" />} onClick={() => void openProvenance()}>{t("Provenance C2PA")}</Button>
               <Button variant="ghost" icon={<Trash2 className="size-4" />} onClick={() => setConfirmTrash(true)}>
@@ -567,6 +615,63 @@ export function Lightbox() {
               <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={endS} onChange={(e) => setEndS(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
               <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Image clé à (s)")}<input type="number" min={0} step={0.1} value={frameAt} onChange={(e) => setFrameAt(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
             </div>
+          </div>
+        </Dialog>
+      )}
+      {timelineOpen && asset && (
+        <Dialog
+          open
+          onClose={() => setTimelineOpen(false)}
+          title={t("Timeline vidéo (segments, transitions, audio, images clés)")}
+          width={700}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setTimelineOpen(false)} disabled={busyTimeline}>{t("Annuler")}</Button>
+              <Button variant="secondary" loading={busyTimeline} onClick={() => void runFrames()}>{t("Extraire les images clés")}</Button>
+              <Button variant="primary" loading={busyTimeline} onClick={() => void runTimeline()}>{t("Créer le montage")}</Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            {/* Visual timeline strip: proportional blocks for each segment. */}
+            <div className="flex h-12 w-full overflow-hidden rounded-[12px] border border-line bg-ink/5" role="img" aria-label={t("Aperçu de la timeline")}>
+              {segments.map((s, i) => {
+                const total = segments.reduce((sum, x) => sum + Math.max(0.1, x.endS - x.startS), 0);
+                const width = `${Math.max(8, ((Math.max(0.1, s.endS - s.startS)) / total) * 100)}%`;
+                return (
+                  <div key={i} style={{ width }} className={cx("flex items-center justify-center border-r border-surface/60 text-xs font-semibold text-white", ["bg-accent", "bg-emerald-600", "bg-amber-600", "bg-purple-600"][i % 4])}>
+                    {i + 1}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex max-h-[230px] flex-col gap-2 overflow-y-auto">
+              {segments.map((s, i) => (
+                <div key={i} className="flex flex-wrap items-end gap-2 rounded-[10px] bg-ink/5 p-2">
+                  <span className="text-xs font-medium text-ink-2">{t("Segment {index}", { index: i + 1 })}</span>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Début (s)")}<input type="number" min={0} step={0.1} value={s.startS} onChange={(e) => setSegments((cur) => cur.map((x, j) => j === i ? { ...x, startS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={s.endS} onChange={(e) => setSegments((cur) => cur.map((x, j) => j === i ? { ...x, endS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  {segments.length > 1 && <Button size="sm" variant="ghost" onClick={() => setSegments((cur) => cur.filter((_, j) => j !== i))}>{t("Retirer")}</Button>}
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setSegments((cur) => [...cur, { startS: 0, endS: cur[0]?.endS ?? 5 }])} disabled={segments.length >= 12}>{t("Ajouter un segment")}</Button>
+              <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Transition")}
+                <select value={transition} onChange={(e) => setTransition(e.target.value)} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="fade">{t("Fondu")}</option>
+                  <option value="dissolve">{t("Dissolution")}</option>
+                  <option value="wipeleft">{t("Voile vers la gauche")}</option>
+                  <option value="slideleft">{t("Glissement vers la gauche")}</option>
+                  <option value="cut">{t("Coupe franche")}</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Durée transition (s)")}<input type="number" min={0.1} max={2} step={0.1} value={transitionS} onChange={(e) => setTransitionS(Number(e.target.value))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex min-w-[180px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Audio du workspace (optionnel)")}<input value={audioPath} onChange={(e) => setAudioPath(e.target.value)} placeholder="uploads/musique.mp3" className="h-8 w-full rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+            </div>
+            <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Timestamps des images clés (séparés par des virgules)")}
+              <input value={keyTimes} onChange={(e) => setKeyTimes(e.target.value)} placeholder="0.5, 1, 2" className="h-8 w-full rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" />
+            </label>
           </div>
         </Dialog>
       )}

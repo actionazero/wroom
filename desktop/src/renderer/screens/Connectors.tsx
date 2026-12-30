@@ -482,6 +482,10 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [vault, setVault] = useState<{ enabled: boolean; lockedOnDisk?: boolean; note?: string } | null>(null);
   const [vaultPass, setVaultPass] = useState("");
   const [busyVault, setBusyVault] = useState(false);
+  const [provStatus, setProvStatus] = useState<{ configured?: boolean; subject?: string | null } | null>(null);
+  const [certPem, setCertPem] = useState("");
+  const [keyPem, setKeyPem] = useState("");
+  const [busyProv, setBusyProv] = useState(false);
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -555,7 +559,35 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       .then((r) => setBackups(r.items ?? []), () => undefined);
     call<{ enabled: boolean; lockedOnDisk?: boolean; note?: string }>("vault.status", {}, { quiet: true })
       .then(setVault, () => undefined);
+    call<{ configured?: boolean; subject?: string | null }>("provenance.status", {}, { quiet: true })
+      .then(setProvStatus, () => undefined);
   }, []);
+  const saveCertificate = async () => {
+    setBusyProv(true);
+    try {
+      const st = await call<{ configured?: boolean; subject?: string | null }>("provenance.setCertificate", { certPem, keyPem });
+      setProvStatus(st);
+      setCertPem("");
+      setKeyPem("");
+      pushToast({ tone: "ok", title: t("Certificat C2PA installé : les prochains médias seront signés.") }, 5000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyProv(false);
+    }
+  };
+  const clearCertificate = async () => {
+    setBusyProv(true);
+    try {
+      const st = await call<{ configured?: boolean }>("provenance.clearCertificate", {});
+      setProvStatus(st);
+      pushToast({ tone: "ok", title: t("Certificat C2PA retiré") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyProv(false);
+    }
+  };
   const enableVault = async () => {
     if (vaultPass.trim().length < 8) {
       pushToast({ tone: "danger", title: t("Le mot de passe du coffre doit contenir au moins 8 caractères.") }, 5000);
@@ -928,6 +960,27 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           {vault?.enabled && <Button size="sm" variant="ghost" disabled={busyVault} onClick={() => void disableVault()}>{t("Désactiver")}</Button>}
         </div>
         {vault?.note && <p className="mt-2 text-xs text-ink-3">{t(vault.note)}</p>}
+      </section>
+
+      <section className="glass-card rounded-lg p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-md font-semibold text-ink">{t("Signature C2PA des médias (certificat utilisateur)")}</h2>
+            <p className="mt-1 text-sm text-ink-2">{t("Fournissez un certificat X.509 et sa clé privée PEM : chaque média généré reçoit un manifeste de provenance signé (openssl SHA-256) vérifiable.")}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Pill tone={provStatus?.configured ? "ok" : "neutral"}>{provStatus?.configured ? t("Signature active") : t("Non configurée")}</Pill>
+            {provStatus?.configured && <Button size="sm" variant="ghost" loading={busyProv} onClick={() => void clearCertificate()}>{t("Retirer")}</Button>}
+          </div>
+        </div>
+        {provStatus?.subject && <p className="mt-2 break-all font-mono text-xs text-ink-3">{provStatus.subject}</p>}
+        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+          <textarea value={certPem} onChange={(e) => setCertPem(e.target.value)} rows={4} placeholder={t("Certificat X.509 (PEM)")} aria-label={t("Certificat X.509 (PEM)")} className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none" />
+          <textarea value={keyPem} onChange={(e) => setKeyPem(e.target.value)} rows={4} placeholder={t("Clé privée (PEM)")} aria-label={t("Clé privée (PEM)")} className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none" />
+        </div>
+        <div className="mt-2 flex justify-end">
+          <Button size="sm" variant="secondary" icon={<Save className="size-3.5" />} loading={busyProv} disabled={!certPem.trim() || !keyPem.trim()} onClick={() => void saveCertificate()}>{t("Installer le certificat C2PA")}</Button>
+        </div>
       </section>
 
       <section className="glass-card rounded-lg p-5">

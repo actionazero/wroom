@@ -48,3 +48,12 @@ Le bridge Tauri est mocké côté renderer : les commandes Rust réelles sont co
 `cargo test --lib` et par la CI Rust (base, connecteurs, worker, proxy egress, sauvegardes, PWA,
 approbations). Le serveur Vite preview sert le bundle statique ; il n'embarque pas le WebView
 Tauri ni le serveur API Rust.
+
+
+## E2E Tauri réel (WebKitWebDriver)
+
+`desktop/e2e-tauri/smoke.mjs` pilote la **vraie WebView Tauri** via `tauri-driver` et
+`WebKitWebDriver` (workflow `.github/workflows/tauri-e2e.yml`, Xvfb) : démarrage de
+l'application, vérification du titre Wroom, navigation vers l'écran Connecteurs et contrôle du
+rendu. Le workflow Playwright reste la suite fonctionnelle complète (rapide, déterministe) ; le
+smoke Tauri valide la chaîne WebView/WebDriver réelle.

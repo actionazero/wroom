@@ -268,6 +268,19 @@ l'application arrêtent Chromium.
   `poppy_call`) ; lectures autorisées par défaut, écritures/envois soumis à approbation.
 - **Déploiement** : `packaging/docker/` (image Arch headless + compose et variables
   `WROOM_API_ENABLED/PORT/ACCESS`, `WROOM_BOOTSTRAP_API_KEY`) et `packaging/remote/auto-update.sh`
-  + timer systemd `wroom-update.timer`.
+  + timer systemd `wroom-update.timer` ; workflow `docker.yml` (build + smoke test + GHCR) et
+  `packaging/remote/deploy-vps.sh` (déploiement SSH automatisé).
+- **C2PA signé (0.27.0)** : `provenance.setCertificate` stocke certificat X.509 + clé PEM au
+  trousseau ; `sign_manifest_in_place` signe les manifestes (openssl SHA-256) et
+  `verify_manifest` vérifie signature + empreinte. `provenance.status/clearCertificate`.
+- **Entrants Slack/Discord (0.27.0)** : `/v1/connectors/slack/events` (HMAC v0 signing secret)
+  et `/v1/connectors/discord/interactions` (Ed25519 clé publique) ; réponses agent via
+  `slack_send_message`/`discord_send_message` (webhook ou bot).
+- **Gmail/Outlook étendus (0.27.0)** : `gmail_labels/thread/drafts/draft_create/draft_send`,
+  `outlook_folders/thread/drafts/draft_create/draft_send`.
+- **Timeline vidéo (0.27.0)** : `video.timeline` (segments, xfade, audio workspace) et
+  `video.frames` (images clés multiples), UI dans la visionneuse.
+- **E2E Tauri WebDriver** : `desktop/e2e-tauri/smoke.mjs` + workflow `tauri-e2e.yml`
+  (`tauri-driver` + `WebKitWebDriver` sous Xvfb).
 - Approbations et journal d'audit locaux ; aucune télémétrie.
 - Les clés API externes `staff` sont requises pour déclencher l'agent via REST/MCP.

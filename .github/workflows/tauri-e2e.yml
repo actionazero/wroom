@@ -1,0 +1,58 @@
+name: Tauri WebDriver E2E
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/e2e-tauri/**'
+      - '.github/workflows/tauri-e2e.yml'
+  workflow_dispatch:
+
+jobs:
+  tauri-e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
+            libssl-dev libsqlite3-dev patchelf build-essential pkg-config \
+            webkit2gtk-driver xvfb
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+      - name: Install frontend dependencies and build
+        working-directory: desktop
+        run: npm ci && npm run build
+      - name: Build Wroom (debug)
+        working-directory: desktop/src-tauri
+        run: cargo build --locked
+      - name: Install tauri-driver
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-driver
+      - name: Run real Tauri WebDriver smoke test
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/wroom-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/wroom-config"
+          export WROOM_API_ENABLED=1
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          xvfb-run -a tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$RUNNER_TEMP/tauri-driver.log" 2>&1 &
+          DRIVER_PID=$!
+          trap 'kill $DRIVER_PID 2>/dev/null || true' EXIT
+          node desktop/e2e-tauri/smoke.mjs
+      - name: Upload driver log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-driver-log
+          path: ${{ runner.temp }}/tauri-driver.log
+          if-no-files-found: ignore

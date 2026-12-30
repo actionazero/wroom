@@ -264,9 +264,18 @@ pub async fn secret_hmac_check(
     message: &str,
     signature: Option<&str>,
 ) -> Result<Value, String> {
+    secret_hmac_check_prefix(id, message, signature, "sha256=").await
+}
+
+pub async fn secret_hmac_check_prefix(
+    id: &str,
+    message: &str,
+    signature: Option<&str>,
+    prefix: &str,
+) -> Result<Value, String> {
     request(
         "secret_hmac",
-        json!({"id": id, "message": message, "signature": signature}),
+        json!({"id": id, "message": message, "signature": signature, "prefix": prefix}),
         15,
     )
     .await
@@ -446,11 +455,16 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
             let id = req_str(&req, "id")?;
             let message = req_str(&req, "message")?;
             let signature = req.get("signature").and_then(|v| v.as_str());
+            let prefix = req
+                .get("prefix")
+                .and_then(|v| v.as_str())
+                .filter(|s| matches!(*s, "sha256=" | "v0="))
+                .unwrap_or("sha256=");
             match crate::secrets::get_secret(id).filter(|s| !s.is_empty()) {
                 None => Ok(json!({"present": false, "valid": false})),
                 Some(secret) => {
                     let expected = format!(
-                        "sha256={}",
+                        "{prefix}{}",
                         crate::api_server::hmac_sha256_hex(secret.as_bytes(), message.as_bytes())
                     );
                     let valid = signature

@@ -38,6 +38,7 @@ pub async fn dispatch(
         || command.starts_with("vault.")
         || command.starts_with("media.")
         || command.starts_with("usage.")
+        || command.starts_with("provenance.")
     {
         if let Some(res) = crate::agent::handle_command(app.clone(), state, command, &input).await {
             return res;
@@ -149,6 +150,8 @@ fn is_known_command(c: &str) -> bool {
             | "library.get"
             | "video.trim"
             | "video.frame"
+            | "video.frames"
+            | "video.timeline"
             | "asset.provenance"
             | "settings.set"
             | "settings.pickLibraryDir"
@@ -270,8 +273,9 @@ fn derived_asset(
         created_at: now_ms(),
         rev,
     };
-    let manifest =
+    let mut manifest =
         crate::provenance::manifest_for(path, &asset.prompt, kind, Some(&source.id), &sha);
+    let _ = crate::provenance::sign_manifest_in_place(&mut manifest);
     let _ = crate::provenance::write_sidecar(path, &manifest);
     db.assets.push(asset.clone());
     emit(
@@ -366,6 +370,145 @@ async fn cmd_video_frame(
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
 }
 
+async fn cmd_video_frames(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "video")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Vidéo introuvable."))?;
+    let times: Vec<f64> = input
+        .get("times")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_f64())
+                .filter(|t| *t >= 0.0)
+                .take(12)
+                .collect()
+        })
+        .unwrap_or_default();
+    if times.is_empty() {
+        return Err(CmdError::validation(
+            "Indiquez au moins un timestamp (times).",
+        ));
+    }
+    let src_path = std::path::PathBuf::from(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::not_found(
+            "Fichier vidéo introuvable sur le disque.",
+        ));
+    }
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let mut assets = Vec::new();
+    for at in times {
+        let out = src_path.with_file_name(format!("{stem}-frame-{:.2}s.jpg", at).replace('.', "_"));
+        crate::media::extract_frame(&src_path, &out, at)
+            .await
+            .map_err(CmdError::validation)?;
+        let prompt = format!("Image clé à {:.2} s — {}", at, source.prompt);
+        let asset = derived_asset(db, events, &source, "image", &out, prompt, None);
+        assets.push(serde_json::to_value(&asset).unwrap_or(json!({})));
+    }
+    Ok(json!({"assets": assets}))
+}
+
+async fn cmd_video_timeline(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+    data_dir: &Path,
+) -> Result<Value, CmdError> {
+    let segs = input
+        .get("segments")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if segs.is_empty() {
+        return Err(CmdError::validation(
+            "Ajoutez au moins un segment à la timeline.",
+        ));
+    }
+    if segs.len() > 12 {
+        return Err(CmdError::validation("Timeline limitée à 12 segments."));
+    }
+    let mut clips: Vec<(std::path::PathBuf, f64, f64)> = Vec::new();
+    let mut first: Option<Asset> = None;
+    for seg in &segs {
+        let id = get_s(seg, "assetId");
+        let source = db
+            .assets
+            .iter()
+            .find(|a| a.id == id && a.kind == "video")
+            .cloned()
+            .ok_or_else(|| CmdError::not_found("Segment vidéo introuvable."))?;
+        let start = seg
+            .get("startS")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .max(0.0);
+        let end = seg.get("endS").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if !(end > start) {
+            return Err(CmdError::validation(
+                "Chaque segment doit avoir une fin après son début.",
+            ));
+        }
+        if first.is_none() {
+            first = Some(source.clone());
+        }
+        clips.push((std::path::PathBuf::from(&source.path), start, end));
+    }
+    let source = first.unwrap();
+    let transition = input
+        .get("transition")
+        .and_then(|v| v.as_str())
+        .unwrap_or("fade");
+    let transition_s = input
+        .get("transitionS")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.5);
+    let audio_path = input
+        .get("audioPath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|rel| crate::sandbox::safe_join(&crate::sandbox::workspace_dir(data_dir), rel))
+        .transpose()
+        .map_err(CmdError::validation)?;
+    let src_path = std::path::PathBuf::from(&source.path);
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let out = src_path.with_file_name(format!("{stem}-timeline-{}.mp4", now_ms()));
+    crate::media::compose_timeline(
+        &clips,
+        transition,
+        transition_s,
+        audio_path.as_deref(),
+        &out,
+    )
+    .await
+    .map_err(CmdError::validation)?;
+    let duration = crate::media::probe_duration_ms(&out);
+    let prompt = format!(
+        "Montage timeline ({} segments, transition {}) — {}",
+        clips.len(),
+        transition,
+        source.prompt
+    );
+    let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
+    Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
 fn cmd_asset_provenance(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let id = get_s(input, "assetId");
     let asset = db
@@ -375,13 +518,15 @@ fn cmd_asset_provenance(db: &Db, input: &Value) -> Result<Value, CmdError> {
         .ok_or_else(|| CmdError::not_found("Téléversement introuvable."))?;
     let path = Path::new(&asset.path);
     let mut manifest = crate::provenance::read_sidecar(path).unwrap_or_else(|| {
-        crate::provenance::manifest_for(
+        let mut m = crate::provenance::manifest_for(
             path,
             &asset.prompt,
             &asset.kind,
             asset.parent_asset_id.as_deref(),
             &asset.sha256,
-        )
+        );
+        let _ = crate::provenance::sign_manifest_in_place(&mut m);
+        m
     });
     if crate::provenance::read_sidecar(path).is_none() && path.is_file() {
         let _ = crate::provenance::write_sidecar(path, &manifest);
@@ -761,6 +906,8 @@ async fn run(
         "library.get" => cmd_library_get(db, input),
         "video.trim" => cmd_video_trim(db, events, input).await,
         "video.frame" => cmd_video_frame(db, events, input).await,
+        "video.frames" => cmd_video_frames(db, events, input).await,
+        "video.timeline" => cmd_video_timeline(db, events, input, &state.paths.data_dir).await,
         "asset.provenance" => cmd_asset_provenance(db, input),
 
         // ------------------------------------------------------------ api

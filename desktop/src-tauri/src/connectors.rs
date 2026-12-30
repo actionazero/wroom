@@ -26,7 +26,8 @@ pub fn secret_fields(kind: &str) -> &'static [&'static str] {
         "vm" => &["privateKey"],
         "metaAds" | "hubspot" | "customHttp" => &["token"],
         "xero" => &["clientSecret", "refreshToken"],
-        "discord" | "slack" => &["botToken"],
+        "discord" => &["botToken"],
+        "slack" => &["botToken", "signingSecret"],
         "webhook" | "rss" => &[],
         _ => &["token"],
     }
@@ -51,7 +52,8 @@ pub fn kind_schema() -> Value {
             "fields": [
                 {"name": "webhookUrl", "label": "URL du webhook (optionnelle)", "required": false},
                 {"name": "botToken", "label": "Jeton de bot Discord (entrant/sortant)", "secret": true, "required": false},
-                {"name": "channelId", "label": "Identifiant du salon (lecture / bot)", "required": false}
+                {"name": "channelId", "label": "Identifiant du salon (lecture / bot)", "required": false},
+                {"name": "publicKey", "label": "Clé publique Discord (interactions webhook, hex)", "required": false}
             ]
         },
         {
@@ -59,6 +61,7 @@ pub fn kind_schema() -> Value {
             "fields": [
                 {"name": "webhookUrl", "label": "URL du webhook (optionnelle)", "required": false},
                 {"name": "botToken", "label": "Jeton de bot Slack (xoxb-…)", "secret": true, "required": false},
+                {"name": "signingSecret", "label": "Signing secret Slack (événements entrants /v1/connectors/slack/events)", "secret": true, "required": false},
                 {"name": "channel", "label": "Canal par défaut (ex. #general ou C123)", "required": false}
             ]
         },
@@ -1261,6 +1264,16 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
         defs.push(json!({"name": "outlook_list", "description": "Lister les e-mails Outlook/Microsoft 365 via Microsoft Graph.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
         defs.push(json!({"name": "outlook_read", "description": "Lire un e-mail Outlook via Microsoft Graph.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
         defs.push(json!({"name": "outlook_send", "description": "Envoyer un e-mail via Microsoft Graph. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
+        defs.push(json!({"name": "gmail_labels", "description": "Lister les libellés Gmail.", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "gmail_thread", "description": "Lire une conversation (thread) Gmail.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
+        defs.push(json!({"name": "gmail_drafts", "description": "Lister les brouillons Gmail.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "gmail_draft_create", "description": "Créer un brouillon Gmail. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
+        defs.push(json!({"name": "gmail_draft_send", "description": "Envoyer un brouillon Gmail. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
+        defs.push(json!({"name": "outlook_folders", "description": "Lister les dossiers Outlook.", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "outlook_thread", "description": "Lister les messages d'une conversation Outlook.", "inputSchema": {"type": "object", "properties": {"conversation_id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["conversation_id"]}}));
+        defs.push(json!({"name": "outlook_drafts", "description": "Lister les brouillons Outlook.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "outlook_draft_create", "description": "Créer un brouillon Outlook. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
+        defs.push(json!({"name": "outlook_draft_send", "description": "Envoyer un brouillon Outlook. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
     }
     if has("googleDrive") {
         defs.push(json!({"name": "drive_list", "description": "Lister les fichiers Google Drive.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "query": {"type": "string"}, "folder_id": {"type": "string"}, "connector": {"type": "string"}}}}));
@@ -1365,6 +1378,16 @@ pub fn is_connector_tool(name: &str) -> bool {
             | "outlook_list"
             | "outlook_read"
             | "outlook_send"
+            | "gmail_labels"
+            | "gmail_thread"
+            | "gmail_drafts"
+            | "gmail_draft_create"
+            | "gmail_draft_send"
+            | "outlook_folders"
+            | "outlook_thread"
+            | "outlook_drafts"
+            | "outlook_draft_create"
+            | "outlook_draft_send"
             | "drive_list"
             | "drive_download"
             | "drive_upload"
@@ -3668,6 +3691,267 @@ pub(crate) async fn call_tool_local(
             }
             Ok(json!({"sent": true}))
         }
+        "gmail_labels" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google indisponible.")?;
+            let resp = http
+                .get("https://gmail.googleapis.com/gmail/v1/users/me/labels")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            let items: Vec<Value> = v["labels"].as_array().map(|a| a.iter().map(|l| json!({"id": l["id"], "name": l["name"], "type": l["type"], "messagesTotal": l["messagesTotal"], "messagesUnread": l["messagesUnread"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "gmail_thread" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google indisponible.")?;
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return Err("Identifiant de thread Gmail manquant.".into());
+            }
+            let resp = http
+                .get(format!(
+                    "https://gmail.googleapis.com/gmail/v1/users/me/threads/{id}"
+                ))
+                .query(&[
+                    ("format", "metadata"),
+                    ("metadataHeaders", "From"),
+                    ("metadataHeaders", "Subject"),
+                    ("metadataHeaders", "Date"),
+                ])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            let items: Vec<Value> = v["messages"].as_array().map(|a| a.iter().map(|m| {
+                let payload = &m["payload"];
+                json!({"id": m["id"], "from": gmail_header(payload, "From"), "to": gmail_header(payload, "To"), "subject": gmail_header(payload, "Subject"), "date": gmail_header(payload, "Date"), "snippet": m["snippet"]})
+            }).collect()).unwrap_or_default();
+            Ok(json!({"id": id, "items": items}))
+        }
+        "gmail_drafts" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google indisponible.")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 50);
+            let resp = http
+                .get("https://gmail.googleapis.com/gmail/v1/users/me/drafts")
+                .query(&[("maxResults", limit.to_string())])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            let mut items = Vec::new();
+            for d in v["drafts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .take(limit as usize)
+            {
+                let did = d["id"].as_str().unwrap_or("");
+                let mut item = json!({"id": did, "threadId": d["message"]["threadId"]});
+                if let Ok(r) = http
+                    .get(format!(
+                        "https://gmail.googleapis.com/gmail/v1/users/me/drafts/{did}"
+                    ))
+                    .query(&[
+                        ("format", "metadata"),
+                        ("metadataHeaders", "To"),
+                        ("metadataHeaders", "Subject"),
+                    ])
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                {
+                    if let Ok(full) = response_json(r, "Gmail").await {
+                        let payload = &full["message"]["payload"];
+                        item["to"] = json!(gmail_header(payload, "To"));
+                        item["subject"] = json!(gmail_header(payload, "Subject"));
+                        item["snippet"] = full["message"]["snippet"].clone();
+                    }
+                }
+                items.push(item);
+            }
+            Ok(json!({"items": items}))
+        }
+        "gmail_draft_create" => {
+            use base64::Engine as _;
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google indisponible.")?;
+            let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("");
+            let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+            let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            let from = cfg_str(row, "address");
+            let raw_msg = format!("From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}");
+            let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_msg.as_bytes());
+            let resp = http
+                .post("https://gmail.googleapis.com/gmail/v1/users/me/drafts")
+                .bearer_auth(&token)
+                .json(&json!({"message": {"raw": raw}}))
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            Ok(json!({"created": true, "id": v["id"], "threadId": v["message"]["threadId"]}))
+        }
+        "gmail_draft_send" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google indisponible.")?;
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return Err("Identifiant de brouillon Gmail manquant.".into());
+            }
+            let resp = http
+                .post("https://gmail.googleapis.com/gmail/v1/users/me/drafts/send")
+                .bearer_auth(&token)
+                .json(&json!({"id": id}))
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            Ok(json!({"sent": true, "id": v["id"]}))
+        }
+        "outlook_folders" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Microsoft indisponible.")?;
+            let resp = http
+                .get("https://graph.microsoft.com/v1.0/me/mailFolders")
+                .query(&[("$top", "100")])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Outlook : {e}"))?;
+            let v = response_json(resp, "Outlook").await?;
+            let items: Vec<Value> = v["value"].as_array().map(|a| a.iter().map(|f| json!({"id": f["id"], "name": f["displayName"], "totalItemCount": f["totalItemCount"], "unreadItemCount": f["unreadItemCount"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "outlook_thread" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Microsoft indisponible.")?;
+            let cid = args
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if cid.is_empty() {
+                return Err("conversation_id manquant.".into());
+            }
+            let filter = format!("conversationId eq '{}'", cid.replace('\'', "''"));
+            let resp = http
+                .get("https://graph.microsoft.com/v1.0/me/messages")
+                .query(&[
+                    ("$filter", filter),
+                    (
+                        "$select",
+                        "id,subject,from,receivedDateTime,bodyPreview".to_string(),
+                    ),
+                    ("$orderby", "receivedDateTime asc".to_string()),
+                    ("$top", "50".to_string()),
+                ])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Outlook : {e}"))?;
+            let v = response_json(resp, "Outlook").await?;
+            let items: Vec<Value> = v["value"].as_array().map(|a| a.iter().map(|m| json!({"id": m["id"], "subject": m["subject"], "from": m["from"]["emailAddress"]["address"], "date": m["receivedDateTime"], "snippet": m["bodyPreview"]})).collect()).unwrap_or_default();
+            Ok(json!({"conversationId": cid, "items": items}))
+        }
+        "outlook_drafts" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Microsoft indisponible.")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 50);
+            let resp = http
+                .get("https://graph.microsoft.com/v1.0/me/mailFolders/drafts/messages")
+                .query(&[
+                    ("$top", limit.to_string()),
+                    (
+                        "$select",
+                        "id,subject,toRecipients,bodyPreview,lastModifiedDateTime".to_string(),
+                    ),
+                ])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Outlook : {e}"))?;
+            let v = response_json(resp, "Outlook").await?;
+            let items: Vec<Value> = v["value"].as_array().map(|a| a.iter().map(|m| json!({"id": m["id"], "subject": m["subject"], "to": m["toRecipients"], "snippet": m["bodyPreview"], "modified": m["lastModifiedDateTime"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "outlook_draft_create" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Microsoft indisponible.")?;
+            let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("");
+            let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+            let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            let resp = http
+                .post("https://graph.microsoft.com/v1.0/me/messages")
+                .bearer_auth(&token)
+                .json(&json!({
+                    "subject": subject, "body": {"contentType": "Text", "content": body},
+                    "toRecipients": [{"emailAddress": {"address": to}}]
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Outlook : {e}"))?;
+            let v = response_json(resp, "Outlook").await?;
+            Ok(json!({"created": true, "id": v["id"]}))
+        }
+        "outlook_draft_send" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Microsoft indisponible.")?;
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return Err("Identifiant de brouillon Outlook manquant.".into());
+            }
+            let resp = http
+                .post(format!(
+                    "https://graph.microsoft.com/v1.0/me/messages/{id}/send"
+                ))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Outlook : {e}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(format!(
+                    "Outlook HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&resp.text().await.unwrap_or_default(), 200)
+                ));
+            }
+            Ok(json!({"sent": true}))
+        }
         "drive_list" => {
             let row = choose(&rows, "googleDrive", wanted)?;
             let token = google_access_token(row)
@@ -4819,7 +5103,7 @@ mod tests {
             assert!(kinds.iter().any(|x| x == k), "missing {k}");
         }
         assert_eq!(secret_fields("discord"), &["botToken"]);
-        assert_eq!(secret_fields("slack"), &["botToken"]);
+        assert_eq!(secret_fields("slack"), &["botToken", "signingSecret"]);
         assert_eq!(
             secret_fields("googleDrive"),
             &["oauthClientSecret", "oauthRefreshToken"]
@@ -4833,6 +5117,10 @@ mod tests {
             "discord_read_messages",
             "gmail_list",
             "outlook_list",
+            "gmail_labels",
+            "gmail_draft_send",
+            "outlook_folders",
+            "outlook_draft_create",
             "drive_upload",
             "dropbox_download",
             "stripe_list_payments",

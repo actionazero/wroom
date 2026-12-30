@@ -1793,6 +1793,28 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                 let to = reply_to.get("to").and_then(|v| v.as_str()).unwrap_or("");
                 let _ = crate::connectors::call_tool(&store, &paths.data_dir, "whatsapp_send_message", &json!({"text": crate::sandbox::truncate_chars(result, 3800), "to": to, "connector": connector})).await;
             }
+            if reply_to.get("kind").and_then(|v| v.as_str()) == Some("slack") {
+                let connector = reply_to
+                    .get("connectorId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let channel = reply_to
+                    .get("channel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let _ = crate::connectors::call_tool(&store, &paths.data_dir, "slack_send_message", &json!({"text": crate::sandbox::truncate_chars(result, 3800), "channel": channel, "connector": connector})).await;
+            }
+            if reply_to.get("kind").and_then(|v| v.as_str()) == Some("discord") {
+                let connector = reply_to
+                    .get("connectorId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let channel = reply_to
+                    .get("channelId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let _ = crate::connectors::call_tool(&store, &paths.data_dir, "discord_send_message", &json!({"content": crate::sandbox::truncate_chars(result, 3800), "channel_id": channel, "connector": connector})).await;
+            }
         }
     }
 }
@@ -3671,6 +3693,16 @@ pub async fn handle_command(
             let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(30);
             store.search_global(query, limit).map(|items| json!({"items": items}))
         })())),
+        "provenance.status" => Some(ok(Ok(crate::provenance::certificate_status()))),
+        "provenance.setCertificate" => Some(ok((|| {
+            let cert = input.get("certPem").and_then(|v| v.as_str()).unwrap_or("");
+            let key = input.get("keyPem").and_then(|v| v.as_str()).unwrap_or("");
+            crate::provenance::store_certificate(cert, key)
+        })())),
+        "provenance.clearCertificate" => Some(ok(Ok({
+            crate::provenance::clear_certificate();
+            crate::provenance::certificate_status()
+        }))),
         "vault.status" => Some(ok(Ok(crate::vault::status(&data_dir)))),
         "vault.enable" => Some(ok((|| {
             let pass = input.get("passphrase").and_then(|v| v.as_str()).unwrap_or("").trim();

@@ -166,6 +166,121 @@ pub async fn extract_frame(input: &Path, output: &Path, at_s: f64) -> Result<(),
     }
 }
 
+/// Composes a multi-segment timeline with ffmpeg: trims each clip, joins with transition(s) and
+/// optionally muxes an audio track from the workspace. `cut` concatenates without transition.
+pub async fn compose_timeline(
+    clips: &[(std::path::PathBuf, f64, f64)],
+    transition: &str,
+    transition_s: f64,
+    audio: Option<&Path>,
+    output: &Path,
+) -> Result<(), String> {
+    if clips.is_empty() {
+        return Err("Aucun segment dans la timeline.".into());
+    }
+    if clips.len() > 12 {
+        return Err("Timeline limitée à 12 segments.".into());
+    }
+    for (path, start, end) in clips {
+        if !path.is_file() {
+            return Err(format!("Segment introuvable : {}", path.display()));
+        }
+        if !(end > start) {
+            return Err("Chaque segment doit avoir une fin après son début.".into());
+        }
+    }
+    if let Some(parent) = output.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let t = transition_s.clamp(0.1, 2.0);
+    let transition = match transition {
+        "cut" | "fade" | "dissolve" | "wipeleft" | "wiperight" | "slideleft" | "slideright"
+        | "slideup" | "slidedown" => transition,
+        _ => "fade",
+    };
+    let mut args: Vec<String> = Vec::new();
+    let mut durations = Vec::new();
+    for (path, start, end) in clips {
+        let s = start.max(0.0);
+        let dur = (end - s).max(0.1);
+        durations.push(dur);
+        args.extend([
+            "-ss".into(),
+            format!("{s:.3}"),
+            "-t".into(),
+            format!("{dur:.3}"),
+            "-i".into(),
+            path.to_string_lossy().to_string(),
+        ]);
+    }
+    let audio_idx = if let Some(a) = audio {
+        if !a.is_file() {
+            return Err("Piste audio introuvable dans le workspace.".into());
+        }
+        let idx = clips.len();
+        args.extend(["-i".into(), a.to_string_lossy().to_string()]);
+        Some(idx)
+    } else {
+        None
+    };
+    let mut filter = String::new();
+    for i in 0..clips.len() {
+        filter.push_str(&format!(
+            "[{i}:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS[v{i}];"
+        ));
+    }
+    if clips.len() == 1 || transition == "cut" {
+        if clips.len() == 1 {
+            filter.push_str("[v0]null[vout]");
+        } else {
+            let ins: String = (0..clips.len()).map(|i| format!("[v{i}]")).collect();
+            filter.push_str(&format!("{ins}concat=n={}:v=1:a=0[vout]", clips.len()));
+        }
+    } else {
+        let mut cur = "v0".to_string();
+        let mut acc = durations[0];
+        for i in 1..clips.len() {
+            let out = format!("vx{i}");
+            let off = (acc - t).max(0.0);
+            filter.push_str(&format!(
+                "[{cur}][v{i}]xfade=transition={transition}:duration={t:.3}:offset={off:.3}[{out}];"
+            ));
+            acc = off + durations[i];
+            cur = out;
+        }
+        filter.push_str(&format!("[{cur}]null[vout]"));
+    }
+    args.extend([
+        "-filter_complex".into(),
+        filter,
+        "-map".into(),
+        "[vout]".into(),
+    ]);
+    if let Some(idx) = audio_idx {
+        args.extend([
+            "-map".into(),
+            format!("{idx}:a"),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "160k".into(),
+            "-shortest".into(),
+        ]);
+    } else {
+        args.push("-an".into());
+    }
+    args.extend([
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-crf".into(),
+        "23".into(),
+        output.to_string_lossy().to_string(),
+    ]);
+    run_ff(&args, 360).await
+}
+
 pub fn probe_duration_ms(path: &Path) -> Option<i64> {
     let out = std::process::Command::new("ffprobe")
         .args([
@@ -280,6 +395,77 @@ mod tests {
         assert!(frame.is_file());
         assert!(std::fs::metadata(&frame)
             .map(|m| m.len() > 0)
+            .unwrap_or(false));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[tokio::test]
+    async fn compose_timeline_with_transition_and_audio_when_ffmpeg_available() {
+        if !crate::sandbox::binary_available("ffmpeg") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "wroom-timeline-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let src = base.join("src.mp4");
+        let gen = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=160x90:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&src)
+            .status()
+            .await;
+        if !matches!(gen, Ok(s) if s.success()) || !src.is_file() {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let audio = base.join("tone.wav");
+        let agen = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&audio)
+            .status()
+            .await;
+        let audio_ok = matches!(agen, Ok(s) if s.success()) && audio.is_file();
+        let out = base.join("timeline.mp4");
+        let clips = vec![(src.clone(), 0.0, 0.5), (src.clone(), 0.0, 0.5)];
+        compose_timeline(
+            &clips,
+            "fade",
+            0.2,
+            if audio_ok {
+                Some(audio.as_path())
+            } else {
+                None
+            },
+            &out,
+        )
+        .await
+        .unwrap();
+        assert!(out.is_file());
+        assert!(std::fs::metadata(&out)
+            .map(|m| m.len() > 1000)
             .unwrap_or(false));
         let _ = std::fs::remove_dir_all(&base);
     }

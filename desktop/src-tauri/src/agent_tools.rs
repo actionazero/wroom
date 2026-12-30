@@ -72,6 +72,12 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "gmail_read"
         | "outlook_list"
         | "outlook_read"
+        | "gmail_labels"
+        | "gmail_thread"
+        | "gmail_drafts"
+        | "outlook_folders"
+        | "outlook_thread"
+        | "outlook_drafts"
         | "drive_list"
         | "drive_download"
         | "dropbox_list"
@@ -111,6 +117,10 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "hubspot_create_contact"
         | "gmail_send"
         | "outlook_send"
+        | "gmail_draft_create"
+        | "gmail_draft_send"
+        | "outlook_draft_create"
+        | "outlook_draft_send"
         | "drive_upload"
         | "dropbox_upload" => "ask",
         _ if tool.starts_with("computer_") => "ask",

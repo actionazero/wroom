@@ -173,6 +173,14 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
                 .post(whatsapp_webhook)
                 .layer(DefaultBodyLimit::max(256 * 1024)),
         )
+        .route(
+            "/v1/connectors/slack/events",
+            post(slack_events).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
+            "/v1/connectors/discord/interactions",
+            post(discord_interactions).layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
         .route("/app", get(pwa_app))
         .route("/app/", get(pwa_app))
         .route("/app/manifest.webmanifest", get(pwa_manifest))
@@ -1594,6 +1602,211 @@ async fn whatsapp_webhook(
     (StatusCode::OK, "EVENT_RECEIVED").into_response()
 }
 
+fn hex_decode(raw: &str) -> Option<Vec<u8>> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    if clean.is_empty() || clean.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    let bytes = clean.as_bytes();
+    for i in (0..bytes.len()).step_by(2) {
+        let hi = (bytes[i] as char).to_digit(16)? as u8;
+        let lo = (bytes[i + 1] as char).to_digit(16)? as u8;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+/// Verifies a Discord Ed25519 interaction signature using openssl (raw 32-byte public key).
+fn verify_ed25519(public_hex: &str, message: &[u8], signature_hex: &str) -> bool {
+    if !crate::sandbox::binary_available("openssl") {
+        return false;
+    }
+    let Some(pub_raw) = hex_decode(public_hex).filter(|v| v.len() == 32) else {
+        return false;
+    };
+    let Some(sig) = hex_decode(signature_hex).filter(|v| v.len() == 64) else {
+        return false;
+    };
+    let mut der = hex_decode("302a300506032b6570032100").unwrap_or_default();
+    der.extend_from_slice(&pub_raw);
+    let dir = std::env::temp_dir().join(format!(
+        "wroom-discord-verify-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let pub_file = dir.join("pub.der");
+    let sig_file = dir.join("sig.bin");
+    let msg_file = dir.join("msg.bin");
+    let _ = std::fs::write(&pub_file, &der);
+    let _ = std::fs::write(&sig_file, &sig);
+    let _ = std::fs::write(&msg_file, message);
+    let ok = std::process::Command::new("openssl")
+        .args(["pkeyutl", "-verify", "-pubin", "-inkey"])
+        .arg(&pub_file)
+        .args(["-keyform", "DER", "-rawin", "-in"])
+        .arg(&msg_file)
+        .arg("-sigfile")
+        .arg(&sig_file)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_dir_all(&dir);
+    ok
+}
+
+async fn slack_events(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let body_str = String::from_utf8_lossy(&body).to_string();
+    let ts = headers
+        .get("x-slack-request-timestamp")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let sig = headers
+        .get("x-slack-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ts_num: i64 = ts.parse().unwrap_or(0);
+    let now = chrono::Utc::now().timestamp();
+    if ts_num == 0 || (now - ts_num).abs() > 300 || sig.is_empty() {
+        return (StatusCode::UNAUTHORIZED, "invalid slack signature").into_response();
+    }
+    let state = ctx.app.state::<crate::store::AppState>();
+    let connectors = state.agent.connectors_list(true).unwrap_or_default();
+    drop(state);
+    let base = format!("v0:{ts}:{body_str}");
+    let mut matched: Option<(String, Value)> = None;
+    for c in connectors
+        .iter()
+        .filter(|c| c["kind"].as_str() == Some("slack"))
+    {
+        let id = c["id"].as_str().unwrap_or("").to_string();
+        let sid = crate::connectors::secret_id(&id, "signingSecret");
+        if let Ok(chk) =
+            crate::worker::secret_hmac_check_prefix(&sid, &base, Some(sig), "v0=").await
+        {
+            if chk.get("present").and_then(|v| v.as_bool()) == Some(true)
+                && chk.get("valid").and_then(|v| v.as_bool()) == Some(true)
+            {
+                matched = Some((id, c.clone()));
+                break;
+            }
+        }
+    }
+    let Some((connector_id, _row)) = matched else {
+        return (StatusCode::UNAUTHORIZED, "invalid slack signature").into_response();
+    };
+    let v: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+    if v["type"].as_str() == Some("url_verification") {
+        return (
+            StatusCode::OK,
+            v["challenge"].as_str().unwrap_or("").to_string(),
+        )
+            .into_response();
+    }
+    if v["type"].as_str() == Some("event_callback") {
+        let ev = &v["event"];
+        let is_msg = ev["type"].as_str() == Some("message");
+        let is_bot = ev.get("bot_id").is_some()
+            || ev.get("subtype").and_then(|s| s.as_str()) == Some("bot_message");
+        let text = ev["text"].as_str().unwrap_or("").trim().to_string();
+        if is_msg && !is_bot && !text.is_empty() {
+            let channel = ev["channel"].as_str().unwrap_or("");
+            let _ = crate::agent::start_run(&ctx.app, &json!({
+                "prompt": text,
+                "source": "slack",
+                "replyTo": {"kind": "slack", "connectorId": connector_id, "channel": channel, "user": ev["user"]}
+            })).await;
+        }
+    }
+    (StatusCode::OK, "ok").into_response()
+}
+
+async fn discord_interactions(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let ts = headers
+        .get("x-signature-timestamp")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let sig = headers
+        .get("x-signature-ed25519")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if ts.is_empty() || sig.is_empty() {
+        return (StatusCode::UNAUTHORIZED, "missing discord signature").into_response();
+    }
+    let state = ctx.app.state::<crate::store::AppState>();
+    let connectors = state.agent.connectors_list(true).unwrap_or_default();
+    drop(state);
+    let mut message = Vec::with_capacity(ts.len() + body.len());
+    message.extend_from_slice(ts.as_bytes());
+    message.extend_from_slice(&body);
+    let mut matched: Option<(String, Value)> = None;
+    for c in connectors
+        .iter()
+        .filter(|c| c["kind"].as_str() == Some("discord"))
+    {
+        let public_key = c
+            .pointer("/config/publicKey")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !public_key.is_empty() && verify_ed25519(public_key, &message, sig) {
+            matched = Some((c["id"].as_str().unwrap_or("").to_string(), c.clone()));
+            break;
+        }
+    }
+    let Some((connector_id, row)) = matched else {
+        return (StatusCode::UNAUTHORIZED, "invalid discord signature").into_response();
+    };
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let typ = v["type"].as_u64().unwrap_or(0);
+    if typ == 1 {
+        return (StatusCode::OK, Json(json!({"type": 1}))).into_response();
+    }
+    let data = &v["data"];
+    let mut prompt = data["name"].as_str().unwrap_or("").to_string();
+    if let Some(opts) = data["options"].as_array() {
+        for o in opts {
+            if let Some(val) = o["value"].as_str() {
+                prompt.push(' ');
+                prompt.push_str(val);
+            }
+        }
+    }
+    if prompt.trim().is_empty() {
+        prompt = data["custom_id"]
+            .as_str()
+            .unwrap_or("Bonjour Wroom")
+            .to_string();
+    }
+    let channel = row
+        .pointer("/config/channelId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let _ = crate::agent::start_run(&ctx.app, &json!({
+        "prompt": prompt.trim(),
+        "source": "discord",
+        "replyTo": {"kind": "discord", "connectorId": connector_id, "channelId": channel, "user": v["member"]["user"]["username"]}
+    })).await;
+    (
+        StatusCode::OK,
+        Json(json!({"type": 4, "data": {"content": "Wroom traite votre demande…"}})),
+    )
+        .into_response()
+}
+
 async fn pwa_app() -> Response {
     (
         [
@@ -2742,5 +2955,59 @@ mod security_tests {
         assert!(
             wrapped.find("window.wroomSpace={state").unwrap() < wrapped.find("bonjour").unwrap()
         );
+    }
+    #[test]
+    fn ed25519_interaction_signature_verification() {
+        if !crate::sandbox::binary_available("openssl") {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("wroom-ed25519-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&dir);
+        let key = dir.join("k.pem");
+        let pubder = dir.join("p.der");
+        let msg = dir.join("m.bin");
+        let sig = dir.join("s.bin");
+        let gen = std::process::Command::new("openssl")
+            .args(["genpkey", "-algorithm", "ED25519", "-out"])
+            .arg(&key)
+            .output();
+        let pubok = std::process::Command::new("openssl")
+            .args(["pkey", "-in"])
+            .arg(&key)
+            .args(["-pubout", "-outform", "DER", "-out"])
+            .arg(&pubder)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        std::fs::write(&msg, b"1710000000{\"type\":1}").unwrap();
+        let signok = std::process::Command::new("openssl")
+            .args(["pkeyutl", "-sign", "-inkey"])
+            .arg(&key)
+            .args(["-rawin", "-in"])
+            .arg(&msg)
+            .arg("-out")
+            .arg(&sig)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if gen.map(|o| o.status.success()).unwrap_or(false) && pubok && signok {
+            let der = std::fs::read(&pubder).unwrap();
+            let raw_pub = &der[der.len() - 32..];
+            let pub_hex = hex::encode(raw_pub);
+            let sig_hex = hex::encode(std::fs::read(&sig).unwrap());
+            assert!(verify_ed25519(
+                &pub_hex,
+                b"1710000000{\"type\":1}",
+                &sig_hex
+            ));
+            assert!(!verify_ed25519(
+                &pub_hex,
+                b"1710000001{\"type\":1}",
+                &sig_hex
+            ));
+            assert!(!verify_ed25519(&pub_hex, b"1710000000{\"type\":1}", "00"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

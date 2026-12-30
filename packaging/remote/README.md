@@ -39,3 +39,12 @@ sudo systemctl daemon-reload && sudo systemctl enable --now wroom-update.timer
 Le script interroge le manifeste (GitHub Releases ou `WROOM_UPDATE_MANIFEST_URL`), télécharge le
 paquet `.pkg.tar.zst`, vérifie son SHA-256, l'installe et redémarre le service. `--check-only`
 permet un test sans installation.
+
+
+## Déploiement automatisé depuis le poste de développement
+```bash
+VPS_HOST=mon-vps.example VPS_USER=root VPS_SSH_KEY=~/.ssh/id_ed25519 \
+  ./packaging/remote/deploy-vps.sh
+```
+Le script copie le dernier paquet Arch + `setup-vps.sh` + `auto-update.sh` + unités systemd,
+installe le paquet, active `wroom-vps.service` et le timer `wroom-update.timer` à distance.

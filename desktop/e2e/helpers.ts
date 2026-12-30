@@ -635,6 +635,19 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           };
           return ok({ asset: derived });
         }
+        case "video.timeline":
+        case "video.frames": {
+          const derived = { id: `ast_tl_${seq++}`, jobId: "job_e2e_1", kind: command === "video.timeline" ? "video" : "image", prompt: "Timeline", createdAt: Date.now(), bytes: 2048 };
+          return ok(command === "video.timeline" ? { asset: derived } : { assets: [derived] });
+        }
+        case "provenance.status":
+          return ok({ configured: !!state.provenanceConfigured, subject: state.provenanceConfigured ? "CN=Wroom Test" : null });
+        case "provenance.setCertificate":
+          state.provenanceConfigured = true;
+          return ok({ configured: true, subject: "CN=Wroom Test" });
+        case "provenance.clearCertificate":
+          state.provenanceConfigured = false;
+          return ok({ configured: false, subject: null });
         case "asset.provenance":
           return ok({
             manifest: { spec: "c2pa-compatible-local-provenance/0.1", signed: false, asset: { sha256: "abc123" } },
