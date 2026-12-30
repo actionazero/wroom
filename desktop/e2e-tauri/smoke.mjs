@@ -4,7 +4,7 @@ import path from "node:path";
 import process from "node:process";
 
 const base = process.env.TAURI_DRIVER_URL || "http://127.0.0.1:4444";
-const app = process.env.WROOM_E2E_APP || path.resolve("desktop/src-tauri/target/debug/wroom");
+const app = process.env.WROOM_E2E_APP || path.resolve("desktop/src-tauri/target/release/wroom");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function http(method, url, body) {

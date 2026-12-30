@@ -32,9 +32,9 @@ jobs:
       - name: Install frontend dependencies and build
         working-directory: desktop
         run: npm ci && npm run build
-      - name: Build Wroom (debug)
+      - name: Build Wroom (release, embedded frontend)
         working-directory: desktop/src-tauri
-        run: cargo build --locked
+        run: cargo build --release --locked
       - name: Install tauri-driver
         uses: taiki-e/install-action@v2
         with:
@@ -44,6 +44,7 @@ jobs:
           export XDG_DATA_HOME="$RUNNER_TEMP/wroom-data"
           export XDG_CONFIG_HOME="$RUNNER_TEMP/wroom-config"
           export WROOM_API_ENABLED=1
+          export WROOM_E2E_APP="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/wroom"
           mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
           xvfb-run -a tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$RUNNER_TEMP/tauri-driver.log" 2>&1 &
           DRIVER_PID=$!
