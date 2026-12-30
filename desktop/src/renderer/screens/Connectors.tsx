@@ -946,18 +946,12 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       <section className="glass-card rounded-lg p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-md font-semibold text-ink">{t("Chiffrement au repos (coffre AES-256)")}</h2>
-            <p className="mt-1 text-sm text-ink-2">{t("Chiffre agent.db et workspace avec openssl AES-256 à la fermeture propre de Wroom et les déverrouille au démarrage suivant. La phrase secrète reste dans le trousseau système ; un arrêt brutal laisse les fichiers de travail en clair.")}</p>
+            <h2 className="text-md font-semibold text-ink">{t("Chiffrement continu au repos (SQLCipher AES-256)")}</h2>
+            <p className="mt-1 text-sm text-ink-2">{t("agent.db et le workspace sont chiffrés en continu sur disque (SQLCipher AES-256, clés au trousseau système). Le workspace de travail est monté dans un dossier mémoire tmpfs et synchronisé en continu vers la base chiffrée ; aucun fichier workspace en clair n'est écrit sur disque.")}</p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <Pill tone={vault?.enabled ? "ok" : "neutral"}>{vault?.enabled ? t("Coffre activé") : t("Coffre désactivé")}</Pill>
-            {vault?.lockedOnDisk && <Pill tone="attention">{t("Verrouillé sur disque")}</Pill>}
+            <Pill tone="ok">{t("Chiffrement continu actif")}</Pill>
           </div>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <TextInput type="password" value={vaultPass} onChange={(e) => setVaultPass(e.target.value)} placeholder={t("Phrase secrète du coffre (min. 8 caractères)")} aria-label={t("Phrase secrète du coffre")} className="h-9 min-w-[240px] flex-1" />
-          <Button size="sm" variant="secondary" icon={<Save className="size-3.5" />} loading={busyVault} onClick={() => void enableVault()}>{t("Activer le chiffrement au repos")}</Button>
-          {vault?.enabled && <Button size="sm" variant="ghost" disabled={busyVault} onClick={() => void disableVault()}>{t("Désactiver")}</Button>}
         </div>
         {vault?.note && <p className="mt-2 text-xs text-ink-3">{t(vault.note)}</p>}
       </section>

@@ -22,9 +22,7 @@ impl SandboxOutput {
 }
 
 pub fn workspace_dir(data_dir: &Path) -> PathBuf {
-    let p = data_dir.join("workspace");
-    let _ = std::fs::create_dir_all(&p);
-    p
+    crate::workspace::workspace_dir(data_dir)
 }
 
 /// Validates a relative path inside the workspace (no traversal, no absolute path).

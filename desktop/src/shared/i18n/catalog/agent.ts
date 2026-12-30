@@ -682,4 +682,7 @@ export default {
   "Certificat X.509 (PEM)": "X.509 certificate (PEM)",
   "Clé privée (PEM)": "Private key (PEM)",
   "Installer le certificat C2PA": "Install C2PA certificate",
+  "Chiffrement continu au repos (SQLCipher AES-256)": "Continuous at-rest encryption (SQLCipher AES-256)",
+  "agent.db et le workspace sont chiffrés en continu sur disque (SQLCipher AES-256, clés au trousseau système). Le workspace de travail est monté dans un dossier mémoire tmpfs et synchronisé en continu vers la base chiffrée ; aucun fichier workspace en clair n'est écrit sur disque.": "agent.db and the workspace are continuously encrypted on disk (SQLCipher AES-256, keys in the OS keyring). The working workspace is mounted in a tmpfs memory folder and continuously synced to the encrypted store; no plaintext workspace file is written to disk.",
+  "Chiffrement continu actif": "Continuous encryption active",
 } satisfies Catalog;

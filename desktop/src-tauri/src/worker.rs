@@ -400,7 +400,10 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
             let name = req_str(&req, "name")?;
             let store = AgentStore::new(Path::new(data_dir));
             let args = req.get("args").cloned().unwrap_or_else(|| json!({}));
-            crate::connectors::call_tool_local(&store, Path::new(data_dir), name, &args).await
+            let res =
+                crate::connectors::call_tool_local(&store, Path::new(data_dir), name, &args).await;
+            let _ = crate::workspace::sync(Path::new(data_dir));
+            res
         }
         "test" => {
             let data_dir = req_str(&req, "dataDir")?;

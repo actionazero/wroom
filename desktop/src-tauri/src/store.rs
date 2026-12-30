@@ -126,6 +126,7 @@ fn apply_pending_restore(paths: &AppPaths) {
     let pending_ws = pending.join("workspace");
     if pending_ws.is_dir() {
         copy_tree(&pending_ws, &crate::sandbox::workspace_dir(&paths.data_dir));
+        let _ = crate::workspace::sync(&paths.data_dir);
     }
     let _ = fs::remove_dir_all(&pending);
 }

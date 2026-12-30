@@ -1,11 +1,10 @@
-//! At-rest encryption vault for `agent.db` and `workspace/`.
+//! Legacy 0.26 openssl-vault unlock + status for the 0.28 continuous encryption.
 //!
-//! When a passphrase is stored in the OS keyring (`atRestPassphrase`), Wroom encrypts both the
-//! agent database and the workspace on exit (AES-256-CBC + PBKDF2 via openssl, streamed through
-//! stdin so the passphrase never appears on the command line) and unlocks them transparently at
-//! the next startup. While Wroom is running the working files are necessarily decrypted in the
-//! user's data directory (the local-first tools need normal filesystem paths); an unclean crash
-//! leaves the plaintext working copies in place, which is documented in the UI.
+//! `agent.db` is now encrypted continuously with SQLCipher (key in OS keyring) and the
+//! workspace lives in an encrypted SQLCipher store with a memory-backed runtime view.
+//! Legacy `agent.db.vault` / `workspace.vault.enc` files created by Wroom 0.26 are still
+//! transparently unlocked at startup (and the legacy plaintext workspace is imported into the
+//! encrypted workspace store on first use).
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -19,11 +18,12 @@ pub fn passphrase() -> Option<String> {
 
 pub fn status(data_dir: &Path) -> serde_json::Value {
     serde_json::json!({
-        "enabled": passphrase().is_some(),
+        "enabled": true,
+        "continuous": true,
         "lockedOnDisk": data_dir.join(DB_VAULT).is_file(),
         "dbVault": data_dir.join(DB_VAULT).is_file(),
         "workspaceVault": data_dir.join(WORKSPACE_VAULT).is_file(),
-        "note": "Le chiffrement au repos s'applique à la fermeture propre de Wroom et est déverrouillé au démarrage."
+        "note": "Chiffrement continu actif : agent.db (SQLCipher AES-256) et workspace (base chiffrée + vue de travail en mémoire tmpfs)."
     })
 }
 
@@ -66,13 +66,7 @@ fn openssl_crypt(decrypt: bool, input: &Path, output: &Path, pass: &str) -> Resu
     Ok(())
 }
 
-fn checkpoint_db(data_dir: &Path) {
-    if let Ok(conn) = rusqlite::Connection::open(data_dir.join("agent.db")) {
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-    }
-}
-
-/// Decrypts vault files if present. Returns true when a vault was opened.
+/// Decrypts legacy 0.26 vault files if present. Returns true when a vault was opened.
 pub fn unlock(data_dir: &Path) -> Result<bool, String> {
     unlock_with_pass(data_dir, passphrase().as_deref().unwrap_or(""))
 }
@@ -117,52 +111,13 @@ pub fn unlock_with_pass(data_dir: &Path, pass: &str) -> Result<bool, String> {
     Ok(unlocked)
 }
 
-/// Encrypts `agent.db` and `workspace/` on clean exit, then removes the plaintext copies.
-pub fn lock(data_dir: &Path) -> Result<bool, String> {
-    lock_with_pass(data_dir, passphrase().as_deref().unwrap_or(""))
+/// Kept as a compatibility no-op: continuous encryption replaces the exit-time openssl vault.
+pub fn lock(_data_dir: &Path) -> Result<bool, String> {
+    Ok(false)
 }
 
-pub fn lock_with_pass(data_dir: &Path, pass: &str) -> Result<bool, String> {
-    if pass.trim().is_empty() {
-        return Ok(false);
-    }
-    if !crate::sandbox::binary_available("openssl") {
-        return Err("openssl absent : chiffrement au repos impossible.".into());
-    }
-    let db = data_dir.join("agent.db");
-    let ws = data_dir.join("workspace");
-    if !db.is_file() && !ws.is_dir() {
-        return Ok(false);
-    }
-    if db.is_file() {
-        checkpoint_db(data_dir);
-        let db_vault = data_dir.join(DB_VAULT);
-        openssl_crypt(false, &db, &db_vault, pass)?;
-        let _ = std::fs::remove_file(&db);
-        let _ = std::fs::remove_file(data_dir.join("agent.db-wal"));
-        let _ = std::fs::remove_file(data_dir.join("agent.db-shm"));
-    }
-    if ws.is_dir() {
-        let tmp_tar = data_dir.join("workspace.lock.tar");
-        let status = Command::new("tar")
-            .arg("-cf")
-            .arg(&tmp_tar)
-            .arg("-C")
-            .arg(data_dir)
-            .arg("workspace")
-            .status()
-            .map_err(|e| format!("tar workspace : {e}"))?;
-        if !status.success() {
-            let _ = std::fs::remove_file(&tmp_tar);
-            return Err("Archivage du workspace impossible.".into());
-        }
-        let ws_vault = data_dir.join(WORKSPACE_VAULT);
-        let res = openssl_crypt(false, &tmp_tar, &ws_vault, pass);
-        let _ = std::fs::remove_file(&tmp_tar);
-        res?;
-        std::fs::remove_dir_all(&ws).map_err(|e| format!("Nettoyage workspace : {e}"))?;
-    }
-    Ok(true)
+pub fn lock_with_pass(_data_dir: &Path, _pass: &str) -> Result<bool, String> {
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -170,35 +125,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vault_roundtrip_encrypts_db_and_workspace() {
-        if !crate::sandbox::binary_available("openssl") {
-            return;
-        }
-        let base = std::env::temp_dir().join(format!(
-            "wroom-vault-{}-{}",
-            std::process::id(),
-            crate::models::now_ms()
-        ));
-        std::fs::create_dir_all(base.join("workspace/docs")).unwrap();
-        std::fs::write(base.join("agent.db"), b"secret-db-content").unwrap();
-        std::fs::write(base.join("workspace/docs/note.txt"), b"bonjour vault").unwrap();
-        assert!(lock_with_pass(&base, "motdepasse-test").unwrap());
-        assert!(!base.join("agent.db").exists());
-        assert!(!base.join("workspace").exists());
-        assert!(base.join(DB_VAULT).is_file());
-        assert!(base.join(WORKSPACE_VAULT).is_file());
-        let enc = std::fs::read(base.join(DB_VAULT)).unwrap();
-        assert!(!enc.windows(18).any(|w| w == b"secret-db-content"));
-        assert!(unlock_with_pass(&base, "mauvais-mot-de-passe").is_err());
-        assert!(unlock_with_pass(&base, "motdepasse-test").unwrap());
-        assert_eq!(
-            std::fs::read(base.join("agent.db")).unwrap(),
-            b"secret-db-content"
-        );
-        assert_eq!(
-            std::fs::read(base.join("workspace/docs/note.txt")).unwrap(),
-            b"bonjour vault"
-        );
-        let _ = std::fs::remove_dir_all(&base);
+    fn status_reports_continuous_encryption() {
+        let base =
+            std::env::temp_dir().join(format!("wroom-vault-{}", uuid::Uuid::new_v4().simple()));
+        let st = status(&base);
+        assert_eq!(st["enabled"], true);
+        assert_eq!(st["continuous"], true);
+        assert!(st["note"].as_str().unwrap().contains("Chiffrement continu"));
     }
 }

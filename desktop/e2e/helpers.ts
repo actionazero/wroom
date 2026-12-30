@@ -671,7 +671,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({ session: s ?? null });
         }
         case "vault.status":
-          return ok({ enabled: !!state.vaultEnabled, lockedOnDisk: false, note: "Le chiffrement au repos s'applique à la fermeture propre." });
+          return ok({ enabled: true, continuous: true, lockedOnDisk: false, note: "Chiffrement continu actif." });
         case "vault.enable":
           state.vaultEnabled = true;
           return ok({ enabled: true, lockedOnDisk: false });

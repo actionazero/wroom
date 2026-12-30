@@ -3137,6 +3137,7 @@ fn create_backup_archive(
         zw.write_all(&db).map_err(|e| e.to_string())?;
     }
     let _ = std::fs::remove_file(&tmp_db);
+    let _ = crate::workspace::sync(data_dir);
     let ws = crate::sandbox::workspace_dir(data_dir);
     if ws.is_dir() {
         let mut budget = 200 * 1024 * 1024usize;

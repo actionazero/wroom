@@ -695,6 +695,7 @@ pub fn execute<'a>(
     args: &'a Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>> {
     Box::pin(async move {
+        crate::workspace::sync_throttled(ctx.data_dir);
         if let Some(short) = name.strip_prefix("computer_") {
             let state = ctx.app.state::<crate::store::AppState>();
             return crate::computer::run_tool(

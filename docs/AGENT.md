@@ -253,7 +253,13 @@ l'application arrêtent Chromium.
 - **Anti-injection avancé (0.26.0)** : normalisation des caractères invisibles/bidi, détection
   FR/EN des tentatives de fuite de prompt, exfiltration de secrets, contournement
   d'approbation, coercition d'outil, usurpation système et payloads encodés.
-- **Chiffrement au repos (0.26.0)** : coffre AES-256 (openssl, clé au trousseau) qui chiffre
+- **Chiffrement continu au repos (0.28.0)** : `agent.db` est chiffré en continu par SQLCipher
+  (AES-256, clé `agentDbKey` au trousseau, migration automatique des bases en clair) et le
+  workspace vit dans `workspace.db` SQLCipher (clé `workspaceDbKey`) avec vue de travail
+  transparente en tmpfs (`$XDG_RUNTIME_DIR`/`/dev/shm`), synchronisée toutes les 2 s, après
+  outils/worker et à la fermeture. L'ancien dossier `workspace/` en clair est importé puis
+  supprimé ; les coffres 0.26 restent déverrouillables au démarrage.
+- **Chiffrement au repos (0.26.0, legacy)** : coffre AES-256 (openssl, clé au trousseau) qui chiffre
   `agent.db` et `workspace/` à la fermeture propre et les déverrouille au démarrage ; réglage
   dans Connecteurs › Runtime, commandes `vault.status/enable/disable`. Un arrêt brutal laisse
   les fichiers de travail en clair (documenté dans l'UI).

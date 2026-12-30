@@ -1,0 +1,321 @@
+//! Continuous transparent workspace encryption.
+//!
+//! Files live encrypted at rest in an SQLCipher database (`workspace.db`, key in OS keyring).
+//! While Wroom runs, the workspace is exposed as a normal directory on a memory-backed tmpfs
+//! path (`$XDG_RUNTIME_DIR` or `/dev/shm`), so every existing tool (bubblewrap shell, Python,
+//! connectors, OCR, ffmpeg…) keeps working unchanged. Changes are flushed into the encrypted
+//! database periodically, after tools/worker calls and on clean exit; a restart materializes
+//! the workspace from `workspace.db` again.
+use rusqlite::{params, Connection};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn workspace_key_hex() -> String {
+    if cfg!(test) {
+        return "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100".to_string();
+    }
+    if let Some(k) = crate::secrets::get_secret("workspaceDbKey").filter(|s| !s.trim().is_empty()) {
+        let k = k.trim().to_string();
+        if k.len() >= 32 {
+            return k;
+        }
+    }
+    let key: [u8; 32] = rand::random();
+    let encoded = hex::encode(key);
+    let _ = crate::secrets::set_secret("workspaceDbKey", &encoded);
+    encoded
+}
+
+fn store_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("workspace.db")
+}
+
+fn open_store(data_dir: &Path) -> Result<Connection, String> {
+    if let Some(parent) = data_dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::create_dir_all(data_dir);
+    let conn = Connection::open(store_path(data_dir)).map_err(|e| format!("Workspace DB : {e}"))?;
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", workspace_key_hex()))
+        .map_err(|e| format!("Clé workspace : {e}"))?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
+        .map_err(|e| format!("Workspace DB : {e}"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, data BLOB NOT NULL, updated_at INTEGER NOT NULL);",
+    )
+    .map_err(|e| format!("Workspace DB : {e}"))?;
+    Ok(conn)
+}
+
+fn path_hash(data_dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
+    hex::encode(&digest[..8])
+}
+
+/// Memory-backed working directory (tmpfs) for the plaintext runtime view.
+pub fn runtime_dir(data_dir: &Path) -> PathBuf {
+    if cfg!(test) {
+        return data_dir.join(".workspace-runtime");
+    }
+    let name = format!("wroom-ws-{}", path_hash(data_dir));
+    if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join(name);
+        }
+    }
+    if Path::new("/dev/shm").is_dir() {
+        return Path::new("/dev/shm").join(name);
+    }
+    data_dir.join(".workspace-runtime")
+}
+
+fn legacy_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("workspace")
+}
+
+fn collect_files(root: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            collect_files(&path, base, out);
+        } else if meta.is_file() {
+            if let Ok(rel) = path.strip_prefix(base) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if let Ok(bytes) = std::fs::read(&path) {
+                    out.push((rel, bytes));
+                }
+            }
+        }
+    }
+}
+
+fn write_runtime_file(runtime: &Path, rel: &str, bytes: &[u8]) {
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir | std::path::Component::RootDir
+        )
+    }) {
+        return;
+    }
+    let dest = runtime.join(rel_path);
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(dest, bytes);
+}
+
+fn import_legacy(conn: &mut Connection, legacy: &Path) -> Result<bool, String> {
+    if !legacy.is_dir() {
+        return Ok(false);
+    }
+    let mut files = Vec::new();
+    collect_files(legacy, legacy, &mut files);
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let now = crate::models::now_ms();
+    for (rel, bytes) in &files {
+        tx.execute(
+            "INSERT INTO files(path,data,updated_at) VALUES(?1,?2,?3) ON CONFLICT(path) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+            params![rel, bytes, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn materialize(data_dir: &Path, runtime: &Path) -> Result<(), String> {
+    let conn = open_store(data_dir)?;
+    let mut stmt = conn
+        .prepare("SELECT path, data FROM files")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(runtime);
+    for row in rows.flatten() {
+        write_runtime_file(runtime, &row.0, &row.1);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn initialized() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Returns the plaintext runtime workspace directory, materializing it from the encrypted
+/// store on first use in this runtime session (and migrating a legacy plaintext `workspace/`).
+pub fn workspace_dir(data_dir: &Path) -> PathBuf {
+    let runtime = runtime_dir(data_dir);
+    let key = runtime.to_string_lossy().to_string();
+    let already = {
+        let mut guard = initialized().lock().unwrap_or_else(|e| e.into_inner());
+        !guard.insert(key)
+    };
+    if already && runtime.is_dir() {
+        return runtime;
+    }
+    if runtime.is_dir() {
+        // Existing runtime directory shared with another Wroom process (e.g. connector worker).
+        return runtime;
+    }
+    let _ = std::fs::create_dir_all(&runtime);
+    let mut conn = match open_store(data_dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Workspace chiffré indisponible : {e}");
+            return runtime;
+        }
+    };
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
+        .unwrap_or(0);
+    let legacy = legacy_dir(data_dir);
+    if count == 0 && legacy.is_dir() {
+        match import_legacy(&mut conn, &legacy) {
+            Ok(_) => {
+                let _ = std::fs::remove_dir_all(&legacy);
+            }
+            Err(e) => eprintln!("Migration workspace en clair : {e}"),
+        }
+    }
+    if let Err(e) = materialize(data_dir, &runtime) {
+        eprintln!("Matérialisation workspace : {e}");
+    }
+    runtime
+}
+
+/// Flushes the runtime workspace into the encrypted SQLCipher database (full snapshot in a
+/// transaction). Safe to call periodically, after tools and on exit; no-op if not mounted yet.
+pub fn sync(data_dir: &Path) -> Result<(), String> {
+    let runtime = runtime_dir(data_dir);
+    if !runtime.is_dir() {
+        return Ok(());
+    }
+    let mut conn = open_store(data_dir)?;
+    let mut files = Vec::new();
+    collect_files(&runtime, &runtime, &mut files);
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM files", [])
+        .map_err(|e| e.to_string())?;
+    let now = crate::models::now_ms();
+    for (rel, bytes) in &files {
+        tx.execute(
+            "INSERT INTO files(path,data,updated_at) VALUES(?1,?2,?3)",
+            params![rel, bytes, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Removes the in-memory runtime view (next `workspace_dir` call rematerializes from disk).
+pub fn unmount(data_dir: &Path) {
+    let runtime = runtime_dir(data_dir);
+    let _ = std::fs::remove_dir_all(&runtime);
+    let key = runtime.to_string_lossy().to_string();
+    if let Ok(mut guard) = initialized().lock() {
+        guard.remove(&key);
+    }
+}
+
+fn last_sync() -> &'static std::sync::Mutex<Option<Instant>> {
+    static LAST: std::sync::OnceLock<std::sync::Mutex<Option<Instant>>> =
+        std::sync::OnceLock::new();
+    LAST.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Throttled sync for hot paths (at most once per 500 ms).
+pub fn sync_throttled(data_dir: &Path) {
+    let due = {
+        let mut guard = last_sync().lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let due = guard
+            .map(|t| now.duration_since(t) > Duration::from_millis(500))
+            .unwrap_or(true);
+        if due {
+            *guard = Some(now);
+        }
+        due
+    };
+    if due {
+        let _ = sync(data_dir);
+    }
+}
+
+pub fn status(data_dir: &Path) -> serde_json::Value {
+    let store = store_path(data_dir);
+    serde_json::json!({
+        "encrypted": true,
+        "algorithm": "SQLCipher (AES-256)",
+        "store": store.to_string_lossy(),
+        "runtimeDir": runtime_dir(data_dir).to_string_lossy(),
+        "runtimeMemoryBacked": runtime_dir(data_dir).starts_with("/dev/shm") || runtime_dir(data_dir).to_string_lossy().contains("run/user"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_is_encrypted_at_rest_and_rematerialized() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-ws-enc-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        // Legacy plaintext workspace migration
+        std::fs::create_dir_all(base.join("workspace/docs")).unwrap();
+        std::fs::write(base.join("workspace/docs/legacy.txt"), b"bonjour chiffre").unwrap();
+        let rt = workspace_dir(&base);
+        assert!(
+            rt.join("docs/legacy.txt").is_file(),
+            "legacy workspace importé"
+        );
+        assert!(
+            !base.join("workspace").exists(),
+            "ancien workspace en clair supprimé"
+        );
+        std::fs::write(rt.join("rapport.txt"), b"contenu secret").unwrap();
+        sync(&base).unwrap();
+        let raw = std::fs::read(base.join("workspace.db")).unwrap();
+        assert!(
+            !raw.starts_with(b"SQLite format 3"),
+            "workspace.db doit être chiffré"
+        );
+        unmount(&base);
+        assert!(!rt.exists());
+        let rt2 = workspace_dir(&base);
+        assert_eq!(
+            std::fs::read(rt2.join("rapport.txt")).unwrap(),
+            b"contenu secret"
+        );
+        assert_eq!(
+            std::fs::read(rt2.join("docs/legacy.txt")).unwrap(),
+            b"bonjour chiffre"
+        );
+        unmount(&base);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

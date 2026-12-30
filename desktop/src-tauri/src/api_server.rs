@@ -912,6 +912,7 @@ async fn create_agent_run(
                     )
                         .into_response();
                 }
+                let _ = crate::workspace::sync(&ctx.paths.data_dir);
                 saved.push(format!("uploads/{fname}"));
             }
             prompt.push_str("\n\nPièces jointes enregistrées dans le workspace : ");

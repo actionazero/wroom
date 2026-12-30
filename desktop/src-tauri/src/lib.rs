@@ -28,6 +28,7 @@ mod update;
 mod vault;
 mod voice;
 mod worker;
+mod workspace;
 
 /// Entry point for the isolated connector/secrets worker (`wroom --connector-worker`).
 pub fn run_connector_worker() {
@@ -368,6 +369,21 @@ pub fn run() {
             if let Err(e) = egress::start(&dd) {
                 eprintln!("Proxy egress local indisponible : {e}");
             }
+            // Initialize the continuous encrypted workspace at startup (migrates legacy workspace/).
+            let _ = workspace::workspace_dir(&dd);
+            let _ = workspace::sync(&dd);
+            {
+                let sync_dd = dd.clone();
+                std::thread::Builder::new()
+                    .name("wroom-ws-sync".into())
+                    .spawn(move || loop {
+                        std::thread::sleep(Duration::from_secs(2));
+                        if workspace::runtime_dir(&sync_dd).is_dir() {
+                            let _ = workspace::sync(&sync_dd);
+                        }
+                    })
+                    .ok();
+            }
             engine::spawn_worker(app.handle().clone());
             agent::spawn_scheduler(app.handle().clone());
             update::spawn_checker(app.handle().clone());
@@ -412,6 +428,8 @@ pub fn run() {
                 tunnel::stop_now();
                 voice::stop_now();
                 let data_dir = app.state::<AppState>().paths.data_dir.clone();
+                let _ = workspace::sync(&data_dir);
+                workspace::unmount(&data_dir);
                 if let Err(e) = vault::lock(&data_dir) {
                     eprintln!("Coffre au repos : {e}");
                 }

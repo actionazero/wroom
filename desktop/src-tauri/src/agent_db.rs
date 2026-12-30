@@ -200,6 +200,74 @@ fn rebuild_search_index(conn: &Connection) -> Result<(), String> {
     }
 }
 
+fn db_key_hex() -> String {
+    if cfg!(test) {
+        return "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string();
+    }
+    if let Some(k) = crate::secrets::get_secret("agentDbKey").filter(|s| !s.trim().is_empty()) {
+        let k = k.trim().to_string();
+        if k.len() >= 32 {
+            return k;
+        }
+    }
+    let key: [u8; 32] = rand::random();
+    let encoded = hex::encode(key);
+    let _ = crate::secrets::set_secret("agentDbKey", &encoded);
+    encoded
+}
+
+fn apply_db_key(conn: &Connection) -> Result<(), String> {
+    let key = db_key_hex();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key))
+        .map_err(|e| format!("Clé SQLCipher : {e}"))
+}
+
+fn open_encrypted(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| format!("SQLite : {e}"))?;
+    apply_db_key(&conn)?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map_err(|e| format!("Base chiffrée illisible : {e}"))?;
+    Ok(conn)
+}
+
+/// Migrates a legacy plaintext SQLite database to SQLCipher transparently (sqlcipher_export).
+fn ensure_encrypted_database(path: &Path) -> Result<Connection, String> {
+    if !path.exists() {
+        return open_encrypted(path);
+    }
+    if let Ok(conn) = open_encrypted(path) {
+        return Ok(conn);
+    }
+    // Not readable with the key: try a plaintext SQLite file and migrate it.
+    let plain = Connection::open(path).map_err(|e| format!("SQLite : {e}"))?;
+    plain
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| format!("Base agent.db illisible (clé SQLCipher incorrecte ?) : {e}"))?;
+    let _ = plain.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let tmp = path.with_extension("db.enc.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let tmp_escaped = tmp.to_string_lossy().replace('\'', "''");
+    let key = db_key_hex();
+    plain
+        .execute_batch(&format!(
+            "ATTACH DATABASE '{}' AS encrypted KEY \"x'{}'\";",
+            tmp_escaped, key
+        ))
+        .map_err(|e| format!("Migration SQLCipher (attach) : {e}"))?;
+    plain
+        .execute_batch("SELECT sqlcipher_export('encrypted'); DETACH DATABASE encrypted;")
+        .map_err(|e| format!("Migration SQLCipher (export) : {e}"))?;
+    drop(plain);
+    std::fs::rename(&tmp, path).map_err(|e| format!("Migration SQLCipher (remplacement) : {e}"))?;
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    open_encrypted(path)
+}
+
 impl AgentStore {
     pub fn new(data_dir: &Path) -> Self {
         AgentStore {
@@ -209,6 +277,7 @@ impl AgentStore {
 
     pub fn conn(&self) -> Result<Connection, String> {
         let conn = Connection::open(&self.path).map_err(|e| format!("SQLite : {e}"))?;
+        apply_db_key(&conn)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
         )
@@ -220,7 +289,11 @@ impl AgentStore {
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = self.conn()?;
+        let conn = ensure_encrypted_database(&self.path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
+        )
+        .map_err(|e| format!("SQLite : {e}"))?;
         conn.execute_batch(
             r#"
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -2609,5 +2682,54 @@ mod tests {
         let res0 = store.prune_fine(0, 0, 0).unwrap();
         assert_eq!(res0["messages"], 0);
         assert_eq!(store.audit_verify().unwrap()["ok"], true);
+    }
+    #[test]
+    fn database_is_sqlcipher_encrypted_and_migrates_plaintext() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-sqlcipher-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let sid = store.session_create("Chiffrée", None).unwrap();
+        let raw = std::fs::read(&store.path).unwrap();
+        assert!(
+            !raw.starts_with(b"SQLite format 3"),
+            "agent.db doit être chiffré par SQLCipher"
+        );
+        let conn = store.conn().unwrap();
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM sessions WHERE id=?1",
+                params![sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "Chiffrée");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Legacy plaintext DB migration
+        let base2 = std::env::temp_dir().join(format!(
+            "wroom-sqlcipher-plain-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base2);
+        let db_path = base2.join("agent.db");
+        let plain = Connection::open(&db_path).unwrap();
+        plain.execute_batch("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv VALUES('legacy','oui');").unwrap();
+        drop(plain);
+        let store2 = AgentStore::new(&base2);
+        store2.init().unwrap();
+        let raw2 = std::fs::read(&db_path).unwrap();
+        assert!(
+            !raw2.starts_with(b"SQLite format 3"),
+            "migration SQLCipher attendue"
+        );
+        assert_eq!(store2.kv_get("legacy").as_deref(), Some("oui"));
+        let _ = std::fs::remove_dir_all(&base2);
     }
 }
