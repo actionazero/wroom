@@ -45,17 +45,30 @@ async function main() {
   sessionId = session.sessionId;
   if (!sessionId) throw new Error(`sessionId absent: ${JSON.stringify(session)}`);
   const exec = (script, args = []) => wd("POST", `/session/${sessionId}/execute/sync`, { script, args });
-  const waitText = async (needle, timeoutMs = 30000) => {
+  const waitText = async (needle, timeoutMs = 45000) => {
     const end = Date.now() + timeoutMs;
+    let lastError = "";
     while (Date.now() < end) {
-      if (await exec("return document.body && document.body.innerText.includes(arguments[0]);", [needle])) return;
-      await sleep(400);
+      try {
+        if (await exec("return !!(document.body && document.body.innerText.includes(arguments[0]));", [needle])) return;
+      } catch (e) {
+        // WebKitWebDriver returns "no such frame / unload event" while the WebView finishes a navigation.
+        lastError = String(e && e.message ? e.message : e);
+      }
+      await sleep(600);
     }
-    const diag = await exec("return JSON.stringify({title: document.title, url: location.href, text: document.body ? document.body.innerText.slice(0, 600) : 'NO_BODY'});").catch((e) => `diag-error: ${e.message}`);
-    throw new Error(`Texte introuvable dans la WebView Tauri: ${needle} — ${diag}`);
+    let diag = "";
+    try {
+      diag = await exec("return JSON.stringify({title: document.title, url: location.href, text: document.body ? document.body.innerText.slice(0, 600) : 'NO_BODY'});");
+    } catch (e) { diag = `diag-error: ${e.message}`; }
+    throw new Error(`Texte introuvable dans la WebView Tauri: ${needle} — ${diag} (${lastError})`);
   };
-  await waitText("Studio", 40000);
-  const title = await exec("return document.title;");
+  await sleep(1500);
+  await waitText("Studio", 60000);
+  let title = "";
+  for (let i = 0; i < 10; i++) {
+    try { title = await exec("return document.title;"); break; } catch { await sleep(500); }
+  }
   if (!String(title).includes("Wroom")) throw new Error(`Titre inattendu: ${title}`);
   const clicked = await exec(
     "const b=[...document.querySelectorAll('button')].find(x=>x.innerText.trim()==='Connecteurs'); if(!b) return false; b.click(); return true;",
