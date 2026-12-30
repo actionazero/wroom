@@ -1,4 +1,4 @@
-# Wroom 0.21.0
+# Wroom 0.21.1
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Sauvegardes vérifiées 0.21.1** : empreinte SHA-256 calculée et stockée à côté de chaque archive (`*.sha256`), vérifiée avant toute restauration ; une archive corrompue ou modifiée est refusée. Test dédié de détection de falsification.
 - **Outils parallèles 0.21.0** : les appels d'outils **lecture seule autorisés par politique** d'un même tour (web_fetch, web_search, browser_read, browser_snapshot, calendar_upcoming, email_list/read, rss_latest, etc.) sont exécutés **en parallèle** (join_all) avec audit `allowed_parallel`, tout en conservant l'ordre des résultats ; les outils nécessitant approbation ou actionnant l'état restent séquentiels.
 - **Activité 0.20.0** : filtres avancés (statut, type, outil, période, recherche incluant run/session), statistiques (OK, erreurs, refusés, alertes, durée cumulée), détails enrichis (run, session, id, arguments, résultat), export JSON en plus du CSV, et **suppression** : entrée individuelle, entrées filtrées, ou tout le journal avec confirmation (commandes `agent.auditDelete`, `agent.auditDeleteMany`, `agent.auditClear`, `agent.auditStats`).
 - **Téléchargements navigateur 0.19.0** : téléchargements redirigés vers `~/.local/share/wroom/downloads`, outil `browser_downloads` listant les fichiers et mettant automatiquement en **quarantaine** les extensions dangereuses (exe, bat, cmd, ps1, sh, run, AppImage, jar, desktop, msi, dll, vbs, js, py…), contenu traité comme non fiable.
@@ -110,9 +111,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.21.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.21.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.21.0-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.21.1_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.21.1-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.21.1-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

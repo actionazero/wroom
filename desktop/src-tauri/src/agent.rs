@@ -2938,6 +2938,12 @@ fn add_dir_to_zip(
     }
 }
 
+fn file_sha256(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).map_err(|e| format!("Lecture sauvegarde : {e}"))?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
 /// Creates a complete backup archive (state.json + agent.db + workspace), optionally AES-256 encrypted.
 fn create_backup_archive(
     data_dir: &std::path::Path,
@@ -3020,11 +3026,30 @@ fn create_backup_archive(
         (zip_path, false)
     };
     let size = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+    let checksum = file_sha256(&final_path)?;
+    let sidecar = final_path.with_file_name(format!(
+        "{}.sha256",
+        final_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("backup")
+    ));
+    let _ = std::fs::write(
+        &sidecar,
+        format!(
+            "{checksum}  {}\n",
+            final_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+        ),
+    );
     Ok(json!({
         "name": final_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
         "path": final_path.to_string_lossy(),
         "bytes": size,
         "encrypted": encrypted,
+        "sha256": checksum,
         "createdAt": now_ms()
     }))
 }
@@ -3093,6 +3118,21 @@ fn restore_backup_to_pending(data_dir: &std::path::Path, name: &str) -> Result<V
     let path = backup_dir(data_dir).join(name);
     if !path.is_file() {
         return Err("Sauvegarde introuvable.".into());
+    }
+    let sidecar = path.with_file_name(format!("{name}.sha256"));
+    if let Ok(expected_line) = std::fs::read_to_string(&sidecar) {
+        let expected = expected_line
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        let actual = file_sha256(&path)?;
+        if !expected.is_empty() && expected != actual {
+            return Err(
+                "Empreinte SHA-256 de la sauvegarde invalide : archive corrompue ou modifiée."
+                    .into(),
+            );
+        }
     }
     let decrypted = name.ends_with(".enc");
     let zip_path = if decrypted {
@@ -4901,6 +4941,21 @@ mod safety_tests {
         store.init().unwrap();
         let report = self_test_report(&store, &base);
         assert_eq!(report["ok"], true, "{}", report);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn backup_checksum_detects_tampering() {
+        let base = std::env::temp_dir().join(format!("wroom-backup-tamper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let info = create_backup_archive(&base, &store, None).unwrap();
+        let name = info["name"].as_str().unwrap();
+        assert!(
+            file_sha256(&backup_dir(&base).join(name)).unwrap() == info["sha256"].as_str().unwrap()
+        );
+        std::fs::write(backup_dir(&base).join(name), b"corrupted").unwrap();
+        assert!(restore_backup_to_pending(&base, name).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }
