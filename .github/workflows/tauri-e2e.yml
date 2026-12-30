@@ -47,9 +47,13 @@ jobs:
           export WROOM_E2E_APP="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/wroom"
           mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
+          pkill -x tauri-driver 2>/dev/null || true
+          pkill -x WebKitWebDriver 2>/dev/null || true
+          pkill -x wroom 2>/dev/null || true
+          sleep 1
           xvfb-run -a tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$RUNNER_TEMP/tauri-driver-smoke.log" 2>&1 &
           DRIVER_PID=$!
-          trap 'kill $DRIVER_PID 2>/dev/null || true; pkill -x wroom 2>/dev/null || true' EXIT
+          trap 'kill $DRIVER_PID 2>/dev/null || true; pkill -x tauri-driver 2>/dev/null || true; pkill -x WebKitWebDriver 2>/dev/null || true; pkill -x wroom 2>/dev/null || true' EXIT
           node desktop/e2e-tauri/smoke.mjs
       - name: Run interactive Tauri WebDriver E2E with mock LLM
         run: |
@@ -63,9 +67,13 @@ jobs:
           export WROOM_E2E_APP="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/wroom"
           mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
+          pkill -x tauri-driver 2>/dev/null || true
+          pkill -x WebKitWebDriver 2>/dev/null || true
+          pkill -x wroom 2>/dev/null || true
+          sleep 1
           xvfb-run -a tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$RUNNER_TEMP/tauri-driver-interactive.log" 2>&1 &
           DRIVER_PID=$!
-          trap 'kill $DRIVER_PID 2>/dev/null || true; pkill -x wroom 2>/dev/null || true' EXIT
+          trap 'kill $DRIVER_PID 2>/dev/null || true; pkill -x tauri-driver 2>/dev/null || true; pkill -x WebKitWebDriver 2>/dev/null || true; pkill -x wroom 2>/dev/null || true' EXIT
           node desktop/e2e-tauri/interactive.mjs
       - name: Upload driver log on failure
         if: failure()
