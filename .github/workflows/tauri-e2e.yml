@@ -29,12 +29,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
-      - name: Install frontend dependencies and build
+      - name: Install frontend dependencies and build embedded Wroom
         working-directory: desktop
-        run: npm ci && npm run build
-      - name: Build Wroom (release, embedded frontend)
-        working-directory: desktop/src-tauri
-        run: cargo build --release --locked
+        run: npm ci && npx tauri build --no-bundle
       - name: Install tauri-driver
         uses: taiki-e/install-action@v2
         with:
