@@ -468,6 +468,52 @@ async fn web_search(ctx: &ToolCtx<'_>, query: &str, max_results: usize) -> Resul
 
 // ---------------------------------------------------------------- memory search
 
+/// Shared semantic + keyword memory search used by the `memory_search` tool and UI command.
+pub async fn search_memories(
+    store: &AgentStore,
+    providers: &[Provider],
+    query: &str,
+    limit: usize,
+) -> Value {
+    let limit = limit.clamp(1, 50);
+    let model = store
+        .kv_get("embeddingModel")
+        .unwrap_or_else(|| "nomic-embed-text".into());
+    let qemb = crate::agent_llm::embed(providers, &model, query).await;
+    let q_lower = query.to_lowercase();
+    let terms: Vec<&str> = q_lower.split_whitespace().filter(|w| w.len() > 2).collect();
+    let mut scored: Vec<(f32, Value)> = Vec::new();
+    for m in store.memories_all() {
+        let text = m["text"].as_str().unwrap_or("").to_string();
+        let mut score = 0.0f32;
+        if let (Some(qv), Some(emb)) = (&qemb, m["embedding"].as_array()) {
+            let bv: Vec<f32> = emb
+                .iter()
+                .filter_map(|x| x.as_f64().map(|f| f as f32))
+                .collect();
+            score = cosine(qv, &bv);
+        }
+        if score <= 0.01 {
+            let lower = text.to_lowercase();
+            let hits = terms.iter().filter(|t| lower.contains(**t)).count() as f32;
+            score = if terms.is_empty() {
+                0.0
+            } else {
+                hits / terms.len() as f32
+            };
+        }
+        if score > 0.01 {
+            scored.push((
+                score,
+                json!({"id": m["id"], "text": text, "tags": m["tags"], "ts": m["ts"], "score": (score * 1000.0).round() / 1000.0}),
+            ));
+        }
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let items: Vec<Value> = scored.into_iter().take(limit).map(|(_, v)| v).collect();
+    json!({"items": items, "embedded": qemb.is_some()})
+}
+
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
@@ -1167,6 +1213,9 @@ pub fn execute<'a>(
                     .and_then(|v| v.as_str())
                     .ok_or("text manquant")?;
                 let tags = args.get("tags").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(existing) = ctx.store.memory_find_duplicate(text) {
+                    return Ok(json!({"saved": false, "duplicate": true, "id": existing}));
+                }
                 let model = ctx
                     .store
                     .kv_get("embeddingModel")
@@ -1185,40 +1234,7 @@ pub fn execute<'a>(
                     .and_then(|v| v.as_i64())
                     .unwrap_or(8)
                     .clamp(1, 30) as usize;
-                let model = ctx
-                    .store
-                    .kv_get("embeddingModel")
-                    .unwrap_or_else(|| "nomic-embed-text".into());
-                let qemb = crate::agent_llm::embed(ctx.providers, &model, query).await;
-                let q_lower = query.to_lowercase();
-                let terms: Vec<&str> = q_lower.split_whitespace().filter(|w| w.len() > 2).collect();
-                let mut scored: Vec<(f32, Value)> = Vec::new();
-                for m in ctx.store.memories_all() {
-                    let text = m["text"].as_str().unwrap_or("").to_string();
-                    let mut score = 0.0f32;
-                    if let (Some(qv), Some(emb)) = (&qemb, m["embedding"].as_array()) {
-                        let bv: Vec<f32> = emb
-                            .iter()
-                            .filter_map(|x| x.as_f64().map(|f| f as f32))
-                            .collect();
-                        score = cosine(qv, &bv);
-                    }
-                    if score <= 0.01 {
-                        let lower = text.to_lowercase();
-                        let hits = terms.iter().filter(|t| lower.contains(**t)).count() as f32;
-                        score = if terms.is_empty() {
-                            0.0
-                        } else {
-                            hits / terms.len() as f32
-                        };
-                    }
-                    if score > 0.01 {
-                        scored.push((score, json!({"id": m["id"], "text": text, "tags": m["tags"], "ts": m["ts"], "score": (score * 1000.0).round() / 1000.0})));
-                    }
-                }
-                scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-                let items: Vec<Value> = scored.into_iter().take(limit).map(|(_, v)| v).collect();
-                Ok(json!({"items": items, "embedded": qemb.is_some()}))
+                Ok(search_memories(ctx.store, ctx.providers, query, limit).await)
             }
             "space_list" => {
                 let items: Vec<Value> = ctx

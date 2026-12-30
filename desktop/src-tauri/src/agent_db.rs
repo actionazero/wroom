@@ -1858,6 +1858,68 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
             .unwrap_or_default()
     }
 
+    /// Returns the id of an existing memory with the same normalized text (case/whitespace-insensitive).
+    pub fn memory_find_duplicate(&self, text: &str) -> Option<i64> {
+        let norm = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        let conn = self.conn().ok()?;
+        let mut stmt = conn
+            .prepare("SELECT id, text FROM memories ORDER BY id ASC")
+            .ok()?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .ok()?;
+        for row in rows.flatten() {
+            let n = row
+                .1
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            if n == norm {
+                return Some(row.0);
+            }
+        }
+        None
+    }
+
+    /// Removes empty memories and exact duplicate memories (keeps the oldest of each duplicate).
+    pub fn memory_cleanup(&self) -> Result<usize, String> {
+        let conn = self.conn()?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, text FROM memories ORDER BY id ASC")
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            mapped.filter_map(|x| x.ok()).collect()
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut to_delete = Vec::new();
+        for (id, text) in rows {
+            let norm = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            if norm.is_empty() || !seen.insert(norm) {
+                to_delete.push(id);
+            }
+        }
+        for id in &to_delete {
+            conn.execute("DELETE FROM memories WHERE id=?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(to_delete.len())
+    }
+
     pub fn memory_delete(&self, id: i64) -> Result<(), String> {
         self.conn()?
             .execute("DELETE FROM memories WHERE id=?1", params![id])
@@ -2338,6 +2400,42 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
             "INSERT INTO usage(ts,run_id,provider_id,model,kind,prompt_tokens,completion_tokens,total_tokens,cost_usd) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![now_ms(), run_id, provider_id, model, kind, prompt_tokens.max(0), completion_tokens.max(0), total, cost_usd.max(0.0)],
         );
+    }
+
+    pub fn usage_for_project(&self, project: &str) -> (i64, f64) {
+        let Ok(conn) = self.conn() else {
+            return (0, 0.0);
+        };
+        conn.query_row(
+            "SELECT COALESCE(SUM(u.total_tokens),0), COALESCE(SUM(u.cost_usd),0) FROM usage u JOIN runs r ON r.id=u.run_id JOIN sessions s ON s.id=r.session_id WHERE s.project=?1",
+            params![project],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
+        )
+        .unwrap_or((0, 0.0))
+    }
+
+    pub fn usage_for_employee(&self, employee_id: &str) -> (i64, f64) {
+        let Ok(conn) = self.conn() else {
+            return (0, 0.0);
+        };
+        conn.query_row(
+            "SELECT COALESCE(SUM(u.total_tokens),0), COALESCE(SUM(u.cost_usd),0) FROM usage u JOIN runs r ON r.id=u.run_id JOIN sessions s ON s.id=r.session_id WHERE s.employee_id=?1",
+            params![employee_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
+        )
+        .unwrap_or((0, 0.0))
+    }
+
+    pub fn usage_for_workflow(&self, workflow_id: &str) -> (i64, f64) {
+        let Ok(conn) = self.conn() else {
+            return (0, 0.0);
+        };
+        conn.query_row(
+            "SELECT COALESCE(SUM(u.total_tokens),0), COALESCE(SUM(u.cost_usd),0) FROM usage u JOIN runs r ON r.id=u.run_id WHERE r.origin=?1",
+            params![workflow_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
+        )
+        .unwrap_or((0, 0.0))
     }
 
     /// Returns cumulative usage (tokens, cost USD) for all runs belonging to a session.
@@ -3087,5 +3185,27 @@ mod tests {
             "provider_id,model,kind,count,prompt_tokens,completion_tokens,total_tokens,cost_usd\n"
         ));
         assert!(csv.contains("\"openrouter\",\"model-a\",\"run\",1,10,5,15,0.001000"));
+    }
+    #[test]
+    fn memory_dedup_cleanup_and_scoped_usage() {
+        let store = temp_store("memory-v2");
+        let id = store.memory_add("Fait important", "tag", None).unwrap();
+        assert_eq!(store.memory_find_duplicate("  fait   IMPORTANT "), Some(id));
+        store.memory_add("Fait important", "tag2", None).unwrap();
+        store.memory_add("   ", "", None).unwrap();
+        store.memory_add("Autre fait", "", None).unwrap();
+        let removed = store.memory_cleanup().unwrap();
+        assert_eq!(removed, 2);
+        let all = store.memories_all();
+        assert_eq!(all.len(), 2);
+        let sid = store.session_create("Projet", None).unwrap();
+        store.session_set_meta(&sid, "Alpha", "x").unwrap();
+        let rid = store
+            .run_create(&sid, "goal", "ui", None, None, None, Some("wf_demo"), None)
+            .unwrap();
+        store.usage_add(Some(&rid), "openrouter", "m", "run", 100, 50, 0.01);
+        assert_eq!(store.usage_for_project("Alpha").0, 150);
+        assert_eq!(store.usage_for_workflow("wf_demo").0, 150);
+        assert!((store.usage_for_workflow("wf_demo").1 - 0.01).abs() < 1e-9);
     }
 }

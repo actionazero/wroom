@@ -223,6 +223,9 @@ export function Automations() {
   const [loading, setLoading] = useState(true);
   const [dialog, setDialog] = useState<FormState | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [dryResult, setDryResult] = useState<Record<string, unknown> | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<{ id: number; ts: number; status: string; result?: string; runId?: string }[]>([]);
   const [running, setRunning] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -251,6 +254,19 @@ export function Automations() {
     void refresh();
   };
 
+  const dryRun = async (w: Workflow) => {
+    try {
+      const r = await call<Record<string, unknown>>("workflow.dryRun", { id: w.id });
+      setDryResult({ ...r, workflow: w.name });
+    } catch {
+      /* toast */
+    }
+  };
+  const openHistory = async () => {
+    setHistoryOpen(true);
+    const r = await call<{ items: { id: number; ts: number; status: string; result?: string; runId?: string }[] }>("workflow.history", {}, { quiet: true }).catch(() => null);
+    setHistory(r?.items ?? []);
+  };
   const runNow = async (w: Workflow) => {
     setRunning(w.id);
     try {
@@ -276,6 +292,7 @@ export function Automations() {
         actions={
           <>
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => void openHistory()}>{t("Historique")}</Button>
             <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setDialog(EMPTY_FORM)}>{t("Nouvelle automatisation")}</Button>
           </>
         }
@@ -312,6 +329,7 @@ export function Automations() {
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <Switch label={t("Activée")} checked={w.enabled} onChange={() => void toggle(w)} />
+                  <Button size="sm" variant="ghost" onClick={() => void dryRun(w)}>{t("Tester à blanc")}</Button>
                   <Button size="sm" icon={<Play className="size-3.5" />} loading={running === w.id} onClick={() => void runNow(w)}>{t("Exécuter")}</Button>
                   <IconButton label={t("Modifier")} size="sm" onClick={() => setDialog(toForm(w))}><Pencil className="size-4" /></IconButton>
                   <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteId(w.id)}><Trash2 className="size-4" /></IconButton>
@@ -329,6 +347,35 @@ export function Automations() {
         )}
       </div>
 
+      {dryResult && (
+        <Dialog open onClose={() => setDryResult(null)} title={t("Test à blanc — {name}", { name: String(dryResult.workflow ?? "") })} width={520} footer={<Button onClick={() => setDryResult(null)}>{t("Fermer")}</Button>}>
+          <div className="flex flex-col gap-2 text-sm">
+            <Pill tone="ok">{t("Validation réussie")}</Pill>
+            <p className="text-ink-2">{String(dryResult.summary ?? "")}</p>
+            <dl className="grid grid-cols-[160px_1fr] gap-1.5 text-xs">
+              <dt className="text-ink-3">{t("Déclencheur")}</dt><dd className="text-ink-2">{String(dryResult.triggerKind ?? "")}</dd>
+              <dt className="text-ink-3">{t("Tokens estimés")}</dt><dd className="text-ink-2">{String(dryResult.estimatedTokens ?? "")}</dd>
+              <dt className="text-ink-3">{t("Prochaine exécution")}</dt><dd className="text-ink-2">{dryResult.nextRunAt ? formatDateTime(Number(dryResult.nextRunAt)) : t("À la demande / webhook")}</dd>
+              <dt className="text-ink-3">{t("Lancerait l'agent")}</dt><dd className="text-ink-2">{dryResult.wouldRun ? t("Oui") : t("Non")}</dd>
+            </dl>
+            <pre className="max-h-52 overflow-auto whitespace-pre-wrap rounded-[10px] bg-ink/5 p-3 text-xs text-ink-2">{String(dryResult.prompt ?? "")}</pre>
+          </div>
+        </Dialog>
+      )}
+      {historyOpen && (
+        <Dialog open onClose={() => setHistoryOpen(false)} title={t("Historique des automatisations")} width={620} footer={<Button onClick={() => setHistoryOpen(false)}>{t("Fermer")}</Button>}>
+          {history.length === 0 ? <p className="text-sm text-ink-3">{t("Aucune exécution enregistrée.")}</p> : (
+            <div className="flex max-h-[420px] flex-col gap-2 overflow-y-auto text-sm">
+              {history.map((h) => (
+                <div key={h.id} className="rounded-[10px] border border-line/60 px-3 py-2">
+                  <div className="flex items-center gap-2"><Pill tone={h.status === "ok" ? "ok" : "danger"}>{h.status}</Pill><span className="text-xs text-ink-3">{formatDateTime(h.ts)}</span></div>
+                  <p className="mt-1 break-words text-xs text-ink-2">{h.result ?? ""}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </Dialog>
+      )}
       {dialog && <WorkflowDialog open initial={dialog} webhookUrl={webhookFull} onClose={() => setDialog(null)} onSaved={() => void refresh()} />}
       <Confirm open={!!deleteId} title={t("Supprimer cette automatisation ?")} confirmLabel={t("Supprimer")} danger onCancel={() => setDeleteId(null)} onConfirm={() => deleteId && void remove(deleteId)} />
     </div>

@@ -581,6 +581,117 @@ pub fn sync_periodic(data_dir: &Path) {
     }
 }
 
+/// Starts an inotify watcher on the runtime workspace so filesystem changes are flushed
+/// immediately instead of waiting for the periodic fallback loop. Idempotent per data_dir.
+#[cfg(unix)]
+pub fn start_watcher(data_dir: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    static WATCHERS: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let runtime = runtime_dir(data_dir);
+    let key = runtime.to_string_lossy().to_string();
+    {
+        let mut set = WATCHERS
+            .get_or_init(|| std::sync::Mutex::new(HashSet::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !set.insert(key.clone()) {
+            return;
+        }
+    }
+    if !runtime.is_dir() {
+        return;
+    }
+    let dir = data_dir.to_path_buf();
+    std::thread::Builder::new()
+        .name("wroom-ws-watch".into())
+        .spawn(move || {
+            let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+            if fd < 0 {
+                return;
+            }
+            let mask = libc::IN_CLOSE_WRITE
+                | libc::IN_MODIFY
+                | libc::IN_ATTRIB
+                | libc::IN_CREATE
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM
+                | libc::IN_MOVED_TO
+                | libc::IN_DELETE_SELF
+                | libc::IN_MOVE_SELF;
+            let mut watches: HashMap<i32, PathBuf> = HashMap::new();
+            fn add_watch(fd: i32, dir: &Path, mask: u32, watches: &mut HashMap<i32, PathBuf>) {
+                let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else {
+                    return;
+                };
+                let wd = unsafe { libc::inotify_add_watch(fd, c.as_ptr(), mask) };
+                if wd >= 0 {
+                    watches.insert(wd, dir.to_path_buf());
+                }
+            }
+            fn add_tree(fd: i32, root: &Path, mask: u32, watches: &mut HashMap<i32, PathBuf>) {
+                add_watch(fd, root, mask, watches);
+                if let Ok(rd) = std::fs::read_dir(root) {
+                    for e in rd.flatten() {
+                        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                            add_tree(fd, &e.path(), mask, watches);
+                        }
+                    }
+                }
+            }
+            add_tree(fd, &runtime_dir(&dir), mask, &mut watches);
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+                if n <= 0 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                let mut offset = 0usize;
+                let mut deleted_self = false;
+                while offset + std::mem::size_of::<libc::inotify_event>() <= n as usize {
+                    let ev = unsafe {
+                        std::ptr::read_unaligned(
+                            buf.as_ptr().add(offset) as *const libc::inotify_event
+                        )
+                    };
+                    let name_len = ev.len as usize;
+                    let name_start = offset + std::mem::size_of::<libc::inotify_event>();
+                    if name_start + name_len > n as usize {
+                        break;
+                    }
+                    let raw_name = &buf[name_start..name_start + name_len];
+                    let name = String::from_utf8_lossy(raw_name)
+                        .trim_end_matches('\0')
+                        .to_string();
+                    if ev.mask & (libc::IN_DELETE_SELF | libc::IN_IGNORED) != 0 {
+                        deleted_self = true;
+                    }
+                    if ev.mask & libc::IN_ISDIR != 0
+                        && ev.mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0
+                        && !name.is_empty()
+                    {
+                        if let Some(parent) = watches.get(&ev.wd) {
+                            let new_dir = parent.join(&name);
+                            add_tree(fd, &new_dir, mask, &mut watches);
+                        }
+                    }
+                    offset += std::mem::size_of::<libc::inotify_event>() + name_len;
+                }
+                sync_periodic(&dir);
+                if deleted_self && !runtime_dir(&dir).is_dir() {
+                    break;
+                }
+            }
+            unsafe { libc::close(fd) };
+        })
+        .ok();
+}
+
+#[cfg(not(unix))]
+pub fn start_watcher(_data_dir: &Path) {}
+
 /// Rotates the workspace SQLCipher key after flushing the runtime view.
 pub fn rekey(data_dir: &Path, new_key_hex: &str) -> Result<(), String> {
     let old = current_workspace_key()?;
@@ -1059,6 +1170,32 @@ mod tests {
         assert!(files.iter().any(|f| f["path"] == "ok.txt"));
         assert!(!files.iter().any(|f| f["path"] == "huge.bin"));
         assert_eq!(status(&base)["skipped"], 1);
+        unmount(&base);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn watcher_flushes_new_file_promptly() {
+        let base = tmp_base("watch");
+        let rt = workspace_dir(&base);
+        start_watcher(&base);
+        std::thread::sleep(Duration::from_millis(150));
+        std::fs::write(rt.join("watched.txt"), b"surveille").unwrap();
+        let mut ok = false;
+        for _ in 0..40 {
+            if list_files(&base)
+                .map(|f| f.iter().any(|x| x["path"] == "watched.txt"))
+                .unwrap_or(false)
+            {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            ok,
+            "le watcher doit synchroniser rapidement le nouveau fichier"
+        );
         unmount(&base);
         let _ = std::fs::remove_dir_all(&base);
     }

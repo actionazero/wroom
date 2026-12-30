@@ -4,6 +4,7 @@ import type { Snapshot } from "@shared/types";
 import { CommandPalette, Sidebar, SystemBanners, TitleBar, Toasts } from "./components/Chrome";
 import { Confirm } from "./components/Overlay";
 import { ComputerApprovalDialog } from "./components/ComputerApproval";
+import { Dialog } from "./components/Overlay";
 import { Button, Spinner } from "./components/ui";
 import { cx } from "./lib/ui";
 import { call, hasBridge } from "./lib/api";
@@ -84,6 +85,15 @@ function useBoot() {
   }, []);
 }
 
+function applyUiPrefs() {
+  const scale = Number(localStorage.getItem("wroom.uiScale") || "100");
+  const safeScale = [100, 110, 120, 130].includes(scale) ? scale : 100;
+  document.documentElement.style.fontSize = `${safeScale}%`;
+  const contrast = localStorage.getItem("wroom.contrast") === "high";
+  if (contrast) document.documentElement.dataset.contrast = "high";
+  else delete document.documentElement.dataset.contrast;
+}
+
 function useDisplayMode() {
   const mode = useUi((s) => s.snap?.settings.displayMode ?? "auto");
   const gpu = useUi((s) => s.snap?.engine.gpuCompositing ?? true);
@@ -98,6 +108,12 @@ function useDisplayMode() {
     if (reducedMotion) document.documentElement.dataset.motion = "reduce";
     else delete document.documentElement.dataset.motion;
   }, [reducedMotion]);
+  useEffect(() => {
+    applyUiPrefs();
+    const onPrefs = () => applyUiPrefs();
+    window.addEventListener("wroom:ui-prefs", onPrefs);
+    return () => window.removeEventListener("wroom:ui-prefs", onPrefs);
+  }, []);
 }
 
 /**
@@ -127,6 +143,7 @@ export function App() {
   const r = useRoute();
   const width = useWindowWidth();
   const [quitting, setQuitting] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   useHotkey((e) => {
     const nav = e.ctrlKey && !e.shiftKey && !e.altKey ? NAV.find((n) => n.key === e.key) : undefined;
@@ -140,6 +157,12 @@ export function App() {
     } else if (e.altKey && e.key === "ArrowLeft") {
       e.preventDefault();
       back();
+    } else if (e.key === "?" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const tag = (e.target as HTMLElement | null)?.tagName ?? "";
+      if (!["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+        e.preventDefault();
+        setHelpOpen(true);
+      }
     }
   });
 
@@ -249,6 +272,21 @@ export function App() {
       </div>
       <Toasts />
       <ComputerApprovalDialog />
+      <Dialog open={helpOpen} onClose={() => setHelpOpen(false)} title={t("Raccourcis clavier et accessibilité")} width={560} footer={<Button onClick={() => setHelpOpen(false)}>{t("Fermer")}</Button>}>
+        <div className="flex flex-col gap-3 text-sm">
+          <div className="grid grid-cols-[160px_1fr] gap-x-3 gap-y-2">
+            <kbd className="font-mono text-xs text-ink">Ctrl+K</kbd><span>{t("Palette de commandes et recherche globale")}</span>
+            <kbd className="font-mono text-xs text-ink">Ctrl+N</kbd><span>{t("Nouvelle conversation dans le Studio")}</span>
+            <kbd className="font-mono text-xs text-ink">Ctrl+1 … Ctrl+8</kbd><span>{t("Navigation rapide entre les écrans principaux")}</span>
+            <kbd className="font-mono text-xs text-ink">Alt+←</kbd><span>{t("Revenir à l'écran précédent")}</span>
+            <kbd className="font-mono text-xs text-ink">Ctrl+F</kbd><span>{t("Rechercher dans la Bibliothèque")}</span>
+            <kbd className="font-mono text-xs text-ink">Entrée / Maj+Entrée</kbd><span>{t("Envoyer / nouvelle ligne dans le composeur")}</span>
+            <kbd className="font-mono text-xs text-ink">Échap</kbd><span>{t("Fermer la fenêtre modale active")}</span>
+            <kbd className="font-mono text-xs text-ink">?</kbd><span>{t("Afficher cette aide")}</span>
+          </div>
+          <p className="text-xs text-ink-2">{t("Taille du texte et contraste élevé sont réglables dans Réglages › Général. Le lien « Aller au contenu principal » est le premier focus clavier.")}</p>
+        </div>
+      </Dialog>
       <Confirm
         open={!!confirmQuit}
         title={t("Thoát khi còn lượt đang chạy?")}

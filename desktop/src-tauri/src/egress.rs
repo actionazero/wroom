@@ -118,12 +118,103 @@ pub fn status() -> Value {
     json!({"running": url.is_some(), "url": url.unwrap_or_default()})
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct Rules {
     blocked_domains: String,
     allowed_domains: String,
     blocked_methods: Vec<String>,
+    domain_methods: Vec<(String, Vec<String>)>,
+    max_response_bytes: usize,
+    block_executables: bool,
     allow_private: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules {
+            blocked_domains: String::new(),
+            allowed_domains: String::new(),
+            blocked_methods: Vec::new(),
+            domain_methods: Vec::new(),
+            max_response_bytes: MAX_RESPONSE_BYTES,
+            block_executables: true,
+            allow_private: false,
+        }
+    }
+}
+
+/// Parses per-domain HTTP method restrictions: one `domain=GET,POST` per line.
+pub fn parse_domain_methods(raw: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let Some((host, methods)) = line.split_once('=') else {
+            continue;
+        };
+        let host = host
+            .trim()
+            .trim_start_matches("*.")
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        if host.is_empty() {
+            continue;
+        }
+        let methods: Vec<String> = methods
+            .split([',', ';', ' ', '\t'])
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty() && s.bytes().all(is_token_byte))
+            .collect();
+        if !methods.is_empty() {
+            out.push((host, methods));
+        }
+    }
+    out
+}
+
+fn dangerous_download(path: &str, headers: &[(String, String)]) -> Option<String> {
+    const DANGEROUS_EXT: [&str; 17] = [
+        ".exe",
+        ".msi",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".scr",
+        ".com",
+        ".pif",
+        ".jar",
+        ".apk",
+        ".dmg",
+        ".appimage",
+        ".sh",
+        ".run",
+        ".vbs",
+        ".js",
+        ".lnk",
+    ];
+    let lower_path = path.to_ascii_lowercase();
+    if let Some(ext) = DANGEROUS_EXT.iter().find(|e| lower_path.ends_with(**e)) {
+        return Some(format!("extension {ext}"));
+    }
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-disposition") {
+            let lower = value.to_ascii_lowercase();
+            if let Some(ext) = DANGEROUS_EXT.iter().find(|e| lower.contains(**e)) {
+                return Some(format!("pièce jointe {ext}"));
+            }
+        }
+        if name.eq_ignore_ascii_case("content-type") {
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("application/x-msdownload")
+                || lower.contains("application/x-msdos-program")
+                || lower.contains("application/x-executable")
+                || lower.contains("application/x-httpd-php")
+                || lower.contains("application/java-archive")
+                || lower.contains("application/vnd.android.package-archive")
+            {
+                return Some(format!("type {lower}"));
+            }
+        }
+    }
+    None
 }
 
 impl Rules {
@@ -136,15 +227,47 @@ impl Rules {
             .map(|s| s.trim().to_ascii_uppercase())
             .filter(|s| !s.is_empty() && s.bytes().all(is_token_byte))
             .collect();
+        let domain_methods =
+            parse_domain_methods(&store.kv_get("egressDomainMethods").unwrap_or_default());
+        let max_mb = store
+            .kv_get("egressMaxResponseMb")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(64)
+            .clamp(1, 1024);
         Rules {
             blocked_domains: store.kv_get("blockedDomains").unwrap_or_default(),
             allowed_domains: store.kv_get("egressAllowedDomains").unwrap_or_default(),
             blocked_methods,
+            domain_methods,
+            max_response_bytes: max_mb * 1024 * 1024,
+            block_executables: store
+                .kv_get("egressBlockExecutables")
+                .map(|v| v != "false")
+                .unwrap_or(true),
             allow_private: store
                 .kv_get("allowPrivateNetwork")
                 .map(|v| v == "true")
                 .unwrap_or(false),
         }
+    }
+
+    fn check_host_method(&self, host: &str, method: &str) -> Result<(), String> {
+        let h = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let m = method.to_ascii_uppercase();
+        for (pattern, allowed) in &self.domain_methods {
+            if h == *pattern || h.ends_with(&format!(".{pattern}")) {
+                if !allowed.iter().any(|x| x == &m) {
+                    return Err(format!(
+                        "Méthode {m} interdite sur {pattern} par la politique egress (autorisées : {})",
+                        allowed.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn method_blocked(&self, method: &str) -> Option<String> {
@@ -706,6 +829,19 @@ async fn handle_http(
         );
         return;
     }
+    if let Err(reason) = rules.check_host_method(&host, &method_str) {
+        let _ = write_error(&mut client, 405, "Method Not Allowed", &reason).await;
+        audit(
+            &data_dir,
+            &method_str,
+            &args,
+            "denied",
+            "denied",
+            &reason,
+            started,
+        );
+        return;
+    }
     let addrs = match net_guard::resolve_pinned(&host, port, rules.allow_private).await {
         Ok(a) => a,
         Err(reason) => {
@@ -844,13 +980,34 @@ async fn handle_http(
         .filter(|(n, _)| !skip_response_header(n.as_str()))
         .map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
         .collect();
+    if rules.block_executables {
+        if let Some(kind) = dangerous_download(url.path(), &headers_out) {
+            let reason = format!("Téléchargement exécutable bloqué par le proxy egress ({kind}).");
+            let _ = write_error(&mut client, 403, "Forbidden", &reason).await;
+            audit(
+                &data_dir,
+                &method_str,
+                &args,
+                "denied",
+                "denied",
+                &reason,
+                started,
+            );
+            return;
+        }
+    }
+    let max_response = rules.max_response_bytes;
     let mut body_out = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(bytes) => {
-                if body_out.len() + bytes.len() > MAX_RESPONSE_BYTES {
-                    let reason = "Réponse amont trop volumineuse (> 64 Mo).";
+                if body_out.len() + bytes.len() > max_response {
+                    let reason = format!(
+                        "Réponse amont trop volumineuse (> {} Mo).",
+                        max_response / (1024 * 1024)
+                    );
+                    let reason = reason.as_str();
                     let _ = write_error(&mut client, 502, "Bad Gateway", reason).await;
                     audit(
                         &data_dir,
@@ -1313,5 +1470,34 @@ mod tests {
             .iter()
             .any(|e| { e["tool"] == "GET" && e["decision"] == "allowed" && e["status"] == "ok" }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn rules_parse_domain_methods_and_block_dangerous_downloads() {
+        let parsed = parse_domain_methods("api.example.com=GET,POST\n*.other.test = GET");
+        assert_eq!(parsed.len(), 2);
+        let mut rules = Rules::default();
+        rules.domain_methods = parsed;
+        assert!(rules.check_host_method("api.example.com", "GET").is_ok());
+        assert!(rules
+            .check_host_method("sub.api.example.com", "POST")
+            .is_ok());
+        assert!(rules
+            .check_host_method("api.example.com", "DELETE")
+            .is_err());
+        assert!(rules.check_host_method("other.test", "PUT").is_err());
+        assert!(rules.check_host_method("unlisted.test", "DELETE").is_ok());
+        assert!(dangerous_download("/files/setup.exe", &[]).is_some());
+        assert!(dangerous_download(
+            "/download",
+            &[(
+                "content-disposition".into(),
+                "attachment; filename=\"tool.AppImage\"".into()
+            )]
+        )
+        .is_some());
+        assert!(
+            dangerous_download("/image.png", &[("content-type".into(), "image/png".into())])
+                .is_none()
+        );
     }
 }

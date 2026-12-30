@@ -11,7 +11,7 @@ import type { CapabilityKey, JobKind, JobMode, Site } from "@shared/types";
 import { validatePrompt } from "@shared/validate";
 import { Avatar } from "../components/Avatar";
 import { Dialog, Menu } from "../components/Overlay";
-import { Button, IconButton } from "../components/ui";
+import { Button, IconButton, Pill } from "../components/ui";
 import { call } from "../lib/api";
 import { getDraft, setDraft, useDraft, type RefView } from "../lib/composer";
 import { sendAgentPrompt } from "../lib/agentBridge";
@@ -143,6 +143,25 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [storyPlan, setStoryPlan] = useState<{ scenes: { index: number; title: string; prompt: string; durationS?: number; transition?: string }[]; summary?: string } | null>(null);
   const [storyBusy, setStoryBusy] = useState(false);
   const [storyUseModel, setStoryUseModel] = useState(false);
+  const [storyJobs, setStoryJobs] = useState<{ jobId: string; status: string; assetId?: string; error?: string }[]>([]);
+  const [storyAutoAssemble, setStoryAutoAssemble] = useState(true);
+  const [storyTransition, setStoryTransition] = useState("fade");
+  const [storyTransitionS, setStoryTransitionS] = useState("0.5");
+  const [storyAudio, setStoryAudio] = useState("");
+  const [storyTimelineAssetId, setStoryTimelineAssetId] = useState("");
+  const [storyAssembling, setStoryAssembling] = useState(false);
+  const storyJobsRef = useRef(storyJobs);
+  storyJobsRef.current = storyJobs;
+  const storyPlanRef = useRef(storyPlan);
+  storyPlanRef.current = storyPlan;
+  const storyVideoDurationRef = useRef(d.videoDuration);
+  storyVideoDurationRef.current = d.videoDuration;
+  const storyOptsRef = useRef({ auto: storyAutoAssemble, transition: storyTransition, transitionS: storyTransitionS, audio: storyAudio, assembling: false, timelineAssetId: "" });
+  storyOptsRef.current.auto = storyAutoAssemble;
+  storyOptsRef.current.transition = storyTransition;
+  storyOptsRef.current.transitionS = storyTransitionS;
+  storyOptsRef.current.audio = storyAudio;
+  storyOptsRef.current.timelineAssetId = storyTimelineAssetId;
   const ta = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
@@ -210,6 +229,110 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (d.style.trim()) parts.push(`Style cohérent : ${d.style.trim()}`);
     return parts.length ? `\n\n${parts.join(". ")}.` : "";
   };
+  useEffect(() => {
+    if (!storyJobs.length) return;
+    let cancelled = false;
+    const tick = async () => {
+      const cur = storyJobsRef.current;
+      if (!cur.length) return;
+      const next = [...cur];
+      let changed = false;
+      for (let i = 0; i < next.length; i++) {
+        const j = next[i];
+        if (["completed", "failed", "cancelled"].includes(j.status)) continue;
+        try {
+          const r = await call<{ job?: { state?: string; errorMessage?: string | null }; assets?: { id: string }[] }>("job.get", { jobId: j.jobId }, { quiet: true });
+          const st = r.job?.state ?? j.status;
+          const assetId = r.assets?.[0]?.id ?? j.assetId;
+          if (st !== j.status || assetId !== j.assetId) {
+            next[i] = { ...j, status: st, assetId, error: r.job?.errorMessage ?? j.error };
+            changed = true;
+          }
+        } catch {
+          /* job introuvable/transitoire */
+        }
+      }
+      if (changed && !cancelled) {
+        storyJobsRef.current = next;
+        setStoryJobs(next);
+      }
+      const allDone = next.length > 0 && next.every((j) => ["completed", "failed", "cancelled"].includes(j.status));
+      const allOk = next.length > 0 && next.every((j) => j.status === "completed" && j.assetId);
+      const opts = storyOptsRef.current;
+      if (allDone && allOk && opts.auto && !opts.assembling && !opts.timelineAssetId) {
+        opts.assembling = true;
+        if (!cancelled) setStoryAssembling(true);
+        try {
+          const plan = storyPlanRef.current;
+          const segments = next.map((j, i) => ({
+            assetId: j.assetId,
+            startS: 0,
+            endS: plan?.scenes?.[i]?.durationS ?? storyVideoDurationRef.current ?? 5,
+          }));
+          const paths = opts.audio.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+          const r = await call<{ asset: { id: string } }>("video.timeline", {
+            segments,
+            transition: opts.transition,
+            transitionS: Number(opts.transitionS) || 0.5,
+            audioPaths: paths.length ? paths : undefined,
+          });
+          if (!cancelled) {
+            setStoryTimelineAssetId(r.asset.id);
+            opts.timelineAssetId = r.asset.id;
+            pushToast({ tone: "ok", title: t("Film assemblé automatiquement dans la Bibliothèque") }, 5000);
+          }
+        } catch (e) {
+          if (!cancelled) pushToast({ tone: "danger", title: (e as Error).message }, 6000);
+        } finally {
+          opts.assembling = false;
+          if (!cancelled) setStoryAssembling(false);
+        }
+      }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [storyJobs.length]);
+
+  const createStoryJob = async (scene: { prompt: string; durationS?: number }) => {
+    const ids = await call<string[]>("job.create", {
+      kind: "video",
+      mode: "text",
+      prompt: scene.prompt,
+      referenceIds: [],
+      accountPref: d.accountPref,
+      repeat: 1,
+      clientRequestId: uid(),
+      site: "muse",
+      durationS: scene.durationS ?? d.videoDuration,
+      resolution: d.videoResolution,
+      aspectRatio: d.videoAspect,
+    });
+    return Array.isArray(ids) ? ids[0] : "";
+  };
+
+  const retryStoryScene = async (index: number) => {
+    const scene = storyPlan?.scenes[index];
+    if (!scene || storyBusy) return;
+    try {
+      const jobId = await createStoryJob(scene);
+      if (!jobId) return;
+      setStoryTimelineAssetId("");
+      storyOptsRef.current.timelineAssetId = "";
+      setStoryJobs((cur) => {
+        const next = cur.map((j, i) => (i === index ? { jobId, status: "queued" } : j));
+        storyJobsRef.current = next;
+        return next;
+      });
+      pushToast({ tone: "info", title: t("Scène {index} relancée", { index: index + 1 }) }, 2500);
+    } catch {
+      /* toast */
+    }
+  };
+
   const planStoryboard = async () => {
     if (!storyIdea.trim() || storyBusy) return;
     setStoryBusy(true);
@@ -234,24 +357,16 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (!storyPlan || storyBusy) return;
     setStoryBusy(true);
     try {
+      const started: { jobId: string; status: string }[] = [];
       for (const scene of storyPlan.scenes) {
-        await call("job.create", {
-          kind: "video",
-          mode: "text",
-          prompt: scene.prompt,
-          referenceIds: [],
-          accountPref: d.accountPref,
-          repeat: 1,
-          clientRequestId: uid(),
-          site: "muse",
-          durationS: scene.durationS ?? d.videoDuration,
-          resolution: d.videoResolution,
-          aspectRatio: d.videoAspect,
-        });
+        const jobId = await createStoryJob(scene);
+        if (jobId) started.push({ jobId, status: "queued" });
       }
-      pushToast({ tone: "ok", title: t("{count} scènes de storyboard lancées", { count: storyPlan.scenes.length }) }, 4000);
-      setStoryOpen(false);
-      setStoryPlan(null);
+      setStoryTimelineAssetId("");
+      storyOptsRef.current.timelineAssetId = "";
+      storyJobsRef.current = started;
+      setStoryJobs(started);
+      pushToast({ tone: "ok", title: t("{count} scènes de storyboard lancées", { count: started.length }) }, 4000);
     } catch {
       /* toast */
     } finally {
@@ -607,6 +722,49 @@ export function Composer({ centered = false }: { centered?: boolean }) {
                 {[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
               </select>
             </label>
+            {storyPlan && (
+              <div className="rounded-[12px] border border-line/60 bg-ink/5 p-3 text-xs text-ink-2">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={storyAutoAssemble} onChange={(e) => setStoryAutoAssemble(e.target.checked)} />
+                  {t("Assembler automatiquement les scènes en timeline à la fin de la génération")}
+                </label>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-1.5">{t("Transition")}
+                    <select value={storyTransition} onChange={(e) => setStoryTransition(e.target.value)} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-xs text-ink">
+                      <option value="fade">{t("Fondu")}</option><option value="dissolve">{t("Dissolution")}</option><option value="wipeleft">{t("Voile vers la gauche")}</option><option value="cut">{t("Coupe franche")}</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5">{t("Durée transition (s)")}<input type="number" min={0.1} max={2} step={0.1} value={storyTransitionS} onChange={(e) => setStoryTransitionS(e.target.value)} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-xs text-ink" /></label>
+                </div>
+                <label className="mt-2 flex flex-col gap-1">{t("Pistes audio du workspace (une par ligne, optionnel)")}
+                  <textarea value={storyAudio} onChange={(e) => setStoryAudio(e.target.value)} rows={2} placeholder="uploads/musique.mp3" className="w-full rounded-[8px] border border-line-strong bg-surface px-2 py-1 text-xs text-ink" />
+                </label>
+              </div>
+            )}
+            {storyJobs.length > 0 && (
+              <div className="rounded-[12px] border border-line/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-ink">{t("Suivi des scènes")}</span>
+                  {storyAssembling && <span className="flex items-center gap-1.5 text-xs text-ink-2"><Loader2 className="size-3.5 animate-spin" /> {t("Assemblage de la timeline…")}</span>}
+                  {storyTimelineAssetId && <Pill tone="ok">{t("Film assemblé")}</Pill>}
+                </div>
+                <div className="mt-2 flex flex-col gap-1.5">
+                  {storyJobs.map((j, i) => (
+                    <div key={`${j.jobId}-${i}`} className="flex items-center gap-2 rounded-[8px] bg-surface/60 px-2 py-1.5 text-xs">
+                      <span className="w-5 font-semibold text-ink-3">{i + 1}</span>
+                      <span className="min-w-0 flex-1 truncate">{storyPlan?.scenes?.[i]?.title ?? t("Scène {index}", { index: i + 1 })}</span>
+                      <Pill tone={j.status === "completed" ? "ok" : j.status === "failed" || j.status === "cancelled" ? "danger" : "attention"}>
+                        {j.status === "completed" ? t("Terminée") : j.status === "failed" ? t("Échouée") : j.status === "cancelled" ? t("Annulée") : j.status === "queued" ? t("En attente") : t("En cours")}
+                      </Pill>
+                      {(j.status === "failed" || j.status === "cancelled") && <Button size="sm" variant="ghost" onClick={() => void retryStoryScene(i)}>{t("Relancer")}</Button>}
+                    </div>
+                  ))}
+                </div>
+                {storyTimelineAssetId && (
+                  <div className="mt-2 flex justify-end"><Button size="sm" variant="secondary" onClick={() => { setStoryOpen(false); navigate("/library"); }}>{t("Ouvrir dans la Bibliothèque")}</Button></div>
+                )}
+              </div>
+            )}
             {storyPlan && (
               <div className="flex flex-col gap-2">
                 <p className="text-xs text-ink-3">{storyPlan.summary}</p>

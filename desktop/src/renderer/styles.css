@@ -241,3 +241,21 @@ html:lang(zh-Hans) {
 html:lang(ja) {
   --font-cjk: "Yu Gothic UI", "Meiryo UI", "Meiryo", "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP", "Source Han Sans JP";
 }
+
+/* Accessibility: global high-contrast palette and keyboard focus ring. */
+html[data-contrast="high"] {
+  --glass-bg: #ffffff;
+  --glass-strong-bg: #ffffff;
+  --glass-border: #1a1814;
+  --glass-outline: #1a1814;
+  --color-ink-2: #231f1a;
+  --color-ink-3: #2b2620;
+  --color-line: rgb(26 24 20 / 0.38);
+  --color-line-strong: rgb(26 24 20 / 0.65);
+  --color-accent: #123fbf;
+  --color-accent-ink: #0d2f91;
+}
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

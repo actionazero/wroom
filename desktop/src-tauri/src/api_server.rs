@@ -154,7 +154,7 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/v1/agent/sessions", get(list_agent_sessions))
         .route(
             "/v1/agent/sessions/{id}",
-            axum::routing::delete(delete_agent_session),
+            get(get_agent_session).delete(delete_agent_session),
         )
         .route("/v1/agent/tools", get(list_agent_tools))
         .route("/v1/agent/audit", get(list_agent_audit))
@@ -321,7 +321,7 @@ async fn openapi() -> Json<Value> {
             "/v1/agent/runs/{id}": {"get": {"summary": "Read one agent run and its messages"}},
             "/v1/agent/runs/{id}/cancel": {"post": {"summary": "Cancel an agent run (staff)"}},
             "/v1/agent/sessions": {"get": {"summary": "List agent sessions"}},
-            "/v1/agent/sessions/{id}": {"delete": {"summary": "Delete an agent session (staff)"}},
+            "/v1/agent/sessions/{id}": {"get": {"summary": "Read one session, its messages and runs"}, "delete": {"summary": "Delete an agent session (staff)"}},
             "/v1/agent/tools": {"get": {"summary": "List agent tools and policies"}},
             "/v1/agent/audit": {"get": {"summary": "List the audit log"}},
             "/v1/agent/approvals": {"get": {"summary": "List pending approvals (staff)"}},
@@ -1248,6 +1248,39 @@ async fn list_agent_sessions(
     (StatusCode::OK, Json(json!({"items": items}))).into_response()
 }
 
+async fn get_agent_session(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/agent/sessions/{id}", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let session = state.agent.session_get(&id);
+    let messages = state.agent.messages_list(&id, None).unwrap_or_default();
+    let runs = state
+        .agent
+        .runs_list(Some(&id), 50, false)
+        .unwrap_or_default();
+    drop(state);
+    match session {
+        Some(s) => {
+            log_request(&ctx, Some(key), "GET", "/v1/agent/sessions/{id}", 200).await;
+            (
+                StatusCode::OK,
+                Json(json!({"session": s, "messages": messages, "runs": runs})),
+            )
+                .into_response()
+        }
+        None => {
+            log_request(&ctx, Some(key), "GET", "/v1/agent/sessions/{id}", 404).await;
+            (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response()
+        }
+    }
+}
+
 async fn delete_agent_session(
     State(ctx): State<Arc<ApiCtx>>,
     headers: HeaderMap,
@@ -2034,6 +2067,12 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 #composer.recording { box-shadow: inset 0 0 0 2px #ef4444; }
 #composer.dragging { box-shadow: inset 0 0 0 2px var(--accent); }
 #queueBadge { font-size:11px; color:#b45309; }
+#sessionsPanel { display:none; padding:10px 12px; border-bottom:1px solid var(--line); background:var(--card); max-width:860px; width:100%; margin:0 auto; max-height:45vh; overflow:auto; }
+#sessionsPanel.open { display:block; }
+#sessionsPanel h2 { font-size:14px; margin:6px 0; }
+.session-item { display:flex; flex-direction:column; width:100%; text-align:left; background:var(--bg); color:var(--ink); border:1px solid var(--line); margin:4px 0; padding:8px 10px; font-weight:500; }
+.queued-item { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--muted); padding:4px 0; border-bottom:1px dashed var(--line); }
+.queued-item span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .approval { background:var(--card); border:1px solid #f59e0b; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:8px; }
 .approval .tool { font-weight:700; font-size:14px; }
 .approval pre { margin:0; white-space:pre-wrap; word-break:break-word; font-size:12px; color:var(--muted); max-height:120px; overflow:auto; }
@@ -2042,7 +2081,7 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 </style>
 </head>
 <body>
-<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><span id="queueBadge"></span><button class="ghost" id="browserBtn" title="Voir le navigateur piloté">📺</button><button class="ghost" id="notifBtn" title="Activer les notifications">🔕</button><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
+<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><span id="queueBadge"></span><button class="ghost" id="sessionsBtn" title="Conversations et file d'attente">💬</button><button class="ghost" id="browserBtn" title="Voir le navigateur piloté">📺</button><button class="ghost" id="notifBtn" title="Activer les notifications">🔕</button><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
 <div id="auth">
   <strong>Connexion à Wroom</strong>
   <p class="hint">Entrez une clé API Wroom de portée <b>staff</b> (Réglages › API &amp; agent). Elle reste sur cet appareil.</p>
@@ -2055,27 +2094,80 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;"><strong style="font-size:13px">Navigateur piloté</strong><span class="hint" id="browserMsg"></span><button class="ghost" id="browserClose" style="margin-left:auto;padding:4px 8px;font-size:12px">Fermer</button></div>
     <img id="browserShot" alt="Capture du navigateur" style="width:100%;border-radius:12px;border:1px solid var(--line);display:block">
   </div>
+  <div id="sessionsPanel">
+    <div style="display:flex;align-items:center"><h2 style="flex:1">Conversations</h2><button class="ghost" id="sessionsClose" style="padding:4px 8px;font-size:12px">Fermer</button></div>
+    <h2>File d'attente hors ligne</h2>
+    <div id="queueList"></div>
+    <h2>Conversations récentes</h2>
+    <div id="sessionsList"></div>
+  </div>
   <div id="approvals"></div>
   <div id="log"></div>
   <div id="files"></div>
   <div id="composer">
     <button class="ghost" id="fileBtn" title="Joindre des fichiers (photos, PDF, documents…)">📎</button>
+    <button class="ghost" id="cameraBtn" title="Prendre une photo">📷</button>
     <button class="ghost" id="micBtn" title="Dicter un message">🎤</button>
     <textarea id="prompt" rows="1" placeholder="Décrivez votre objectif…"></textarea>
     <button id="sendBtn">Envoyer</button>
     <button class="ghost" id="speakBtn" title="Lire les réponses à voix haute">🔈</button>
   </div>
   <input id="fileInput" type="file" multiple style="display:none">
+  <input id="cameraInput" type="file" accept="image/*" capture="environment" style="display:none">
 </div>
 <script>
 const LS_KEY = 'wroom_pwa_key', LS_SESSION = 'wroom_pwa_session', LS_QUEUE = 'wroom_pwa_queue';
+const $ = (id) => document.getElementById(id);
 let key = localStorage.getItem(LS_KEY) || '';
 let sessionId = localStorage.getItem(LS_SESSION) || '';
 let offlineQueue = [];
 try { offlineQueue = JSON.parse(localStorage.getItem(LS_QUEUE) || '[]') || []; } catch (e) { offlineQueue = []; }
 function saveQueue() { try { localStorage.setItem(LS_QUEUE, JSON.stringify(offlineQueue)); } catch (e) {} renderQueue(); }
-function renderQueue() { const b = $('queueBadge'); if (b) b.textContent = offlineQueue.length ? ('⏳ ' + offlineQueue.length + ' hors ligne') : ''; }
-const $ = (id) => document.getElementById(id);
+function renderQueue() {
+  const b = $('queueBadge'); if (b) b.textContent = offlineQueue.length ? ('⏳ ' + offlineQueue.length + ' hors ligne') : '';
+  const list = $('queueList'); if (!list) return;
+  list.innerHTML = '';
+  if (!offlineQueue.length) { const p = document.createElement('p'); p.className = 'hint'; p.textContent = 'Aucun message en attente.'; list.appendChild(p); return; }
+  offlineQueue.forEach((item, idx) => {
+    const row = document.createElement('div'); row.className = 'queued-item';
+    const txt = document.createElement('span'); txt.textContent = (item.body && item.body.prompt) || 'Message';
+    const rm = document.createElement('button'); rm.className = 'ghost'; rm.style.padding = '3px 7px'; rm.style.fontSize = '11px'; rm.textContent = 'Retirer';
+    rm.onclick = () => { offlineQueue.splice(idx, 1); saveQueue(); };
+    row.append(txt, rm); list.appendChild(row);
+  });
+}
+async function loadSessions() {
+  const box = $('sessionsList'); if (!box) return;
+  box.innerHTML = '<p class="hint">Chargement…</p>';
+  try {
+    const data = await api('/v1/agent/sessions?limit=30');
+    const items = data.items || [];
+    box.innerHTML = '';
+    if (!items.length) { box.innerHTML = '<p class="hint">Aucune conversation.</p>'; return; }
+    for (const s of items) {
+      const b = document.createElement('button'); b.className = 'session-item';
+      const title = document.createElement('strong'); title.textContent = s.title || 'Conversation';
+      const meta = document.createElement('span'); meta.className = 'hint'; meta.textContent = (s.messageCount || 0) + ' message(s) · ' + new Date(s.updatedAt || s.createdAt || Date.now()).toLocaleString();
+      b.append(title, meta);
+      b.onclick = async () => {
+        try {
+          const d = await api('/v1/agent/sessions/' + encodeURIComponent(s.id));
+          sessionId = s.id; localStorage.setItem(LS_SESSION, sessionId);
+          $('log').textContent = '';
+          for (const m of (d.messages || [])) {
+            if (m.role === 'tool') { add('status', 'Outil : ' + (m.toolName || '') + ' — ' + String(m.content || '').slice(0, 160)); continue; }
+            add(m.role === 'user' ? 'user' : 'assistant', m.content || '');
+          }
+          $('sessionsPanel').classList.remove('open');
+          $('log').scrollTop = $('log').scrollHeight;
+        } catch (e) { add('error', e.message || String(e)); }
+      };
+      box.appendChild(b);
+    }
+  } catch (e) { box.innerHTML = '<p class="hint">Conversations indisponibles hors ligne.</p>'; }
+}
+$('sessionsBtn').onclick = () => { $('sessionsPanel').classList.toggle('open'); if ($('sessionsPanel').classList.contains('open')) { renderQueue(); loadSessions(); } };
+$('sessionsClose').onclick = () => $('sessionsPanel').classList.remove('open');
 function add(cls, text) { const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text; $('log').appendChild(d); $('log').scrollTop = $('log').scrollHeight; return d; }
 function showMain(on) { $('main').style.display = on ? 'flex' : 'none'; $('auth').style.display = on ? 'none' : 'flex'; $('newBtn').style.display = on ? 'inline-block' : 'none'; }
 async function api(path, opts = {}) {
@@ -2089,6 +2181,7 @@ function login() {
   if (!key) { $('authMsg').textContent = 'Clé requise.'; return; }
   localStorage.setItem(LS_KEY, key);
   showMain(true);
+  renderQueue();
 }
 let pendingFiles = [];
 let speakOn = false;
@@ -2240,6 +2333,8 @@ async function flushQueue() {
 window.addEventListener('online', () => { renderQueue(); flushQueue(); });
 setInterval(flushQueue, 12000);
 $('fileBtn').onclick = () => $('fileInput').click();
+$('cameraBtn').onclick = () => $('cameraInput').click();
+$('cameraInput').addEventListener('change', async (e) => { await addFiles(e.target.files); e.target.value = ''; });
 async function addFiles(fileList) {
   const files = Array.from(fileList || []).slice(0, Math.max(0, 5 - pendingFiles.length));
   for (const f of files) {

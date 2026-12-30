@@ -89,6 +89,15 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 function General() {
   const s = useUi((x) => x.snap?.settings);
   const engine = useUi((x) => x.snap?.engine);
+  const [uiScale, setUiScaleState] = useState(() => localStorage.getItem("wroom.uiScale") || "100");
+  const [highContrast, setHighContrast] = useState(() => localStorage.getItem("wroom.contrast") === "high");
+  const applyPrefs = (scale: string, contrast: boolean) => {
+    setUiScaleState(scale);
+    setHighContrast(contrast);
+    localStorage.setItem("wroom.uiScale", scale);
+    localStorage.setItem("wroom.contrast", contrast ? "high" : "normal");
+    window.dispatchEvent(new Event("wroom:ui-prefs"));
+  };
   if (!s || !engine) return null;
   // R21: three choices. Until the user picks one, the machine default is shown as the selected choice.
   const machineDefault = engine.gpuCompositing ? "full" : "light";
@@ -130,6 +139,16 @@ function General() {
             ? t("{value} Máy bật “Giảm chuyển động” thì avatar đứng yên.", { value: s.displayMode === "auto" ? autoNote : t("Lựa chọn này được giữ cho các lần mở sau.") })
             : t("{value} Windows bật “Giảm chuyển động” thì avatar đứng yên.", { value: s.displayMode === "auto" ? autoNote : t("Windows tắt “Hiệu ứng trong suốt” thì luôn dùng Nền đặc; bật lại sẽ về lựa chọn này.") })}
         </p>
+      </Card>
+      <Card title={t("Accessibilité et confort visuel")} sub={t("Ces préférences sont enregistrées sur cet appareil et s'appliquent immédiatement.")}>
+        <Row label={t("Taille du texte de l'interface")} hint={t("Agrandit toute l'interface sans casser la mise en page (100 % à 130 %).")}>
+          <select aria-label={t("Taille du texte de l'interface")} value={uiScale} onChange={(e) => applyPrefs(e.target.value, highContrast)} className="h-10 rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink">
+            <option value="100">100 %</option><option value="110">110 %</option><option value="120">120 %</option><option value="130">130 %</option>
+          </select>
+        </Row>
+        <Row label={t("Contraste élevé")} hint={t("Renforce les bordures, textes secondaires et couleurs d'accent pour une meilleure lisibilité.")}>
+          <Switch label={t("Contraste élevé")} checked={highContrast} onChange={(v) => applyPrefs(uiScale, v)} />
+        </Row>
       </Card>
       <Card title={t("Khởi động")}>
         <Row

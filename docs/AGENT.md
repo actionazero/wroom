@@ -282,6 +282,17 @@ l'application arrêtent Chromium.
 - **C2PA signé (0.27.0)** : `provenance.setCertificate` stocke certificat X.509 + clé PEM au
   trousseau ; `sign_manifest_in_place` signe les manifestes (openssl SHA-256) et
   `verify_manifest` vérifie signature + empreinte. `provenance.status/clearCertificate`.
+- **Lot local (0.32.0)** : storyboard→timeline automatique avec suivi/relance des scènes ;
+  édition d'images (rotation/miroirs/recadrage/redimensionnement/conversion), collections, tags,
+  doublons SHA-256, EXIF, comparaison, export ZIP ; reprise d'exécution (`agent.runResume`),
+  clone jusqu'à un message, budgets par portée projet/employé/workflow (`budgetRules`), Memory V2
+  (recherche, déduplication, export/import, nettoyage), circuit breaker fournisseurs, test à
+  blanc/historique des automatisations ; restauration live avec sauvegarde de sécurité,
+  vérification de toutes les sauvegardes, egress par domaine/méthode + taille max + blocage
+  exécutables, anti-injection configurable (strict/motifs/outils), `diagnostics.testAll` ;
+  accessibilité (taille de texte, contraste élevé, aide `?`), watcher inotify workspace, PWA
+  conversations/file d'attente/caméra ; scripts locaux `scripts/check-all.sh` et
+  `packaging/local/build-all.sh`.
 - **Correctifs CI (0.31.1)** : Docker multi-arch copie `agent-kit` + logo ; E2E Tauri
   smoke et interactif isolés dans deux étapes/sessions WebDriver distinctes.
 - **Lot complet (0.31.0)** : workspace différentiel avec historique de versions (`workspace.*`),

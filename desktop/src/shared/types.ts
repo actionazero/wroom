@@ -394,6 +394,8 @@ export interface Asset {
   sourceVia?: "http" | "ui" | null;
   /** Library collapses a chain into one tile: number of outputs of this chain (only on the newest one). */
   chainCount?: number;
+  tags?: string[];
+  collectionId?: string | null;
   createdAt: number;
   rev: number;
 }
@@ -657,6 +659,9 @@ export interface AssetFilter {
   batchId?: string;
   accountAlias?: string;
   favorite?: boolean;
+  collectionId?: string;
+  tag?: string;
+  duplicates?: boolean;
   search?: string;
   fromDate?: number;
   toDate?: number;

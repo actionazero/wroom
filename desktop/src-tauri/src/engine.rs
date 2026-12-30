@@ -1670,6 +1670,8 @@ fn save_media(
         source_status: None,
         source_owner_id: None,
         source_via: None,
+        tags: Vec::new(),
+        collection_id: None,
         created_at: now,
         rev,
     };

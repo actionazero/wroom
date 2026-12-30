@@ -396,8 +396,21 @@ pub struct Asset {
     pub source_status: Option<String>,
     pub source_owner_id: Option<String>,
     pub source_via: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub collection_id: Option<String>,
     pub created_at: i64,
     pub rev: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionRec {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -712,6 +725,8 @@ pub struct Db {
     pub jobs: Vec<Job>,
     #[serde(default)]
     pub assets: Vec<Asset>,
+    #[serde(default)]
+    pub collections: Vec<CollectionRec>,
     #[serde(default)]
     pub refs: Vec<ReferenceRec>,
     #[serde(default)]

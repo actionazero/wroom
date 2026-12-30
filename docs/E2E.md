@@ -34,6 +34,11 @@ Chromium headless, avec le pont Tauri `window.muse` remplacé par un bridge dét
   lancement, export d'ancrage d'audit et d'usage JSON/CSV.
 - **Timeline vidéo** : ajout/undo/redo/réordonnancement de segments, génération de vignettes de
   keyframes (`video.frames`) et mixage de plusieurs pistes audio (`video.timeline`).
+- **Bibliothèque 0.32** (`e2e/local32.spec.ts`) : collections, tags, métadonnées EXIF, édition
+  d'image, détection/nettoyage des doublons, comparaison côte à côte et export ZIP.
+- **Agent/accessibilité/mémoire/automatisations 0.32** : reprise d'un run échoué, clone jusqu'à un
+  message, taille du texte + contraste élevé, aide raccourcis `?`, recherche/export/nettoyage
+  mémoire, test à blanc et historique d'automatisations.
 
 Les téléchargements Chromium de Wroom (quarantaine des extensions dangereuses) et l'injection du
 pont des espaces partagés sont couverts par les tests Rust (`browser.rs`, `api_server.rs`).

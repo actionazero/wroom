@@ -46,6 +46,9 @@ export function Diagnostics() {
   const [importPass, setImportPass] = useState("");
   const [busy, setBusy] = useState("");
   const [confirmRepair, setConfirmRepair] = useState(false);
+  const [confirmLiveRestore, setConfirmLiveRestore] = useState(false);
+  const [testAll, setTestAll] = useState<{ ok: boolean; failed: number; providers: { id: string; label: string; ok: boolean; error?: string | null; latencyMs?: number | null }[]; connectors: { id: string; label: string; ok: boolean; error?: unknown }[] } | null>(null);
+  const [verifyAll, setVerifyAll] = useState<{ ok: boolean; count: number; invalid: number; items: { name: string; ok: boolean; error?: string }[] } | null>(null);
   const [checkpointPath, setCheckpointPath] = useState("");
   const [checkpointResult, setCheckpointResult] = useState<Any | null>(null);
   const [files, setFiles] = useState<{ path: string; bytes: number; updatedAt: number; versions: number }[]>([]);
@@ -115,6 +118,46 @@ export function Diagnostics() {
       const r = await call<Any>("vault.importRecovery", { blob: importBlob.trim(), passphrase: importPass });
       setImportBlob("");
       pushToast({ tone: "ok", title: t("Clés restaurées depuis la récupération"), body: r.restored ? t("Redémarrez Wroom si des données restent indisponibles.") : "" }, 6000);
+      await refresh();
+    } catch {
+      /* toast */
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const runTestAll = async () => {
+    setBusy("test-all");
+    try {
+      const r = await call<NonNullable<typeof testAll>>("diagnostics.testAll", {});
+      setTestAll(r);
+      pushToast({ tone: r.ok ? "ok" : "attention", title: r.ok ? t("Tous les fournisseurs et connecteurs répondent") : t("{count} test(s) en échec", { count: r.failed }) }, 4500);
+    } catch {
+      /* toast */
+    } finally {
+      setBusy("");
+    }
+  };
+  const verifyAllBackups = async () => {
+    setBusy("verify-all");
+    try {
+      const r = await call<NonNullable<typeof verifyAll>>("agent.backupVerifyAll", {});
+      setVerifyAll(r);
+      pushToast({ tone: r.ok ? "ok" : "danger", title: r.ok ? t("{count} sauvegarde(s) vérifiée(s)", { count: r.count }) : t("{count} sauvegarde(s) invalide(s)", { count: r.invalid }) }, 4500);
+    } catch {
+      /* toast */
+    } finally {
+      setBusy("");
+    }
+  };
+  const restoreLive = async () => {
+    setConfirmLiveRestore(false);
+    const name = status?.backups?.latest?.name;
+    if (!name) return;
+    setBusy("restore-live");
+    try {
+      const r = await call<Any>("agent.backupRestoreLive", { name });
+      pushToast({ tone: "ok", title: t("Restauration live effectuée"), body: t("Sauvegarde de sécurité : {name}", { name: r.safetyBackup ?? "" }) }, 7000);
       await refresh();
     } catch {
       /* toast */
@@ -303,9 +346,29 @@ export function Diagnostics() {
               {checkpointResult && <Pill tone={checkpointResult.ok ? "ok" : "danger"}>{checkpointResult.ok ? t("Valide") : checkpointResult.reason}</Pill>}
             </div>
             <div className="flex flex-wrap items-center gap-2 border-t border-line/60 pt-3">
+              <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-3.5" />} loading={busy === "verify-all"} onClick={() => void verifyAllBackups()}>{t("Vérifier toutes les sauvegardes")}</Button>
+              <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} loading={busy === "restore-live"} disabled={!status?.backups?.latest?.name} onClick={() => setConfirmLiveRestore(true)}>{t("Restaurer la dernière sauvegarde maintenant")}</Button>
+              <Button size="sm" variant="ghost" icon={<Stethoscope className="size-3.5" />} loading={busy === "test-all"} onClick={() => void runTestAll()}>{t("Tester fournisseurs et connecteurs")}</Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 border-t border-line/60 pt-3">
               <Button size="sm" variant="ghost" icon={<LifeBuoy className="size-3.5" />} loading={busy === "repair"} onClick={() => setConfirmRepair(true)}>{t("Réparer agent.db depuis la dernière sauvegarde valide")}</Button>
               <span className="text-xs text-ink-3">{t("La base illisible est conservée dans backups/unreadable-agent-*.db.")}</span>
             </div>
+            {verifyAll && (
+              <div className="rounded-[10px] border border-line/60 p-2 text-xs">
+                <div className="flex items-center gap-2"><Pill tone={verifyAll.ok ? "ok" : "danger"}>{verifyAll.ok ? t("Toutes valides") : t("{count} invalide(s)", { count: verifyAll.invalid })}</Pill><span className="text-ink-3">{verifyAll.count} archive(s)</span></div>
+                {verifyAll.items.filter((i) => !i.ok).map((i) => <p key={i.name} className="mt-1 text-danger-ink">{i.name} — {i.error}</p>)}
+              </div>
+            )}
+            {testAll && (
+              <div className="rounded-[10px] border border-line/60 p-2 text-xs">
+                <div className="flex items-center gap-2"><Pill tone={testAll.ok ? "ok" : "attention"}>{testAll.ok ? t("Tout répond") : t("{count} en échec", { count: testAll.failed })}</Pill></div>
+                <div className="mt-2 grid grid-cols-1 gap-1 sm:grid-cols-2">
+                  {testAll.providers.map((p) => <div key={`p-${p.id}`} className="flex items-center justify-between gap-2 rounded bg-surface/60 px-2 py-1"><span className="truncate">{p.label}</span><Pill tone={p.ok ? "ok" : "danger"}>{p.ok ? `${p.latencyMs ?? 0} ms` : t("Échec")}</Pill></div>)}
+                  {testAll.connectors.map((c) => <div key={`c-${c.id}`} className="flex items-center justify-between gap-2 rounded bg-surface/60 px-2 py-1"><span className="truncate">{c.label}</span><Pill tone={c.ok ? "ok" : "danger"}>{c.ok ? "OK" : t("Échec")}</Pill></div>)}
+                </div>
+              </div>
+            )}
           </Card>
 
           <Card title={t("Workspace — historique et versions")} sub={t("Liste des fichiers chiffrés, versions par fichier, diff et restauration.")}>
@@ -364,6 +427,16 @@ export function Diagnostics() {
         </div>
       )}
 
+      <Confirm
+        open={confirmLiveRestore}
+        title={t("Restaurer la dernière sauvegarde maintenant ?")}
+        body={t("Une sauvegarde de sécurité est créée avant l'opération. agent.db et le workspace sont restaurés immédiatement ; state.json (réglages) reste inchangé.")}
+        confirmLabel={t("Restaurer maintenant")}
+        cancelLabel={t("Annuler")}
+        danger
+        onCancel={() => setConfirmLiveRestore(false)}
+        onConfirm={() => void restoreLive()}
+      />
       <Confirm
         open={confirmRepair}
         title={t("Réparer agent.db depuis la dernière sauvegarde ?")}

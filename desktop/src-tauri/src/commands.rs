@@ -150,6 +150,14 @@ fn is_known_command(c: &str) -> bool {
             | "library.favorite"
             | "library.rescan"
             | "library.get"
+            | "library.collections"
+            | "library.collectionSave"
+            | "library.collectionDelete"
+            | "library.setMeta"
+            | "library.duplicates"
+            | "library.metadata"
+            | "library.exportZip"
+            | "image.edit"
             | "video.trim"
             | "video.frame"
             | "video.frames"
@@ -253,7 +261,17 @@ fn derived_asset(
         mime: if kind == "video" {
             "video/mp4".into()
         } else {
-            "image/jpeg".into()
+            match path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "png" => "image/png".into(),
+                "webp" => "image/webp".into(),
+                _ => "image/jpeg".into(),
+            }
         },
         width,
         height,
@@ -272,6 +290,8 @@ fn derived_asset(
         source_status: None,
         source_owner_id: None,
         source_via: None,
+        tags: Vec::new(),
+        collection_id: None,
         created_at: now_ms(),
         rev,
     };
@@ -514,6 +534,89 @@ async fn cmd_video_timeline(
         source.prompt
     );
     let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
+    Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+fn cmd_image_edit(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "image")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Image introuvable"))?;
+    let src_path = Path::new(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::validation(
+            "Fichier image introuvable sur le disque",
+        ));
+    }
+    let crop = input.get("crop").and_then(|c| {
+        if c.is_null() {
+            return None;
+        }
+        let x = c.get("x")?.as_u64()? as u32;
+        let y = c.get("y")?.as_u64()? as u32;
+        let w = c.get("w")?.as_u64()? as u32;
+        let h = c.get("h")?.as_u64()? as u32;
+        Some((x, y, w, h))
+    });
+    let format = input
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "png" | "jpg" | "jpeg" | "webp"))
+        .unwrap_or_else(|| {
+            src_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png")
+                .to_ascii_lowercase()
+        });
+    let opts = crate::media::ImageEdit {
+        rotate: input.get("rotate").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+        flip_h: get_b(input, "flipH"),
+        flip_v: get_b(input, "flipV"),
+        crop,
+        width: input
+            .get("width")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32),
+        height: input
+            .get("height")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32),
+        format: Some(format.clone()),
+        quality: input
+            .get("quality")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u8),
+    };
+    let ext = if format == "jpeg" {
+        "jpg"
+    } else {
+        format.as_str()
+    };
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let out = src_path.with_file_name(format!("{stem}-edit-{}.{}", now_ms(), ext));
+    crate::media::transform_image(src_path, &out, &opts).map_err(CmdError::validation)?;
+    let summary = format!(
+        "Image éditée ({size} Ko, {dims}) — {format}",
+        size = std::fs::metadata(&out).map(|m| m.len() / 1024).unwrap_or(0),
+        dims = image::image_dimensions(&out)
+            .map(|(w, h)| format!("{w}x{h}"))
+            .unwrap_or_else(|_| "?".into()),
+        format = format
+    );
+    let prompt = format!("{summary} — {}", source.prompt);
+    let asset = derived_asset(db, events, &source, "image", &out, prompt, None);
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
 }
 
@@ -912,6 +1015,14 @@ async fn run(
         "library.favorite" => cmd_library_favorite(db, events, input),
         "library.rescan" => cmd_library_rescan(db, events),
         "library.get" => cmd_library_get(db, input),
+        "library.collections" => cmd_library_collections(db),
+        "library.collectionSave" => cmd_library_collection_save(db, events, input),
+        "library.collectionDelete" => cmd_library_collection_delete(db, events, input),
+        "library.setMeta" => cmd_library_set_meta(db, events, input),
+        "library.duplicates" => cmd_library_duplicates(db),
+        "library.metadata" => cmd_library_metadata(db, input),
+        "library.exportZip" => cmd_library_export_zip(db, input, &state.paths.data_dir),
+        "image.edit" => cmd_image_edit(db, events, input),
         "video.trim" => cmd_video_trim(db, events, input).await,
         "video.frame" => cmd_video_frame(db, events, input).await,
         "video.frames" => cmd_video_frames(db, events, input).await,

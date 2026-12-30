@@ -119,18 +119,19 @@ function ToolResult({ msg, calls }: { msg: AgentMessage; calls: Map<string, Agen
   );
 }
 
-function MessageBubble({ msg, calls }: { msg: AgentMessage; calls: Map<string, AgentToolCall> }) {
+function MessageBubble({ msg, calls, onFork }: { msg: AgentMessage; calls: Map<string, AgentToolCall>; onFork?: () => void }) {
   if (msg.role === "tool") return <ToolResult msg={msg} calls={calls} />;
   if (msg.role === "user") {
     return (
-      <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-1.5">
+        {onFork && <IconButton label={t("Cloner la conversation jusqu'ici")} size="sm" onClick={onFork}><GitBranch className="size-3.5" /></IconButton>}
         <div className="max-w-[85%] whitespace-pre-wrap rounded-[16px] bg-ink px-4 py-2.5 text-base text-surface">{msg.content}</div>
       </div>
     );
   }
   if (msg.role === "assistant") {
     return (
-      <div className="flex justify-start">
+      <div className="flex items-center justify-start gap-1.5">
         <div className="max-w-[88%] rounded-[16px] bg-surface/80 px-4 py-2.5 text-base text-ink shadow-sm">
           {msg.content ? <AnswerBody text={msg.content} clamp={false} /> : null}
           {msg.toolCalls && msg.toolCalls.length > 0 && (
@@ -144,6 +145,7 @@ function MessageBubble({ msg, calls }: { msg: AgentMessage; calls: Map<string, A
             </div>
           )}
         </div>
+        {onFork && <IconButton label={t("Cloner la conversation jusqu'ici")} size="sm" onClick={onFork}><GitBranch className="size-3.5" /></IconButton>}
       </div>
     );
   }
@@ -508,6 +510,27 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
+  const forkAtMessage = async (messageId: number) => {
+    if (!sessionId) return;
+    try {
+      const r = await call<{ id: string }>("agent.sessionFork", { sessionId, messageId, kind: "fork" }, { quiet: true });
+      await refreshSessions();
+      setSessionId(r.id);
+      pushToast({ tone: "ok", title: t("Branche créée jusqu'à ce message") }, 2500);
+    } catch {
+      /* toast shown */
+    }
+  };
+  const resumeRun = async (runId: string) => {
+    try {
+      await call("agent.runResume", { runId });
+      pushToast({ tone: "info", title: t("Reprise de l'exécution demandée") }, 2500);
+      if (sessionId) await loadSession(sessionId);
+    } catch {
+      /* toast */
+    }
+  };
+
   const forkSession = async (kind: "side" | "fork") => {
     if (!sessionId) return;
     try {
@@ -804,7 +827,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                     </div>
                   )}
                   {messages.map((m, i) => (
-                    <MessageBubble key={m.id ?? i} msg={m} calls={calls} />
+                    <MessageBubble key={m.id ?? i} msg={m} calls={calls} onFork={m.id != null && m.role !== "tool" ? () => void forkAtMessage(Number(m.id)) : undefined} />
                   ))}
                   {streamText && activeRun && streamRunId === activeRun.id && (
                     <div className="flex justify-start">
@@ -825,7 +848,14 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                     </div>
                   )}
                   {(activeRun?.error || (runs[0]?.status === "failed" && runs[0]?.error)) && (
-                    <div className="rounded-[12px] bg-danger/10 px-3 py-2 text-sm text-danger-ink">{activeRun?.error ?? runs[0]?.error}</div>
+                    <div className="flex flex-wrap items-center gap-2 rounded-[12px] bg-danger/10 px-3 py-2 text-sm text-danger-ink">
+                      <span className="min-w-0 flex-1">{activeRun?.error ?? runs[0]?.error}</span>
+                      {runs[0] && ["failed", "cancelled"].includes(runs[0].status) && (
+                        <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} onClick={() => void resumeRun(runs[0].id)}>
+                          {t("Reprendre l'exécution")}
+                        </Button>
+                      )}
+                    </div>
                   )}
                   <div ref={bottomRef} />
                 </div>

@@ -305,6 +305,108 @@ pub async fn audio_waveform(path: &Path, buckets: usize) -> Result<Vec<f32>, Str
     Ok(peaks)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ImageEdit {
+    pub rotate: i32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub crop: Option<(u32, u32, u32, u32)>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub format: Option<String>,
+    pub quality: Option<u8>,
+}
+
+/// Applies local image transformations (rotate, flip, crop, resize, convert) and writes a new
+/// file. Dimensions are bounded to 16384 px to avoid accidental memory blowups.
+pub fn transform_image(src: &Path, out: &Path, opts: &ImageEdit) -> Result<(), String> {
+    use image::GenericImageView;
+    if !src.is_file() {
+        return Err("Image introuvable.".into());
+    }
+    let mut img = image::open(src).map_err(|e| format!("Lecture image impossible : {e}"))?;
+    let rot = ((opts.rotate % 360) + 360) % 360;
+    match rot {
+        90 => img = img.rotate90(),
+        180 => img = img.rotate180(),
+        270 => img = img.rotate270(),
+        _ => {}
+    }
+    if opts.flip_h {
+        img = img.fliph();
+    }
+    if opts.flip_v {
+        img = img.flipv();
+    }
+    if let Some((x, y, w, h)) = opts.crop {
+        let (iw, ih) = img.dimensions();
+        if w == 0 || h == 0 || x >= iw || y >= ih || x + w > iw || y + h > ih {
+            return Err(format!(
+                "Recadrage invalide ({x},{y},{w},{h}) pour une image {iw}x{ih}."
+            ));
+        }
+        img = img.crop_imm(x, y, w, h);
+    }
+    if opts.width.is_some() || opts.height.is_some() {
+        let (iw, ih) = img.dimensions();
+        let max_w = opts.width.unwrap_or(iw).clamp(1, 16384) as f64;
+        let max_h = opts.height.unwrap_or(ih).clamp(1, 16384) as f64;
+        let scale = match (opts.width, opts.height) {
+            (Some(_), Some(_)) => (max_w / iw as f64).min(max_h / ih as f64),
+            (Some(_), None) => max_w / iw as f64,
+            (None, Some(_)) => max_h / ih as f64,
+            _ => 1.0,
+        };
+        let nw = ((iw as f64 * scale).round() as u32).clamp(1, 16384);
+        let nh = ((ih as f64 * scale).round() as u32).clamp(1, 16384);
+        if nw != iw || nh != ih {
+            img = img.resize_exact(nw, nh, image::imageops::FilterType::Lanczos3);
+        }
+    }
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let fmt = opts
+        .format
+        .as_deref()
+        .map(|s| s.to_ascii_lowercase())
+        .or_else(|| {
+            out.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "png".into());
+    match fmt.as_str() {
+        "jpg" | "jpeg" => {
+            let file = std::fs::File::create(out).map_err(|e| format!("Écriture image : {e}"))?;
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                std::io::BufWriter::new(file),
+                opts.quality.unwrap_or(90).clamp(10, 100),
+            );
+            enc.encode_image(&img)
+                .map_err(|e| format!("Encodage JPEG : {e}"))?;
+        }
+        "webp" => {
+            let file = std::fs::File::create(out).map_err(|e| format!("Écriture image : {e}"))?;
+            let enc = image::codecs::webp::WebPEncoder::new_lossless(std::io::BufWriter::new(file));
+            enc.encode(
+                img.as_bytes(),
+                img.width(),
+                img.height(),
+                img.color().into(),
+            )
+            .map_err(|e| format!("Encodage WebP : {e}"))?;
+        }
+        _ => {
+            let file = std::fs::File::create(out).map_err(|e| format!("Écriture image : {e}"))?;
+            let mut writer = std::io::BufWriter::new(file);
+            img.write_to(&mut writer, image::ImageFormat::Png)
+                .map_err(|e| format!("Encodage PNG : {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Composes a multi-segment timeline with ffmpeg: trims each clip, joins with transition(s) and
 /// optionally muxes an audio track from the workspace. `cut` concatenates without transition.
 pub async fn compose_timeline(
@@ -680,6 +782,62 @@ mod tests {
             assert!(peaks.iter().any(|p| *p > 0.5), "peaks={peaks:?}");
             assert!(peaks.iter().all(|p| (0.0..=1.0).contains(p)));
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn image_edit_crop_rotate_flip_resize_and_convert() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-img-edit-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let src = base.join("src.png");
+        let img =
+            image::RgbaImage::from_fn(100, 60, |x, y| image::Rgba([x as u8, y as u8, 128, 255]));
+        img.save(&src).unwrap();
+        let out = base.join("edit.webp");
+        transform_image(
+            &src,
+            &out,
+            &ImageEdit {
+                rotate: 90,
+                flip_h: true,
+                crop: Some((0, 0, 30, 40)),
+                width: Some(15),
+                height: Some(20),
+                format: Some("webp".into()),
+                quality: None,
+                flip_v: false,
+            },
+        )
+        .unwrap();
+        let (w, h) = image::image_dimensions(&out).unwrap();
+        assert_eq!((w, h), (15, 20));
+        let out_jpg = base.join("edit.jpg");
+        transform_image(
+            &src,
+            &out_jpg,
+            &ImageEdit {
+                width: Some(50),
+                height: Some(50),
+                format: Some("jpeg".into()),
+                quality: Some(80),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (jw, jh) = image::image_dimensions(&out_jpg).unwrap();
+        assert_eq!((jw, jh), (50, 30));
+        let bad = transform_image(
+            &src,
+            &base.join("bad.png"),
+            &ImageEdit {
+                crop: Some((90, 0, 20, 20)),
+                ..Default::default()
+            },
+        );
+        assert!(bad.is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

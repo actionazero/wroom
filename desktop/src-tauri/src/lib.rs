@@ -374,6 +374,7 @@ pub fn run() {
             // Initialize the continuous encrypted workspace at startup (migrates legacy workspace/).
             let _ = workspace::workspace_dir(&dd);
             let _ = workspace::sync(&dd);
+            workspace::start_watcher(&dd);
             {
                 let gw_handle = app.handle().clone();
                 let gw_dd = dd.clone();
@@ -410,7 +411,7 @@ pub fn run() {
                 std::thread::Builder::new()
                     .name("wroom-ws-sync".into())
                     .spawn(move || loop {
-                        std::thread::sleep(Duration::from_millis(250));
+                        std::thread::sleep(Duration::from_millis(1500));
                         if workspace::runtime_dir(&sync_dd).is_dir() {
                             workspace::sync_periodic(&sync_dd);
                         }

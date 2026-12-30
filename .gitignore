@@ -19,3 +19,6 @@ coverage/
 desktop/test-results/
 desktop/playwright-report/
 desktop/blob-report/
+
+# Local release artefacts
+dist/

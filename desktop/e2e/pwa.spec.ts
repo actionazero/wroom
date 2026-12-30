@@ -183,6 +183,12 @@ test.describe("PWA mobile", () => {
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect(page.getByText("Réponse différée prête.")).toBeVisible({ timeout: 15000 });
     await expect(page.locator("#queueBadge")).toHaveText("");
+    await expect(page.locator("#cameraBtn")).toBeVisible();
+    await page.locator("#sessionsBtn").click();
+    await expect(page.locator("#sessionsPanel")).toContainText("Conversations");
+    await expect(page.locator("#sessionsPanel")).toContainText("File d'attente hors ligne");
+    await page.locator("#sessionsClose").click();
+    await expect(page.locator("#sessionsPanel")).not.toHaveClass(/open/);
 
     // Glisser-déposer de pièces jointes.
     await page.evaluate(() => {

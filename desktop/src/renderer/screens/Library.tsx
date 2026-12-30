@@ -1,7 +1,7 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, ArrowRightToLine, ChevronLeft, ChevronRight, Copy, ExternalLink, Film, FolderOpen, Heart, Image as ImageIcon, Images, Layers, Play, RefreshCw, Scissors, Search, ShieldCheck, Trash2, Wand2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Archive, ArrowRightToLine, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Play, RefreshCw, RotateCw, Scissors, Search, ShieldCheck, Tag, Trash2, Wand2, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes, formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
 import type { Asset, Batch, JobKind, Page } from "@shared/types";
@@ -19,12 +19,14 @@ import { t } from "@shared/i18n";
 
 // S06 library grid (virtualized rows) + S06b lightbox. Files live on disk; the app only indexes them (R13).
 
-const memory: { kind: JobKind | "all"; batchId: string; account: string; fav: boolean; search: string; scroll: number } = { kind: "all", batchId: "", account: "", fav: false, search: "", scroll: 0 };
+const memory: { kind: JobKind | "all"; batchId: string; account: string; collection: string; tag: string; fav: boolean; search: string; scroll: number } = { kind: "all", batchId: "", account: "", collection: "", tag: "", fav: false, search: "", scroll: 0 };
 
 export function Library() {
   const [kind, setKind] = useState<JobKind | "all">(memory.kind);
   const [batchId, setBatchId] = useState(memory.batchId);
   const [account, setAccount] = useState(memory.account);
+  const [collection, setCollection] = useState(memory.collection);
+  const [tag, setTag] = useState(memory.tag);
   const [fav, setFav] = useState(memory.fav);
   const [search, setSearch] = useState(memory.search);
   const q = useDebounced(search, 250);
@@ -32,10 +34,18 @@ export function Library() {
   const [total, setTotal] = useState(0);
   const [cursor, setCursor] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  const [facets, setFacets] = useState<{ batches: { id: string; name: string }[]; accounts: string[] }>({ batches: [], accounts: [] });
+  const [facets, setFacets] = useState<{ batches: { id: string; name: string }[]; accounts: string[]; collections?: { id: string; name: string; count?: number }[]; tags?: { tag: string; count: number }[] }>({ batches: [], accounts: [], collections: [], tags: [] });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmTrash, setConfirmTrash] = useState<string[] | null>(null);
   const [rescanning, setRescanning] = useState(false);
+  const [collectionDialog, setCollectionDialog] = useState(false);
+  const [newCollection, setNewCollection] = useState("");
+  const [bulkTag, setBulkTag] = useState<string | null>(null);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [dupOpen, setDupOpen] = useState(false);
+  const [dups, setDups] = useState<{ groups: { sha256: string; count: number; items: Asset[] }[]; duplicateCount: number } | null>(null);
+  const [busyZip, setBusyZip] = useState(false);
+  const [compareAssets, setCompareAssets] = useState<Asset[]>([]);
   const req = useRef(0);
   const parent = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -44,13 +54,13 @@ export function Library() {
   const caps = useUi((s) => s.snap?.capabilities);
 
   useEffect(() => {
-    Object.assign(memory, { kind, batchId, account, fav, search });
-  }, [kind, batchId, account, fav, search]);
+    Object.assign(memory, { kind, batchId, account, collection, tag, fav, search });
+  }, [kind, batchId, account, collection, tag, fav, search]);
 
   // S06-chain: a Kéo dài chain is one tile (its newest output) with “Chuỗi · n bản”.
-  const filter = useMemo(() => ({ kind: kind === "all" ? undefined : kind, batchId: batchId || undefined, accountAlias: account || undefined, favorite: fav || undefined, search: q || undefined, collapseChains: true }), [kind, batchId, account, fav, q]);
+  const filter = useMemo(() => ({ kind: kind === "all" ? undefined : kind, batchId: batchId || undefined, accountAlias: account || undefined, collectionId: collection || undefined, tag: tag || undefined, favorite: fav || undefined, search: q || undefined, collapseChains: true }), [kind, batchId, account, collection, tag, fav, q]);
   const matches = useCallback(
-    (a: Asset) => !a.trashedAt && a.kind !== "file" && (!filter.kind || a.kind === filter.kind) && (!filter.batchId || (filter.batchId === "__standalone" ? a.batchId === null : a.batchId === filter.batchId)) && (!filter.accountAlias || a.accountAlias === filter.accountAlias) && (!filter.favorite || a.favorite) && (!filter.search || a.prompt.toLowerCase().includes(filter.search.toLowerCase())),
+    (a: Asset) => !a.trashedAt && a.kind !== "file" && (!filter.kind || a.kind === filter.kind) && (!filter.batchId || (filter.batchId === "__standalone" ? a.batchId === null : a.batchId === filter.batchId)) && (!filter.accountAlias || a.accountAlias === filter.accountAlias) && (!filter.collectionId || (filter.collectionId === "__none" ? !a.collectionId : a.collectionId === filter.collectionId)) && (!filter.tag || (a.tags ?? []).some((x) => x.toLowerCase() === filter.tag?.toLowerCase())) && (!filter.favorite || a.favorite) && (!filter.search || a.prompt.toLowerCase().includes(filter.search.toLowerCase())),
     [filter],
   );
 
@@ -80,6 +90,7 @@ export function Library() {
   useEffect(
     () =>
       onEntity((type, p) => {
+        if (type === "collections") { void load(false, null); return; }
         if (type !== "asset") return;
         const a = p as Asset;
         setItems((prev) => {
@@ -152,6 +163,75 @@ export function Library() {
     });
   };
 
+  const openCompare = async () => {
+    const ids = [...selected].slice(0, 2);
+    const loaded: Asset[] = [];
+    for (const id of ids) {
+      const a = await call<Asset | null>("library.get", { assetId: id }, { quiet: true });
+      if (a) loaded.push(a);
+    }
+    setCompareIds(ids);
+    setCompareAssets(loaded);
+  };
+  const exportZip = async () => {
+    setBusyZip(true);
+    try {
+      const r = await call<{ path: string; count: number; bytes: number }>("library.exportZip", { assetIds: [...selected] });
+      pushToast({ tone: "ok", title: t("{count} média(s) exporté(s) en ZIP", { count: r.count }), body: r.path }, 6000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyZip(false);
+    }
+  };
+  const moveToCollection = async (collectionId: string) => {
+    await call("library.setMeta", { assetIds: [...selected], collectionId: collectionId || null }, { quiet: true }).catch(() => undefined);
+    pushToast({ tone: "ok", title: t("Collection mise à jour") }, 2500);
+    void load(false, null);
+    void call<typeof facets>("library.facets", {}, { quiet: true }).then(setFacets, () => undefined);
+  };
+  const loadDuplicates = async () => {
+    setDupOpen(true);
+    setDups(null);
+    const r = await call<{ groups: { sha256: string; count: number; items: Asset[] }[]; duplicateCount: number }>("library.duplicates", {}, { quiet: true }).catch(() => null);
+    setDups(r ?? { groups: [], duplicateCount: 0 });
+  };
+  const cleanDuplicates = async () => {
+    if (!dups) return;
+    const trashIds = dups.groups.flatMap((g) => g.items.slice(1).map((a) => a.id));
+    if (!trashIds.length) return;
+    await call("library.trash", { assetIds: trashIds }).catch(() => undefined);
+    pushToast({ tone: "ok", title: t("{count} doublon(s) déplacé(s) dans la corbeille", { count: trashIds.length }) }, 4000);
+    void loadDuplicates();
+    void load(false, null);
+  };
+  const createCollection = async () => {
+    if (!newCollection.trim()) return;
+    await call("library.collectionSave", { name: newCollection.trim() }).catch(() => undefined);
+    setNewCollection("");
+    void call<typeof facets>("library.facets", {}, { quiet: true }).then(setFacets, () => undefined);
+  };
+  const deleteCollection = async (id: string) => {
+    await call("library.collectionDelete", { id }).catch(() => undefined);
+    if (collection === id) setCollection("");
+    void call<typeof facets>("library.facets", {}, { quiet: true }).then(setFacets, () => undefined);
+    void load(false, null);
+  };
+  const applyBulkTag = async () => {
+    if (bulkTag === null) return;
+    const tagValue = bulkTag.trim().toLowerCase();
+    if (!tagValue) { setBulkTag(null); return; }
+    const sel = items.filter((a) => selected.has(a.id));
+    for (const a of sel) {
+      const next = Array.from(new Set([...(a.tags ?? []), tagValue]));
+      await call("library.setMeta", { assetIds: [a.id], tags: next }, { quiet: true }).catch(() => undefined);
+    }
+    setBulkTag(null);
+    pushToast({ tone: "ok", title: t("Tag ajouté à la sélection") }, 2500);
+    void load(false, null);
+    void call<typeof facets>("library.facets", {}, { quiet: true }).then(setFacets, () => undefined);
+  };
+
   return (
     <div className="flex h-full flex-col px-8 pt-6">
       <SectionTitle
@@ -208,6 +288,28 @@ export function Library() {
             </Button>
           )}
         />
+        <Menu
+          label={t("Filtrer par collection")}
+          width={260}
+          items={[
+            { label: t("Toutes les collections"), checked: !collection, onSelect: () => setCollection("") },
+            { label: t("Sans collection"), checked: collection === "__none", onSelect: () => setCollection("__none") },
+            ...(facets.collections ?? []).map((c) => ({ label: `${c.name}${c.count != null ? ` (${c.count})` : ""}`, checked: collection === c.id, onSelect: () => setCollection(c.id) })),
+            { label: "", separator: true },
+            { label: t("Gérer les collections…"), onSelect: () => setCollectionDialog(true) },
+          ]}
+          trigger={(p) => <Button size="sm" {...p}>{collection === "__none" ? t("Sans collection") : (facets.collections ?? []).find((c) => c.id === collection)?.name ?? t("Collections")}</Button>}
+        />
+        <Menu
+          label={t("Filtrer par tag")}
+          width={240}
+          items={[
+            { label: t("Tous les tags"), checked: !tag, onSelect: () => setTag("") },
+            ...(facets.tags ?? []).map((x) => ({ label: `#${x.tag} (${x.count})`, checked: tag === x.tag, onSelect: () => setTag(x.tag) })),
+          ]}
+          trigger={(p) => <Button size="sm" {...p}>{tag ? `#${tag}` : t("Tags")}</Button>}
+        />
+        <Button size="sm" variant="ghost" icon={<Columns2 className="size-4" />} onClick={() => void loadDuplicates()}>{t("Doublons")}</Button>
         <Button size="sm" variant={fav ? "primary" : "secondary"} icon={<Heart className="size-4" fill={fav ? "currentColor" : "none"} />} onClick={() => setFav((f) => !f)} aria-pressed={fav}>
           {t("Yêu thích")}
         </Button>
@@ -280,6 +382,24 @@ export function Library() {
               {videoBlock}
             </span>
           )}
+          <Button size="sm" variant="ghost" icon={<Columns2 className="size-4" />} disabled={selected.size < 2} onClick={() => void openCompare()}>
+            {t("Comparer")}
+          </Button>
+          <Button size="sm" variant="ghost" icon={<Download className="size-4" />} loading={busyZip} onClick={() => void exportZip()}>
+            {t("Exporter ZIP")}
+          </Button>
+          <Menu
+            label={t("Déplacer vers une collection")}
+            width={230}
+            items={[
+              { label: t("Sans collection"), onSelect: () => void moveToCollection("") },
+              ...(facets.collections ?? []).map((c) => ({ label: c.name, onSelect: () => void moveToCollection(c.id) })),
+            ]}
+            trigger={(p) => <Button size="sm" variant="ghost" icon={<FolderPlus className="size-4" />} {...p}>{t("Collection")}</Button>}
+          />
+          <Button size="sm" variant="ghost" icon={<Tag className="size-4" />} onClick={() => setBulkTag("")}>
+            {t("Tag")}
+          </Button>
           <Button size="sm" icon={<Trash2 className="size-4" />} onClick={() => setConfirmTrash([...selected])}>
             {t("Thùng rác")}
           </Button>
@@ -287,6 +407,62 @@ export function Library() {
             {t("Bỏ chọn")}
           </Button>
         </div>
+      )}
+      {collectionDialog && (
+        <Dialog open onClose={() => setCollectionDialog(false)} title={t("Collections")} width={480} footer={<Button onClick={() => setCollectionDialog(false)}>{t("Fermer")}</Button>}>
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="flex items-center gap-2">
+              <input value={newCollection} onChange={(e) => setNewCollection(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void createCollection(); }} placeholder={t("Nom de la nouvelle collection")} aria-label={t("Nom de la nouvelle collection")} className="h-9 min-w-0 flex-1 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+              <Button size="sm" icon={<FolderPlus className="size-4" />} disabled={!newCollection.trim()} onClick={() => void createCollection()}>{t("Créer")}</Button>
+            </div>
+            {(facets.collections ?? []).length === 0 && <p className="text-ink-3">{t("Aucune collection pour l'instant.")}</p>}
+            {(facets.collections ?? []).map((c) => (
+              <div key={c.id} className="flex items-center justify-between gap-2 rounded-[10px] border border-line/60 px-3 py-2">
+                <span className="font-medium text-ink">{c.name}</span>
+                <span className="flex items-center gap-2 text-xs text-ink-3">{c.count ?? 0} média(s) <Button size="sm" variant="ghost" onClick={() => void deleteCollection(c.id)}>{t("Supprimer")}</Button></span>
+              </div>
+            ))}
+          </div>
+        </Dialog>
+      )}
+      {bulkTag !== null && (
+        <Dialog open onClose={() => setBulkTag(null)} title={t("Ajouter un tag à la sélection")} width={420} footer={<><Button variant="ghost" onClick={() => setBulkTag(null)}>{t("Annuler")}</Button><Button variant="primary" onClick={() => void applyBulkTag()}>{t("Ajouter")}</Button></>}>
+          <input autoFocus value={bulkTag} onChange={(e) => setBulkTag(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void applyBulkTag(); }} placeholder={t("ex. paysage, client, brouillon")} aria-label={t("Tag")} className="h-10 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+        </Dialog>
+      )}
+      {dupOpen && (
+        <Dialog open onClose={() => setDupOpen(false)} title={t("Doublons dans la bibliothèque")} width={680} footer={<><Button variant="ghost" onClick={() => setDupOpen(false)}>{t("Fermer")}</Button>{dups && dups.duplicateCount > 0 && <Button variant="secondary" icon={<Trash2 className="size-4" />} onClick={() => void cleanDuplicates()}>{t("Nettoyer les doublons ({count})", { count: dups.duplicateCount })}</Button>}</>}>
+          {!dups ? <Spinner label={t("Analyse…")} /> : dups.groups.length === 0 ? <p className="text-sm text-ink-3">{t("Aucun doublon détecté (empreinte SHA-256 identique).")}</p> : (
+            <div className="flex max-h-[420px] flex-col gap-3 overflow-y-auto">
+              {dups.groups.map((g) => (
+                <div key={g.sha256} className="rounded-[12px] border border-line/60 p-3">
+                  <div className="text-xs text-ink-3">{t("{count} copies · {sha}", { count: g.count, sha: g.sha256.slice(0, 16) })}</div>
+                  <div className="mt-2 flex gap-2 overflow-x-auto">
+                    {g.items.map((a, i) => (
+                      <div key={a.id} className="w-32 shrink-0 text-xs">
+                        <img src={thumbUrl(a.id)} alt="" className="h-20 w-32 rounded-[8px] object-cover" />
+                        <div className="mt-1 truncate text-ink-2">{i === 0 ? t("Conservé") : t("Doublon")} · {a.kind}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Dialog>
+      )}
+      {compareIds.length >= 2 && (
+        <Dialog open onClose={() => { setCompareIds([]); setCompareAssets([]); }} title={t("Comparaison côte à côte")} width={860} footer={<Button onClick={() => { setCompareIds([]); setCompareAssets([]); }}>{t("Fermer")}</Button>}>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            {compareAssets.map((a) => (
+              <div key={a.id} className="flex flex-col gap-2 rounded-[12px] border border-line/60 p-3">
+                {a.kind === "video" ? <video src={assetUrl(a.id)} controls className="h-52 w-full rounded-[8px] bg-black object-contain" /> : <img src={assetUrl(a.id)} alt={a.prompt} className="h-52 w-full rounded-[8px] object-contain" />}
+                <div className="font-mono text-[11px] text-ink-3">{a.width}×{a.height} · {formatBytes(a.bytes)} · {a.sha256.slice(0, 12)}…</div>
+                <p className="line-clamp-3 text-ink-2">{a.prompt}</p>
+              </div>
+            ))}
+          </div>
+        </Dialog>
       )}
       <Confirm
         open={!!confirmTrash}
@@ -332,7 +508,26 @@ export function Lightbox() {
   const [undoStack, setUndoStack] = useState<{ startS: number; endS: number }[][]>([]);
   const [redoStack, setRedoStack] = useState<{ startS: number; endS: number }[][]>([]);
   const [keyframeAssets, setKeyframeAssets] = useState<Record<number, string>>({});
+  const [imageEditOpen, setImageEditOpen] = useState(false);
+  const [imgRotate, setImgRotate] = useState(0);
+  const [imgFlipH, setImgFlipH] = useState(false);
+  const [imgFlipV, setImgFlipV] = useState(false);
+  const [imgCrop, setImgCrop] = useState({ x: 0, y: 0, w: 0, h: 0 });
+  const [imgWidth, setImgWidth] = useState("");
+  const [imgHeight, setImgHeight] = useState("");
+  const [imgFormat, setImgFormat] = useState("png");
+  const [imgQuality, setImgQuality] = useState("90");
+  const [busyImageEdit, setBusyImageEdit] = useState(false);
+  const [metaOpen, setMetaOpen] = useState(false);
+  const [metadata, setMetadata] = useState<{ file?: Record<string, unknown>; exif?: { tag: string; value: string }[] } | null>(null);
+  const [tagsDraft, setTagsDraft] = useState("");
+  const [collectionDraft, setCollectionDraft] = useState("");
+  const [collections, setCollections] = useState<{ id: string; name: string }[]>([]);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (!lb) return;
+    void call<{ items: { id: string; name: string }[] }>("library.collections", {}, { quiet: true }).then((r) => setCollections(r.items ?? []), () => setCollections([]));
+  }, [lb]);
   useEffect(() => {
     if (!timelineOpen) return;
     const path = audioPaths.split(/[\n,]/).map((x) => x.trim()).find(Boolean) ?? "";
@@ -544,6 +739,74 @@ export function Lightbox() {
     previewVideoRef.current.currentTime = Math.max(0, Math.min(dur - 0.05, ((event.clientX - rect.left) / Math.max(1, rect.width)) * dur));
   };
 
+  const openImageEditor = () => {
+    if (!asset) return;
+    setImgRotate(0);
+    setImgFlipH(false);
+    setImgFlipV(false);
+    setImgCrop({ x: 0, y: 0, w: asset.width || 0, h: asset.height || 0 });
+    setImgWidth("");
+    setImgHeight("");
+    setImgFormat(asset.mime === "image/png" ? "png" : asset.mime === "image/webp" ? "webp" : "jpeg");
+    setImgQuality("90");
+    setImageEditOpen(true);
+  };
+  const runImageEdit = async () => {
+    if (!asset || busyImageEdit) return;
+    setBusyImageEdit(true);
+    try {
+      const crop = imgCrop.w > 0 && imgCrop.h > 0 && (imgCrop.x !== 0 || imgCrop.y !== 0 || imgCrop.w !== (asset.width || 0) || imgCrop.h !== (asset.height || 0))
+        ? { x: Math.max(0, imgCrop.x), y: Math.max(0, imgCrop.y), w: Math.max(1, imgCrop.w), h: Math.max(1, imgCrop.h) }
+        : undefined;
+      const r = await call<{ asset: Asset }>("image.edit", {
+        assetId: asset.id,
+        rotate: imgRotate,
+        flipH: imgFlipH,
+        flipV: imgFlipV,
+        crop,
+        width: imgWidth.trim() ? Number(imgWidth) : undefined,
+        height: imgHeight.trim() ? Number(imgHeight) : undefined,
+        format: imgFormat,
+        quality: Number(imgQuality) || 90,
+      });
+      setImageEditOpen(false);
+      followDerived(r.asset);
+      pushToast({ tone: "ok", title: t("Image modifiée") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyImageEdit(false);
+    }
+  };
+  const openMetadata = async () => {
+    if (!asset) return;
+    setTagsDraft((asset.tags ?? []).join(", "));
+    setCollectionDraft(asset.collectionId ?? "");
+    setMetadata(null);
+    setMetaOpen(true);
+    try {
+      const m = await call<{ file?: Record<string, unknown>; exif?: { tag: string; value: string }[] }>("library.metadata", { assetId: asset.id }, { quiet: true });
+      setMetadata(m);
+    } catch {
+      setMetadata({});
+    }
+  };
+  const saveMeta = async () => {
+    if (!asset) return;
+    try {
+      const r = await call<{ assets: Asset[] }>("library.setMeta", {
+        assetIds: [asset.id],
+        tags: tagsDraft.split(',').map((x) => x.trim()).filter(Boolean),
+        collectionId: collectionDraft || null,
+      });
+      if (r.assets?.[0]) setAsset(r.assets[0]);
+      setMetaOpen(false);
+      pushToast({ tone: "ok", title: t("Métadonnées enregistrées") }, 2500);
+    } catch {
+      /* toast */
+    }
+  };
+
   const openProvenance = async () => {
     if (!asset) return;
     try {
@@ -673,6 +936,8 @@ export function Lightbox() {
               <Button icon={<Copy className="size-4" />} onClick={() => void act("library.copyFile", { assetId: asset.id }, t("Đã chép file"))}>
                 {t("Chép file")}
               </Button>
+              {asset.kind === "image" && <Button icon={<Wand2 className="size-4" />} onClick={openImageEditor}>{t("Modifier l'image (recadrer, redimensionner, convertir)")}</Button>}
+              <Button icon={<Info className="size-4" />} onClick={() => void openMetadata()}>{t("Informations, EXIF & tags")}</Button>
               <Button icon={<Heart className="size-4" fill={asset.favorite ? "currentColor" : "none"} />} onClick={async () => setAsset((await act<Asset>("library.favorite", { assetId: asset.id, value: !asset.favorite })) ?? asset)}>
                 {asset.favorite ? t("Bỏ yêu thích") : t("Yêu thích")}
               </Button>
@@ -731,6 +996,76 @@ export function Lightbox() {
               <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={endS} onChange={(e) => setEndS(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
               <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Image clé à (s)")}<input type="number" min={0} step={0.1} value={frameAt} onChange={(e) => setFrameAt(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
             </div>
+          </div>
+        </Dialog>
+      )}
+      {imageEditOpen && asset && (
+        <Dialog
+          open
+          onClose={() => setImageEditOpen(false)}
+          title={t("Éditer l'image")}
+          width={620}
+          footer={<><Button variant="ghost" onClick={() => setImageEditOpen(false)} disabled={busyImageEdit}>{t("Annuler")}</Button><Button variant="primary" loading={busyImageEdit} onClick={() => void runImageEdit()}>{t("Appliquer")}</Button></>}
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="flex items-center justify-center rounded-[12px] bg-black/70 p-3">
+              <img
+                src={assetUrl(asset.id)}
+                alt={t("Aperçu avant application")}
+                style={{ transform: `rotate(${imgRotate}deg) scaleX(${imgFlipH ? -1 : 1}) scaleY(${imgFlipV ? -1 : 1})` }}
+                className="max-h-52 rounded object-contain transition-transform"
+              />
+            </div>
+            <p className="text-xs text-ink-3">{t("Aperçu des transformations géométriques (recadrage/redimensionnement appliqués à l'enregistrement).")}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />} onClick={() => setImgRotate((r) => (r + 90) % 360)}>{t("Pivoter 90°")}</Button>
+              <Button size="sm" variant={imgFlipH ? "primary" : "ghost"} icon={<FlipHorizontal className="size-3.5" />} onClick={() => setImgFlipH((v) => !v)}>{t("Miroir horizontal")}</Button>
+              <Button size="sm" variant={imgFlipV ? "primary" : "ghost"} icon={<FlipVertical className="size-3.5" />} onClick={() => setImgFlipV((v) => !v)}>{t("Miroir vertical")}</Button>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              <label className="flex flex-col gap-1 text-xs text-ink-2">X<input type="number" min={0} value={imgCrop.x} onChange={(e) => setImgCrop({ ...imgCrop, x: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">Y<input type="number" min={0} value={imgCrop.y} onChange={(e) => setImgCrop({ ...imgCrop, y: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Largeur")}<input type="number" min={0} value={imgCrop.w} onChange={(e) => setImgCrop({ ...imgCrop, w: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Hauteur")}<input type="number" min={0} value={imgCrop.h} onChange={(e) => setImgCrop({ ...imgCrop, h: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Largeur max")}<input type="number" min={1} max={16384} value={imgWidth} onChange={(e) => setImgWidth(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Hauteur max")}<input type="number" min={1} max={16384} value={imgHeight} onChange={(e) => setImgHeight(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
+                <select value={imgFormat} onChange={(e) => setImgFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité")}<input type="number" min={10} max={100} value={imgQuality} onChange={(e) => setImgQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {metaOpen && asset && (
+        <Dialog open onClose={() => setMetaOpen(false)} title={t("Informations, EXIF & tags")} width={600} footer={<><Button variant="ghost" onClick={() => setMetaOpen(false)}>{t("Fermer")}</Button><Button variant="primary" onClick={() => void saveMeta()}>{t("Enregistrer")}</Button></>}>
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="grid grid-cols-[140px_1fr] gap-1.5 text-xs">
+              <span className="text-ink-3">{t("Fichier")}</span><span className="break-all font-mono text-ink-2">{String(metadata?.file?.filename ?? "—")}</span>
+              <span className="text-ink-3">{t("Empreinte SHA-256")}</span><span className="break-all font-mono text-ink-2">{asset.sha256 || "—"}</span>
+              <span className="text-ink-3">{t("Dimensions / octets")}</span><span className="font-mono text-ink-2">{asset.width}×{asset.height} · {formatBytes(asset.bytes)}</span>
+            </div>
+            <div>
+              <div className="mb-1 text-xs font-medium text-ink-2">{t("Métadonnées EXIF")}</div>
+              {(metadata?.exif ?? []).length === 0 ? <p className="text-xs text-ink-3">{t("Aucune métadonnée EXIF détectée.")}</p> : (
+                <dl className="grid max-h-40 grid-cols-[160px_1fr] gap-1 overflow-y-auto rounded-[10px] bg-ink/5 p-2 text-xs">
+                  {(metadata?.exif ?? []).map((x, i) => (<Fragment key={i}><dt className="text-ink-3">{x.tag}</dt><dd className="break-words text-ink-2">{x.value}</dd></Fragment>))}
+                </dl>
+              )}
+            </div>
+            <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Tags (séparés par des virgules)")}
+              <input value={tagsDraft} onChange={(e) => setTagsDraft(e.target.value)} placeholder="paysage, client, brouillon" className="h-9 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Collection")}
+              <select value={collectionDraft} onChange={(e) => setCollectionDraft(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                <option value="">{t("Sans collection")}</option>
+                {collections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </label>
           </div>
         </Dialog>
       )}

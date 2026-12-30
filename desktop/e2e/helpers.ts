@@ -14,6 +14,9 @@ export interface MockOptions {
   backups?: Record<string, unknown>[];
   sessions?: Record<string, unknown>[];
   assets?: Record<string, unknown>[];
+  collections?: Record<string, unknown>[];
+  workflows?: Record<string, unknown>[];
+  memories?: Record<string, unknown>[];
   messages?: Record<string, Record<string, unknown>[]>;
   runs?: Record<string, Record<string, unknown>[]>;
   browserStatus?: Record<string, unknown>;
@@ -96,6 +99,13 @@ const AGENT_SETTINGS = {
   blockedDomains: "",
   egressAllowedDomains: "",
   egressBlockedMethods: "",
+  egressDomainMethods: "",
+  egressMaxResponseMb: 64,
+  egressBlockExecutables: true,
+  injectionStrict: false,
+  injectionExtraPatterns: "",
+  injectionWatchedTools: "",
+  budgetRules: "",
   egressProxyUrl: "http://127.0.0.1:39833",
   egressProxyRunning: true,
   assistantName: "Wroom",
@@ -199,6 +209,9 @@ function buildOptions(opts: MockOptions) {
     spaces: opts.spaces ?? [],
     audit: opts.audit ?? [],
     backups: opts.backups ?? [],
+    collections: opts.collections ?? [],
+    workflows: opts.workflows ?? [],
+    memories: opts.memories ?? [],
     sessions: opts.sessions ?? [],
     assets: opts.assets ?? [],
     messages: opts.messages ?? {},
@@ -209,7 +222,6 @@ function buildOptions(opts: MockOptions) {
       { name: "run_shell", description: "Exécuter une commande", policy: "ask" },
     ],
     skills: [] as Record<string, unknown>[],
-    memories: [] as Record<string, unknown>[],
     mcpServers: [] as Record<string, unknown>[],
     connectorKinds: CONNECTOR_KINDS,
     agentSettings: { ...AGENT_SETTINGS },
@@ -340,14 +352,101 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({});
         case "job.query":
           return ok({ items: clone(state.jobs), nextCursor: null, total: state.jobs.length });
-        case "library.query":
-          return ok({ items: clone(state.assets), nextCursor: null, total: state.assets.length });
-        case "library.facets":
-          return ok({ batches: [], accounts: [] });
+        case "library.query": {
+          let list = (state.assets as Any[]).filter((a) => !a.trashedAt);
+          if (inp.kind) list = list.filter((a) => a.kind === inp.kind);
+          if (inp.collectionId) list = list.filter((a) => inp.collectionId === "__none" ? !a.collectionId : a.collectionId === inp.collectionId);
+          if (inp.tag) list = list.filter((a) => (a.tags ?? []).some((x: string) => x.toLowerCase() === String(inp.tag).toLowerCase()));
+          if (inp.search) list = list.filter((a) => String(a.prompt ?? "").toLowerCase().includes(String(inp.search).toLowerCase()));
+          return ok({ items: clone(list), nextCursor: null, total: list.length });
+        }
+        case "library.facets": {
+          const tags: Record<string, number> = {};
+          for (const a of (state.assets as Any[]).filter((x) => !x.trashedAt)) {
+            for (const tg of (a.tags ?? [])) tags[tg] = (tags[tg] ?? 0) + 1;
+          }
+          return ok({
+            batches: [], accounts: [],
+            collections: (state.collections as Any[]).map((c) => ({ ...c, count: (state.assets as Any[]).filter((a) => !a.trashedAt && a.collectionId === c.id).length })),
+            tags: Object.entries(tags).map(([tag, count]) => ({ tag, count })),
+          });
+        }
         case "library.get":
           return ok(clone(state.assets.find((a: Any) => a.id === inp.assetId) ?? null));
+        case "library.collections":
+          return ok({ items: clone(state.collections) });
+        case "library.collectionSave": {
+          const name = String(inp.name ?? "").trim();
+          const existing = (state.collections as Any[]).find((c) => c.id === inp.id);
+          if (existing) { existing.name = name; return ok({ collection: clone(existing) }); }
+          const c = { id: `col_e2e_${seq++}`, name, createdAt: Date.now(), updatedAt: Date.now() };
+          state.collections.push(c);
+          return ok({ collection: clone(c) });
+        }
+        case "library.collectionDelete":
+          state.collections = (state.collections as Any[]).filter((c) => c.id !== inp.id);
+          for (const a of state.assets as Any[]) if (a.collectionId === inp.id) a.collectionId = null;
+          return ok({ deleted: true, assetsUpdated: 0 });
+        case "library.setMeta": {
+          const ids = new Set(inp.assetIds ?? []);
+          const updated: Any[] = [];
+          for (const a of state.assets as Any[]) {
+            if (!ids.has(a.id)) continue;
+            if (Array.isArray(inp.tags)) a.tags = inp.tags;
+            if (Object.prototype.hasOwnProperty.call(inp, "collectionId")) a.collectionId = inp.collectionId || null;
+            updated.push(clone(a));
+            emit("asset", clone(a));
+          }
+          return ok({ updated: updated.length, assets: updated });
+        }
+        case "library.duplicates": {
+          const map = new Map<string, Any[]>();
+          for (const a of (state.assets as Any[]).filter((x) => !x.trashedAt)) {
+            if (!a.sha256) continue;
+            map.set(a.sha256, [...(map.get(a.sha256) ?? []), a]);
+          }
+          const groups = [...map.entries()].filter(([, list]) => list.length > 1).map(([sha256, items]) => ({ sha256, count: items.length, items: clone(items) }));
+          return ok({ groups, duplicateCount: groups.reduce((n, g) => n + g.count - 1, 0) });
+        }
+        case "library.metadata": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId);
+          return ok({ asset: clone(a ?? null), file: { filename: a?.path?.split("/").pop() ?? "fichier.png", bytes: a?.bytes ?? 0, width: a?.width ?? 0, height: a?.height ?? 0, sha256: a?.sha256 ?? "", exists: true }, exif: [{ tag: "Make", value: "WroomCam" }, { tag: "Model", value: "E2E-1" }] });
+        }
+        case "library.exportZip":
+          return ok({ path: "/home/test/.local/share/wroom/exports/wroom-export-e2e.zip", count: (inp.assetIds ?? []).length, bytes: 4096 });
+        case "image.edit": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
+          const edited = { ...clone(a), id: `ast_edit_${seq++}`, sha256: `edited-sha-${seq}`, prompt: `Image éditée — ${a.prompt ?? ""}`, width: inp.width ?? a.width ?? 100, height: inp.height ?? a.height ?? 100, parentAssetId: a.id };
+          state.assets.push(edited);
+          emit("asset", clone(edited));
+          return ok({ asset: clone(edited) });
+        }
         case "library.reveal":
           return ok({});
+        case "agent.runResume":
+          return ok({ runId: `run_resume_${seq++}`, sessionId: inp.sessionId ?? "ses_e2e_1", resumedFrom: inp.runId });
+        case "workflow.list":
+          return ok({ items: clone(state.workflows) });
+        case "memory.search":
+          return ok({ items: (state.memories as Any[]).slice(0, 5).map((m, i) => ({ ...m, score: 0.9 - i * 0.1 })), embedded: true });
+        case "memory.export":
+          return ok({ path: "/home/test/.local/share/wroom/exports/wroom-memories-e2e.json", count: (state.memories as Any[]).length });
+        case "memory.import":
+          return ok({ imported: (inp.items ?? []).length, skipped: 0 });
+        case "memory.cleanup":
+          return ok({ removed: 1 });
+        case "workflow.dryRun": {
+          const wf = ((state as Any).workflows ?? []).find((w: Any) => w.id === inp.id);
+          return ok({ ok: true, name: wf?.name ?? "Test", triggerKind: wf?.triggerKind ?? "interval", estimatedTokens: 42, wouldRun: true, nextRunAt: Date.now() + 3600000, prompt: wf?.prompt ?? "Prompt de test", summary: "Test à blanc validé" });
+        }
+        case "workflow.history":
+          return ok({ items: [{ id: 1, ts: Date.now(), status: "ok", result: "Exécution automatique réussie" }] });
+        case "agent.backupVerifyAll":
+          return ok({ ok: true, count: state.backups.length, invalid: 0, items: (state.backups as Any[]).map((b) => ({ name: b.name, ok: true })) });
+        case "agent.backupRestoreLive":
+          return ok({ restored: true, live: true, backup: inp.name, safetyBackup: "wroom-backup-safety.zip", workspaceFiles: 1 });
+        case "diagnostics.testAll":
+          return ok({ ok: true, failed: 0, providers: [{ id: "ollama", label: "Ollama (local)", ok: true, latencyMs: 12 }], connectors: [] });
         case "job.create": {
           const job = newJob(inp);
           state.jobs.push(job);

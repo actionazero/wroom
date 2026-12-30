@@ -480,6 +480,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [busyBackup, setBusyBackup] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<string | null>(null);
   const [vault, setVault] = useState<{ enabled: boolean; lockedOnDisk?: boolean; note?: string } | null>(null);
+  const [confirmRotate, setConfirmRotate] = useState(false);
   const [vaultPass, setVaultPass] = useState("");
   const [busyVault, setBusyVault] = useState(false);
   const [provStatus, setProvStatus] = useState<{ configured?: boolean; subject?: string | null } | null>(null);
@@ -600,7 +601,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
     setBusyVault(true);
     try {
       await call("vault.rotateKeys", {});
-      pushToast({ tone: "ok", title: t("Clés de chiffrement renouvelées (agent.db + workspace)") }, 4500);
+      pushToast({ tone: "ok", title: t("Clés de chiffrement renouvelées (agent.db + workspace)"), body: t("Pensez à exporter une nouvelle clé de récupération dans Diagnostics.") }, 6500);
     } catch {
       /* toast */
     } finally {
@@ -970,7 +971,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Pill tone="ok">{t("Chiffrement continu actif")}</Pill>
-            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={busyVault} onClick={() => void rotateKeys()}>{t("Renouveler les clés de chiffrement")}</Button>
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={busyVault} onClick={() => setConfirmRotate(true)}>{t("Renouveler les clés de chiffrement")}</Button>
           </div>
         </div>
         {vault?.note && <p className="mt-2 text-xs text-ink-3">{t(vault.note)}</p>}
@@ -1207,6 +1208,35 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Méthodes HTTP bloquées (ex. DELETE, PUT)")} htmlFor="set-egress-methods" hint={t("Méthodes refusées par le proxy egress (TRACE et TRACK sont toujours bloquées).")}>
               <TextInput id="set-egress-methods" value={draft.egressBlockedMethods ?? ""} onChange={(e) => setDraft({ ...draft, egressBlockedMethods: e.target.value })} placeholder="DELETE, PUT" />
             </Field>
+            <Field label={t("Règles méthode par domaine (domaine=GET,POST, une par ligne)")} htmlFor="set-egress-domain-methods" hint={t("Ex. api.exemple.com=GET,POST autorise uniquement ces méthodes sur ce domaine et ses sous-domaines.")}>
+              <textarea id="set-egress-domain-methods" value={draft.egressDomainMethods ?? ""} onChange={(e) => setDraft({ ...draft, egressDomainMethods: e.target.value })} rows={2} placeholder="api.exemple.com=GET,POST" className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none" />
+            </Field>
+            <Field label={t("Taille max des réponses egress (Mo)")} htmlFor="set-egress-max">
+              <TextInput id="set-egress-max" type="number" min={1} max={1024} value={draft.egressMaxResponseMb ?? 64} onChange={(e) => setDraft({ ...draft, egressMaxResponseMb: Number(e.target.value) })} />
+            </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Bloquer les téléchargements exécutables (proxy egress)")}</div>
+                <div className="text-xs text-ink-2">{t("Refuse les réponses .exe, .msi, .bat, .sh, .AppImage, .jar, .apk… au niveau du proxy L7.")}</div>
+              </div>
+              <Switch label={t("Bloquer les téléchargements exécutables (proxy egress)")} checked={draft.egressBlockExecutables ?? true} onChange={(v) => setDraft({ ...draft, egressBlockExecutables: v })} />
+            </div>
+            <Field label={t("Budgets par portée (project:Nom=jetons,USD · employee:ID=… · workflow:ID=…)")} htmlFor="set-budget-rules" hint={t("Une règle par ligne ; le budget s'applique en plus du budget de session. 0 = illimité.")}>
+              <textarea id="set-budget-rules" value={draft.budgetRules ?? ""} onChange={(e) => setDraft({ ...draft, budgetRules: e.target.value })} rows={2} placeholder="project:Alpha=100000,5" className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none" />
+            </Field>
+            <Field label={t("Motifs d'injection personnalisés (séparés par des virgules ou lignes)")} htmlFor="set-inj-patterns">
+              <textarea id="set-inj-patterns" value={draft.injectionExtraPatterns ?? ""} onChange={(e) => setDraft({ ...draft, injectionExtraPatterns: e.target.value })} rows={2} placeholder="mot interdit, autre motif" className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none" />
+            </Field>
+            <Field label={t("Outils surveillés supplémentaires (noms séparés par des virgules)")} htmlFor="set-inj-tools">
+              <TextInput id="set-inj-tools" value={draft.injectionWatchedTools ?? ""} onChange={(e) => setDraft({ ...draft, injectionWatchedTools: e.target.value })} placeholder="custom_outil, mon_mcp" />
+            </Field>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Mode strict anti-injection")}</div>
+                <div className="text-xs text-ink-2">{t("Signale aussi les contenus externes contenant des mots sensibles isolés (ignore, token, approval, mot de passe…).")}</div>
+              </div>
+              <Switch label={t("Mode strict anti-injection")} checked={draft.injectionStrict ?? false} onChange={(v) => setDraft({ ...draft, injectionStrict: v })} />
+            </div>
             <Field label={t("Proxy egress local")} htmlFor="set-egress-url" hint={t("Toutes les requêtes sortantes de l'agent (navigateur, web_fetch, connecteurs, MCP distant, shell réseau) passent par ce proxy local avec règles de domaines/méthodes, DNS pinning et journal d'audit (Activité, type egress).")}>
               <TextInput id="set-egress-url" readOnly value={draft.egressProxyUrl || t("Inactif")} />
             </Field>
@@ -1318,6 +1348,16 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       )}
     </div>
     <Confirm
+      open={confirmRotate}
+      title={t("Renouveler les clés SQLCipher ?")}
+      body={t("agent.db et workspace.db seront re-chiffrés avec de nouvelles clés. Une clé de récupération exportée avant rotation devient obsolète : exportez-en une nouvelle ensuite.")}
+      confirmLabel={t("Renouveler les clés")}
+      danger
+      busy={busyVault}
+      onCancel={() => setConfirmRotate(false)}
+      onConfirm={() => { setConfirmRotate(false); void rotateKeys(); }}
+    />
+    <Confirm
       open={!!restoreTarget}
       title={t("Restaurer cette sauvegarde ?")}
       body={t("Les fichiers de la sauvegarde seront préparés et appliqués au prochain redémarrage de Wroom (état, base agent et workspace actuels remplacés).")}
@@ -1342,6 +1382,21 @@ export function Connectors() {
   const [tools, setTools] = useState<AgentTool[]>([]);
   const [skills, setSkills] = useState<SkillTool[]>([]);
   const [memories, setMemories] = useState<{ id: number; text: string; tags: string; ts: number; embedded?: boolean }[]>([]);
+  const [memoryQuery, setMemoryQuery] = useState("");
+  const [memoryResults, setMemoryResults] = useState<{ items: { id: number; text: string; tags: string; score: number }[]; embedded: boolean } | null>(null);
+  const [memorySearching, setMemorySearching] = useState(false);
+  const searchMemories = async () => {
+    if (!memoryQuery.trim()) return;
+    setMemorySearching(true);
+    try {
+      const r = await call<{ items: { id: number; text: string; tags: string; score: number }[]; embedded: boolean }>("memory.search", { query: memoryQuery.trim(), limit: 20 });
+      setMemoryResults(r);
+    } catch {
+      /* toast */
+    } finally {
+      setMemorySearching(false);
+    }
+  };
   const [skillDialog, setSkillDialog] = useState(false);
   const [memoryDialog, setMemoryDialog] = useState<{ id?: number; text: string; tags: string } | null>(null);
   const [settings, setSettings] = useState<AgentSettings | null>(null);
@@ -1579,8 +1634,43 @@ export function Connectors() {
                   <h2 className="text-md font-semibold text-ink">{t("Mémoire long terme")}</h2>
                   <p className="mt-1 text-sm text-ink-2">{t("Souvenirs enregistrés par l'agent (memory_save), modifiables et retrouvés par recherche sémantique si le modèle d'embeddings Ollama est disponible, sinon par mots-clés.")}</p>
                 </div>
-                <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setMemoryDialog({ text: "", tags: "" })}>{t("Ajouter un souvenir")}</Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" icon={<Plus className="size-4" />} onClick={() => setMemoryDialog({ text: "", tags: "" })}>{t("Ajouter un souvenir")}</Button>
+                  <Button size="sm" variant="ghost" onClick={async () => { const r = await call<{ path: string; count: number }>("memory.export").catch(() => null); if (r) pushToast({ tone: "ok", title: t("{count} souvenir(s) exporté(s)", { count: r.count }), body: r.path }, 6000); }}>{t("Exporter")}</Button>
+                  <label className="inline-flex cursor-pointer items-center rounded-full border border-line px-3 py-1.5 text-sm text-ink-2 hover:text-ink">
+                    {t("Importer")}
+                    <input type="file" accept="application/json,.json" className="sr-only" onChange={async (e) => {
+                      const f = e.target.files?.[0]; e.target.value = "";
+                      if (!f) return;
+                      try {
+                        const parsed = JSON.parse(await f.text());
+                        const items = Array.isArray(parsed) ? parsed : parsed.items ?? [];
+                        const r = await call<{ imported: number; skipped: number }>("memory.import", { items });
+                        pushToast({ tone: "ok", title: t("{imported} souvenir(s) importé(s), {skipped} ignoré(s)", { imported: r.imported, skipped: r.skipped }) }, 4000);
+                        void refresh();
+                      } catch { pushToast({ tone: "danger", title: t("Fichier JSON de souvenirs invalide.") }); }
+                    }} />
+                  </label>
+                  <Button size="sm" variant="ghost" onClick={async () => { const r = await call<{ removed: number }>("memory.cleanup").catch(() => null); if (r) { pushToast({ tone: "ok", title: t("{count} doublon(s)/vide(s) nettoyé(s)", { count: r.removed }) }, 3500); void refresh(); } }}>{t("Nettoyer")}</Button>
+                </div>
               </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input value={memoryQuery} onChange={(e) => setMemoryQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void searchMemories(); }} placeholder={t("Recherche sémantique / mots-clés dans les souvenirs…")} aria-label={t("Rechercher dans les souvenirs")} className="h-9 min-w-[220px] flex-1 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+                <Button size="sm" variant="secondary" loading={memorySearching} onClick={() => void searchMemories()}>{t("Rechercher")}</Button>
+                {memoryResults && <Button size="sm" variant="ghost" onClick={() => { setMemoryResults(null); setMemoryQuery(""); }}>{t("Effacer")}</Button>}
+              </div>
+              {memoryResults && (
+                <div className="mt-3 flex flex-col gap-2 rounded-[12px] border border-accent/40 bg-surface/60 p-3">
+                  <div className="text-xs text-ink-3">{t("{count} résultat(s) · {mode}", { count: memoryResults.items.length, mode: memoryResults.embedded ? t("recherche vectorielle + mots-clés") : t("mots-clés (embeddings indisponibles)") })}</div>
+                  {memoryResults.items.length === 0 && <p className="text-sm text-ink-3">{t("Aucun souvenir pertinent.")}</p>}
+                  {memoryResults.items.map((m) => (
+                    <div key={m.id} className="rounded-[8px] bg-surface px-3 py-2 text-sm">
+                      <p className="text-ink">{m.text}</p>
+                      <p className="mt-0.5 text-xs text-ink-3">{m.tags ? `${m.tags} · ` : ""}{t("pertinence {score}", { score: m.score })}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
               {memories.length === 0 ? (
                 <p className="mt-3 text-sm text-ink-3">{t("Aucun souvenir enregistré.")}</p>
               ) : (

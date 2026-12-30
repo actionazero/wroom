@@ -191,6 +191,13 @@ export interface AgentSettings {
   blockedDomains: string;
   egressAllowedDomains: string;
   egressBlockedMethods: string;
+  egressDomainMethods: string;
+  egressMaxResponseMb: number;
+  egressBlockExecutables: boolean;
+  injectionStrict: boolean;
+  injectionExtraPatterns: string;
+  injectionWatchedTools: string;
+  budgetRules: string;
   egressProxyUrl: string;
   egressProxyRunning: boolean;
   assistantName: string;

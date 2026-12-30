@@ -1789,6 +1789,9 @@ pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let collapse = get_b(input, "collapseChains");
     let batch_filter = get_opt_s(input, "batchId");
     let account = get_opt_s(input, "accountAlias");
+    let collection_filter = get_opt_s(input, "collectionId");
+    let tag_filter = get_opt_s(input, "tag").map(|s| s.to_lowercase());
+    let dup_only = get_b(input, "duplicates");
     let fav = input.get("favorite").and_then(|v| v.as_bool());
     let search = get_opt_s(input, "search").map(|s| s.to_lowercase());
     let from_date = input.get("fromDate").and_then(|v| v.as_i64());
@@ -1823,6 +1826,32 @@ pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
             }
             if let Some(acc) = &account {
                 if a.account_alias.as_deref() != Some(acc.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(c) = &collection_filter {
+                if c == "__none" {
+                    if a.collection_id.is_some() {
+                        return false;
+                    }
+                } else if a.collection_id.as_deref() != Some(c.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(tag) = &tag_filter {
+                if !a.tags.iter().any(|x| x.to_lowercase() == *tag) {
+                    return false;
+                }
+            }
+            if dup_only {
+                if a.sha256.is_empty()
+                    || db
+                        .assets
+                        .iter()
+                        .filter(|x| x.trashed_at.is_none() && x.sha256 == a.sha256)
+                        .count()
+                        < 2
+                {
                     return false;
                 }
             }
@@ -1905,7 +1934,329 @@ pub fn cmd_library_facets(db: &Db) -> Result<Value, CmdError> {
             json!({"id": id, "name": name})
         })
         .collect();
-    Ok(json!({"batches": batches, "accounts": accounts}))
+    let collections: Vec<Value> = db
+        .collections
+        .iter()
+        .map(|c| {
+            let count = db
+                .assets
+                .iter()
+                .filter(|a| a.trashed_at.is_none() && a.collection_id.as_deref() == Some(c.id.as_str()))
+                .count();
+            json!({"id": c.id, "name": c.name, "count": count, "createdAt": c.created_at, "updatedAt": c.updated_at})
+        })
+        .collect();
+    let mut tag_counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for a in db.assets.iter().filter(|a| a.trashed_at.is_none()) {
+        for t in &a.tags {
+            *tag_counts.entry(t.to_lowercase()).or_insert(0) += 1;
+        }
+    }
+    let tags: Vec<Value> = tag_counts
+        .into_iter()
+        .map(|(tag, count)| json!({"tag": tag, "count": count}))
+        .collect();
+    Ok(json!({"batches": batches, "accounts": accounts, "collections": collections, "tags": tags}))
+}
+
+pub fn cmd_library_collections(db: &Db) -> Result<Value, CmdError> {
+    let items: Vec<Value> = db
+        .collections
+        .iter()
+        .map(|c| {
+            let count = db
+                .assets
+                .iter()
+                .filter(|a| a.trashed_at.is_none() && a.collection_id.as_deref() == Some(c.id.as_str()))
+                .count();
+            json!({"id": c.id, "name": c.name, "count": count, "createdAt": c.created_at, "updatedAt": c.updated_at})
+        })
+        .collect();
+    Ok(json!({"items": items}))
+}
+
+pub fn cmd_library_collection_save(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let name = get_s(input, "name").trim().to_string();
+    if name.is_empty() {
+        return Err(CmdError::validation("Nom de collection requis"));
+    }
+    if name.chars().count() > 80 {
+        return Err(CmdError::validation(
+            "Nom de collection trop long (80 caractères max)",
+        ));
+    }
+    let now = now_ms();
+    let id = get_opt_s(input, "id");
+    let collection = if let Some(id) = id {
+        let c = db
+            .collections
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CmdError::not_found("Collection introuvable"))?;
+        c.name = name;
+        c.updated_at = now;
+        c.clone()
+    } else {
+        let c = CollectionRec {
+            id: new_id("col_", 12),
+            name,
+            created_at: now,
+            updated_at: now,
+        };
+        db.collections.push(c.clone());
+        c
+    };
+    let rev = db.bump();
+    let view = json!({"id": collection.id, "name": collection.name, "createdAt": collection.created_at, "updatedAt": collection.updated_at, "rev": rev});
+    emit(db, events, "collections", view.clone());
+    Ok(json!({"collection": view}))
+}
+
+pub fn cmd_library_collection_delete(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let before = db.collections.len();
+    db.collections.retain(|c| c.id != id);
+    if db.collections.len() == before {
+        return Err(CmdError::not_found("Collection introuvable"));
+    }
+    let mut changed = 0;
+    for i in 0..db.assets.len() {
+        if db.assets[i].collection_id.as_deref() == Some(id.as_str()) {
+            db.assets[i].collection_id = None;
+            let rev = db.rev + 1;
+            db.assets[i].rev = rev;
+            let av = serde_json::to_value(&db.assets[i]).unwrap_or(json!({}));
+            emit(db, events, "asset", av);
+            changed += 1;
+        }
+    }
+    emit(db, events, "collections", json!({"deleted": id}));
+    Ok(json!({"deleted": true, "assetsUpdated": changed}))
+}
+
+pub fn sanitize_tags(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in raw {
+        let tag = t.trim().to_lowercase().chars().take(30).collect::<String>();
+        if !tag.is_empty() && !out.contains(&tag) {
+            out.push(tag);
+            if out.len() >= 20 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn cmd_library_set_meta(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let ids = get_strs(input, "assetIds");
+    if ids.is_empty() {
+        return Err(CmdError::validation("Aucun média sélectionné"));
+    }
+    let tags: Option<Vec<String>> = input.get("tags").and_then(|v| v.as_array()).map(|a| {
+        sanitize_tags(
+            &a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let collection_present = input.get("collectionId").is_some();
+    let collection = input
+        .get("collectionId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(cid) = &collection {
+        if !db.collections.iter().any(|c| &c.id == cid) {
+            return Err(CmdError::not_found("Collection introuvable"));
+        }
+    }
+    let mut updated: Vec<Value> = Vec::new();
+    for i in 0..db.assets.len() {
+        if !ids.contains(&db.assets[i].id) {
+            continue;
+        }
+        if let Some(t) = &tags {
+            db.assets[i].tags = t.clone();
+        }
+        if collection_present {
+            db.assets[i].collection_id = collection.clone();
+        }
+        let rev = db.rev + 1;
+        db.assets[i].rev = rev;
+        let av = serde_json::to_value(&db.assets[i]).unwrap_or(json!({}));
+        emit(db, events, "asset", av.clone());
+        updated.push(av);
+    }
+    Ok(json!({"updated": updated.len(), "assets": updated}))
+}
+
+pub fn cmd_library_duplicates(db: &Db) -> Result<Value, CmdError> {
+    let mut groups: std::collections::BTreeMap<String, Vec<&Asset>> =
+        std::collections::BTreeMap::new();
+    for a in db
+        .assets
+        .iter()
+        .filter(|a| a.trashed_at.is_none() && !a.missing && !a.sha256.is_empty())
+    {
+        groups.entry(a.sha256.clone()).or_default().push(a);
+    }
+    let mut out = Vec::new();
+    let mut duplicate_count = 0usize;
+    for (sha, list) in groups {
+        if list.len() < 2 {
+            continue;
+        }
+        let mut sorted = list;
+        sorted.sort_by_key(|a| a.created_at);
+        duplicate_count += sorted.len() - 1;
+        out.push(json!({
+            "sha256": sha,
+            "count": sorted.len(),
+            "items": sorted.into_iter().map(|a| asset_view(db, a)).collect::<Vec<_>>()
+        }));
+    }
+    Ok(json!({"groups": out, "duplicateCount": duplicate_count}))
+}
+
+pub fn cmd_library_metadata(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let a = db
+        .assets
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| CmdError::not_found("Média introuvable"))?;
+    let path = Path::new(&a.path);
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut exif_out: Vec<Value> = Vec::new();
+    if a.kind == "image" && path.is_file() {
+        if let Ok(file) = std::fs::File::open(path) {
+            let mut reader = std::io::BufReader::new(file);
+            if let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) {
+                for tag in [
+                    exif::Tag::Make,
+                    exif::Tag::Model,
+                    exif::Tag::DateTimeOriginal,
+                    exif::Tag::DateTime,
+                    exif::Tag::Orientation,
+                    exif::Tag::ExposureTime,
+                    exif::Tag::FNumber,
+                    exif::Tag::PhotographicSensitivity,
+                    exif::Tag::FocalLength,
+                    exif::Tag::LensModel,
+                    exif::Tag::Software,
+                ] {
+                    if let Some(field) = exif.get_field(tag, exif::In::PRIMARY) {
+                        let value = field.display_value().with_unit(&exif).to_string();
+                        if !value.trim().is_empty() {
+                            exif_out.push(json!({"tag": format!("{:?}", tag), "value": value}));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(json!({
+        "asset": asset_view(db, a),
+        "file": {
+            "filename": filename,
+            "extension": ext,
+            "bytes": std::fs::metadata(path).map(|m| m.len()).unwrap_or(a.bytes as u64),
+            "width": a.width,
+            "height": a.height,
+            "sha256": a.sha256,
+            "exists": path.is_file(),
+        },
+        "exif": exif_out
+    }))
+}
+
+pub fn cmd_library_export_zip(db: &Db, input: &Value, data_dir: &Path) -> Result<Value, CmdError> {
+    let ids = get_strs(input, "assetIds");
+    if ids.is_empty() {
+        return Err(CmdError::validation("Aucun média sélectionné"));
+    }
+    if ids.len() > 200 {
+        return Err(CmdError::validation("Export ZIP limité à 200 médias"));
+    }
+    let dir = data_dir.join("exports");
+    std::fs::create_dir_all(&dir).map_err(|e| CmdError::internal(e.to_string()))?;
+    let path = dir.join(format!("wroom-export-{}.zip", now_ms()));
+    let file = std::fs::File::create(&path).map_err(|e| CmdError::internal(e.to_string()))?;
+    let mut z = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut manifest = Vec::new();
+    let mut count = 0usize;
+    for (i, id) in ids.iter().enumerate() {
+        let Some(a) = db.assets.iter().find(|a| &a.id == id) else {
+            continue;
+        };
+        let src = Path::new(&a.path);
+        if !src.is_file() {
+            continue;
+        }
+        let orig = src.file_name().and_then(|n| n.to_str()).unwrap_or("media");
+        let safe: String = orig
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let name = format!("{:03}-{}", i + 1, safe);
+        let Ok(bytes) = std::fs::read(src) else {
+            continue;
+        };
+        use std::io::Write;
+        if z.start_file(&name, opts).is_err() || z.write_all(&bytes).is_err() {
+            continue;
+        }
+        count += 1;
+        manifest.push(json!({"file": name, "id": a.id, "kind": a.kind, "prompt": a.prompt, "sha256": a.sha256, "tags": a.tags}));
+    }
+    if count == 0 {
+        drop(z);
+        let _ = std::fs::remove_file(&path);
+        return Err(CmdError::validation(
+            "Aucun fichier exportable dans la sélection",
+        ));
+    }
+    use std::io::Write;
+    let manifest_bytes = serde_json::to_string_pretty(
+        &json!({"exportedAt": now_ms(), "count": count, "items": manifest}),
+    )
+    .unwrap_or_default();
+    let _ = z.start_file("manifest.json", opts);
+    let _ = z.write_all(manifest_bytes.as_bytes());
+    let _ = z.finish();
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    Ok(json!({"path": path.to_string_lossy(), "count": count, "bytes": bytes}))
 }
 
 pub fn cmd_library_reveal(db: &Db, input: &Value) -> Result<Value, CmdError> {
@@ -2144,5 +2495,87 @@ mod tests {
         assert_eq!(cleared2["deleted"], 0);
         assert_eq!(cleared2["skipped"], 1);
         assert_eq!(db.jobs.len(), 1);
+    }
+    fn test_asset(id: &str, path: &Path, sha: &str) -> Asset {
+        Asset {
+            id: id.into(),
+            job_id: "job_test".into(),
+            batch_id: None,
+            path: path.to_string_lossy().to_string(),
+            sha256: sha.into(),
+            kind: "image".into(),
+            mime: "image/png".into(),
+            width: 10,
+            height: 10,
+            duration_ms: None,
+            filename: None,
+            bytes: std::fs::metadata(path).map(|m| m.len() as i64).unwrap_or(0),
+            favorite: false,
+            trashed_at: None,
+            missing: false,
+            account_alias: None,
+            prompt: "Prompt test".into(),
+            site: "muse".into(),
+            parent_asset_id: None,
+            chain_id: None,
+            step_index: None,
+            source_status: None,
+            source_owner_id: None,
+            source_via: None,
+            tags: Vec::new(),
+            collection_id: None,
+            created_at: now_ms(),
+            rev: 1,
+        }
+    }
+
+    #[test]
+    fn library_collections_tags_duplicates_export_and_metadata() {
+        let base =
+            std::env::temp_dir().join(format!("wroom-lib32-{}-{}", std::process::id(), now_ms()));
+        let lib = base.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let a = lib.join("a.png");
+        let b = lib.join("b.png");
+        std::fs::write(&a, b"meme-contenu").unwrap();
+        std::fs::write(&b, b"meme-contenu").unwrap();
+        let mut db = Db::new(lib.to_string_lossy().to_string());
+        db.assets.push(test_asset("ast_a", &a, "abc123"));
+        db.assets.push(test_asset("ast_b", &b, "abc123"));
+        let mut events = Vec::new();
+        let col =
+            cmd_library_collection_save(&mut db, &mut events, &json!({"name": "Clients"})).unwrap();
+        let cid = col["collection"]["id"].as_str().unwrap().to_string();
+        let meta = cmd_library_set_meta(&mut db, &mut events, &json!({"assetIds": ["ast_a", "ast_b"], "tags": ["Paysage", "paysage", "Client"], "collectionId": cid})).unwrap();
+        assert_eq!(meta["updated"], 2);
+        assert_eq!(
+            db.assets[0].tags,
+            vec!["paysage".to_string(), "client".to_string()]
+        );
+        let q = cmd_library_query(&db, &json!({"collectionId": cid})).unwrap();
+        assert_eq!(q["total"], 2);
+        let qtag = cmd_library_query(&db, &json!({"tag": "paysage"})).unwrap();
+        assert_eq!(qtag["total"], 2);
+        let facets = cmd_library_facets(&db).unwrap();
+        assert_eq!(facets["collections"][0]["count"], 2);
+        assert_eq!(facets["tags"].as_array().unwrap().len(), 2);
+        let dups = cmd_library_duplicates(&db).unwrap();
+        assert_eq!(dups["duplicateCount"], 1);
+        assert_eq!(dups["groups"].as_array().unwrap().len(), 1);
+        let exported =
+            cmd_library_export_zip(&db, &json!({"assetIds": ["ast_a", "ast_b"]}), &base).unwrap();
+        assert_eq!(exported["count"], 2);
+        let zpath = exported["path"].as_str().unwrap();
+        let zf = std::fs::File::open(zpath).unwrap();
+        let mut zr = zip::ZipArchive::new(zf).unwrap();
+        assert!(zr.by_name("manifest.json").is_ok());
+        assert!(zr.file_names().any(|n| n.ends_with("a.png")));
+        let md = cmd_library_metadata(&db, &json!({"assetId": "ast_a"})).unwrap();
+        assert_eq!(md["file"]["filename"], "a.png");
+        assert_eq!(md["file"]["sha256"], "abc123");
+        let del = cmd_library_collection_delete(&mut db, &mut events, &json!({"id": cid})).unwrap();
+        assert_eq!(del["assetsUpdated"], 2);
+        assert!(db.assets.iter().all(|x| x.collection_id.is_none()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

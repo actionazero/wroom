@@ -28,6 +28,71 @@ fn norm_base(base: &str) -> String {
     base.trim().trim_end_matches('/').to_string()
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ProviderHealth {
+    failures: u32,
+    cooldown_until: i64,
+}
+
+fn provider_health() -> &'static std::sync::Mutex<std::collections::HashMap<String, ProviderHealth>>
+{
+    static MAP: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, ProviderHealth>>,
+    > = std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+const BREAKER_THRESHOLD: u32 = 3;
+const BREAKER_COOLDOWN_MS: i64 = 60_000;
+
+fn provider_in_cooldown(id: &str) -> bool {
+    let now = crate::models::now_ms();
+    provider_health()
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(id)
+                .map(|h| h.failures >= BREAKER_THRESHOLD && h.cooldown_until > now)
+        })
+        .unwrap_or(false)
+}
+
+fn record_provider_success(id: &str) {
+    if let Ok(mut map) = provider_health().lock() {
+        map.remove(id);
+    }
+}
+
+fn record_provider_failure(id: &str) {
+    let now = crate::models::now_ms();
+    if let Ok(mut map) = provider_health().lock() {
+        let entry = map.entry(id.to_string()).or_default();
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures >= BREAKER_THRESHOLD {
+            entry.cooldown_until = now + BREAKER_COOLDOWN_MS;
+        }
+    }
+}
+
+pub fn reset_provider_health() {
+    if let Ok(mut map) = provider_health().lock() {
+        map.clear();
+    }
+}
+
+fn filter_cooldown<'a>(candidates: Vec<&'a Provider>) -> Vec<&'a Provider> {
+    let filtered: Vec<&'a Provider> = candidates
+        .iter()
+        .copied()
+        .filter(|p| !provider_in_cooldown(&p.id))
+        .collect();
+    if filtered.is_empty() {
+        candidates
+    } else {
+        filtered
+    }
+}
+
 fn parse_args(raw: &Value) -> Value {
     match raw {
         Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
@@ -342,6 +407,7 @@ pub async fn chat_with_tools(
             "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into(),
         );
     }
+    let candidates = filter_cooldown(candidates);
     let mut errors = Vec::new();
     let explicit_provider = provider_id.filter(|s| !s.is_empty());
     let mut first_candidate = true;
@@ -368,8 +434,14 @@ pub async fn chat_with_tools(
             call_openai(p, &use_model, messages, tools, reasoning_effort).await
         };
         match r {
-            Ok(reply) => return Ok((reply, p.label.clone(), use_model)),
-            Err(e) => errors.push(e),
+            Ok(reply) => {
+                record_provider_success(&p.id);
+                return Ok((reply, p.label.clone(), use_model));
+            }
+            Err(e) => {
+                record_provider_failure(&p.id);
+                errors.push(e);
+            }
         }
     }
     Err(format!(
@@ -723,6 +795,7 @@ pub async fn chat_with_tools_stream(
             "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into(),
         );
     }
+    let candidates = filter_cooldown(candidates);
     let mut errors = Vec::new();
     let explicit_provider = provider_id.filter(|s| !s.is_empty());
     let mut first_candidate = true;
@@ -749,8 +822,14 @@ pub async fn chat_with_tools_stream(
             call_openai_stream(p, &use_model, messages, tools, reasoning_effort, on_delta).await
         };
         match r {
-            Ok(reply) => return Ok((reply, p.label.clone(), use_model)),
-            Err(e) => errors.push(e),
+            Ok(reply) => {
+                record_provider_success(&p.id);
+                return Ok((reply, p.label.clone(), use_model));
+            }
+            Err(e) => {
+                record_provider_failure(&p.id);
+                errors.push(e);
+            }
         }
     }
     Err(format!(
@@ -975,5 +1054,33 @@ mod tests {
         assert_eq!(reply.2, "m2");
         fail_handle.abort();
         ok_handle.abort();
+    }
+    #[test]
+    fn provider_circuit_breaker_opens_then_resets() {
+        reset_provider_health();
+        let p = Provider::new(
+            "p_breaker",
+            "openai",
+            "Breaker",
+            "http://127.0.0.1:1/v1",
+            "m",
+            "",
+            "",
+        );
+        assert!(!provider_in_cooldown(&p.id));
+        record_provider_failure(&p.id);
+        record_provider_failure(&p.id);
+        assert!(!provider_in_cooldown(&p.id));
+        record_provider_failure(&p.id);
+        assert!(provider_in_cooldown(&p.id));
+        let kept = filter_cooldown(vec![&p]);
+        assert_eq!(
+            kept.len(),
+            1,
+            "si tous les fournisseurs sont en pause, on les réessaie"
+        );
+        record_provider_success(&p.id);
+        assert!(!provider_in_cooldown(&p.id));
+        reset_provider_health();
     }
 }
