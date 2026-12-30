@@ -1047,6 +1047,159 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         );
         llm_messages
             .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
+        // Fast path: independent read-only tools explicitly allowed by policy run concurrently
+        // (approval-requiring tools still run sequentially with their human-in-the-loop checks).
+        let fast_read_tools = [
+            "web_fetch",
+            "web_search",
+            "browser_read",
+            "browser_snapshot",
+            "browser_tabs",
+            "read_file",
+            "list_files",
+            "memory_search",
+            "calendar_upcoming",
+            "email_list",
+            "email_read",
+            "rss_latest",
+            "github_notifications",
+            "github_search_issues",
+            "notion_search",
+            "meta_ads_insights",
+            "meta_ads_campaigns",
+            "facebook_page_info",
+            "hubspot_contacts_search",
+            "hubspot_deals_list",
+            "xero_invoices_list",
+            "xero_contacts_list",
+            "vm_status",
+        ];
+        let can_parallelize = reply.tool_calls.len() > 1
+            && !cancelled
+            && reply.tool_calls.iter().all(|c| {
+                let p = store
+                    .policy_get(&c.name)
+                    .unwrap_or_else(|| crate::agent_tools::default_policy(&c.name).to_string());
+                p == "allow"
+                    && !(purchase_guard && looks_like_purchase(&c.name, &c.arguments))
+                    && fast_read_tools.contains(&c.name.as_str())
+            });
+        if can_parallelize {
+            emit_agent(
+                &app,
+                "agent.status",
+                json!({"runId": run_id, "sessionId": session_id, "status": "thinking"}),
+            );
+            let ctx = ToolCtx {
+                app: &app,
+                store: &store,
+                data_dir: &paths.data_dir,
+                providers: &providers,
+                run_id: &run_id,
+            };
+            let work = async {
+                let futs = reply.tool_calls.iter().enumerate().map(|(i, call)| {
+                    let ctx_ref = &ctx;
+                    async move {
+                        let started = std::time::Instant::now();
+                        let outcome = tokio::time::timeout(
+                            Duration::from_secs(200),
+                            crate::agent_tools::execute(ctx_ref, &call.name, &call.arguments),
+                        )
+                        .await;
+                        (i, started.elapsed().as_millis() as i64, outcome)
+                    }
+                });
+                futures_util::future::join_all(futs).await
+            };
+            let results = tokio::select! {
+                r = work => Some(r),
+                _ = wait_cancelled(cancel_rx.clone()) => { cancelled = true; None }
+            };
+            if let Some(results) = results {
+                for (i, dur, outcome) in results {
+                    let call = &reply.tool_calls[i];
+                    let (ok, value) = match outcome {
+                        Ok(Ok(v)) => (true, v),
+                        Ok(Err(e)) => (false, json!({"error": e})),
+                        Err(_) => (
+                            false,
+                            json!({"error": "Outil interrompu : délai dépassé (200 s)."}),
+                        ),
+                    };
+                    let result_text = if ok {
+                        value.to_string()
+                    } else {
+                        value["error"]
+                            .as_str()
+                            .unwrap_or("Erreur inconnue")
+                            .to_string()
+                    };
+                    let result_text = crate::sandbox::truncate_chars(&result_text, 12_000);
+                    let signals = if is_untrusted_tool(&call.name) {
+                        injection_signals(&result_text)
+                    } else {
+                        Vec::new()
+                    };
+                    if !signals.is_empty() {
+                        store.audit_add(
+                            Some(&run_id),
+                            Some(&session_id),
+                            "security",
+                            Some(&call.name),
+                            Some(&call.arguments),
+                            Some("flagged"),
+                            "warning",
+                            Some(&format!(
+                                "Signaux d'injection de prompt : {}",
+                                signals.join(", ")
+                            )),
+                            Some(dur),
+                        );
+                    }
+                    store.audit_add(
+                        Some(&run_id),
+                        Some(&session_id),
+                        "tool",
+                        Some(&call.name),
+                        Some(&call.arguments),
+                        Some("allowed_parallel"),
+                        if ok { "ok" } else { "error" },
+                        Some(&result_text),
+                        Some(dur),
+                    );
+                    let _ = store.message_add_status(
+                        &session_id,
+                        Some(&run_id),
+                        "tool",
+                        &result_text,
+                        None,
+                        Some(&call.id),
+                        Some(&call.name),
+                        Some(ok),
+                    );
+                    tokens_used += estimate_tokens(&result_text);
+                    let wrapped = for_llm_tool(&call.name, &result_text);
+                    llm_messages.push(
+                        json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": wrapped}),
+                    );
+                    steps_done += 1;
+                    let _ = store.run_update(
+                        &run_id,
+                        &[("steps", json!(steps_done)), ("tokens", json!(tokens_used))],
+                    );
+                    emit_agent(
+                        &app,
+                        "agent.tool_result",
+                        json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": ok, "durationMs": dur, "result": crate::sandbox::truncate_chars(&result_text, 6000)}),
+                    );
+                }
+            }
+            if cancelled {
+                break;
+            }
+            continue;
+        }
         'calls: for call in &reply.tool_calls {
             if store.run_cancelled(&run_id) {
                 cancelled = true;
