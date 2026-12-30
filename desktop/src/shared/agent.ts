@@ -187,6 +187,10 @@ export interface AgentSettings {
   utilityModel: string;
   purchaseGuard: boolean;
   blockedDomains: string;
+  egressAllowedDomains: string;
+  egressBlockedMethods: string;
+  egressProxyUrl: string;
+  egressProxyRunning: boolean;
   assistantName: string;
   assistantPersonality: string;
   notifyPush: boolean;

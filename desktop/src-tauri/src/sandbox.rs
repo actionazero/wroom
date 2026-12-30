@@ -130,6 +130,21 @@ pub async fn run_command(
         .env("HOME", "/workspace")
         .env("TMPDIR", "/tmp")
         .env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    if network {
+        if let Some(proxy) = crate::egress::proxy_url() {
+            for key in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+            ] {
+                cmd.env(key, &proxy);
+            }
+            cmd.env("NO_PROXY", "").env("no_proxy", "");
+        }
+    }
     let child = cmd
         .spawn()
         .map_err(|e| format!("Lancement de la commande impossible : {e}"))?;

@@ -85,6 +85,10 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "maxTokensPerRun": kv_i64(store, "maxTokensPerRun", 120_000).clamp(0, 4_000_000),
         "purchaseGuard": kv_bool(store, "purchaseGuard", true),
         "blockedDomains": kv_str(store, "blockedDomains", ""),
+        "egressAllowedDomains": kv_str(store, "egressAllowedDomains", ""),
+        "egressBlockedMethods": kv_str(store, "egressBlockedMethods", ""),
+        "egressProxyUrl": crate::egress::proxy_url().unwrap_or_default(),
+        "egressProxyRunning": crate::egress::proxy_url().is_some(),
         "contextCompaction": kv_bool(store, "contextCompaction", true),
         "contextMaxTokens": kv_i64(store, "contextMaxTokens", 24000).clamp(4000, 200000),
         "utilityModel": kv_str(store, "utilityModel", ""),
@@ -3288,6 +3292,17 @@ pub fn self_test_report(store: &AgentStore, data_dir: &std::path::Path) -> Value
         },
         false,
     );
+    let proxy = crate::egress::proxy_url();
+    push(
+        "proxy_egress_local",
+        proxy.is_some(),
+        if proxy.is_some() {
+            "Proxy egress local actif"
+        } else {
+            "Proxy egress local inactif"
+        },
+        false,
+    );
     let openssl = crate::sandbox::binary_available("openssl");
     push(
         "chiffrement_sauvegardes",
@@ -3794,8 +3809,11 @@ pub async fn handle_command(
                         .clamp(0, 4_000_000);
                     store.kv_set(key, &n.to_string())?;
                 }
-                "blockedDomains" => {
-                    store.kv_set(key, sval.trim())?;
+                "blockedDomains" | "egressAllowedDomains" | "egressBlockedMethods" => {
+                    store.kv_set(
+                        key,
+                        &crate::sandbox::truncate_chars(sval.trim(), 2000),
+                    )?;
                 }
                 "contextMaxTokens" => {
                     let n = value.as_i64().or_else(|| sval.parse().ok()).unwrap_or(24_000).clamp(4000, 200_000);
@@ -4559,6 +4577,7 @@ pub async fn handle_command(
             Some(ok(Ok(json!({"paused": false}))))
         }
         "browser.status" => Some(ok(Ok(crate::browser::status(&data_dir).await))),
+        "egress.status" => Some(ok(Ok(crate::egress::status()))),
         "browser.start" => {
             let port = input
                 .get("port")

@@ -761,7 +761,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
     try {
       let latest = settings;
       for (const key of Object.keys(draft) as (keyof AgentSettings)[]) {
-        if (key === "inboundWebhookSecret") continue;
+        if (key === "inboundWebhookSecret" || key === "egressProxyUrl" || key === "egressProxyRunning") continue;
         if (String(draft[key]) !== String(settings[key])) {
           latest = await call<AgentSettings>("agent.settingsSet", { key, value: draft[key] }, { quiet: true });
         }
@@ -1031,6 +1031,15 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             </Field>
             <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
               <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />
+            </Field>
+            <Field label={t("Domaines autorisés (liste blanche, séparés par des virgules)")} htmlFor="set-egress-allowed" hint={t("Liste blanche optionnelle du proxy egress : vide = tous les domaines (hors domaines bloqués).")}>
+              <TextInput id="set-egress-allowed" value={draft.egressAllowedDomains ?? ""} onChange={(e) => setDraft({ ...draft, egressAllowedDomains: e.target.value })} placeholder="api.openai.com, github.com" />
+            </Field>
+            <Field label={t("Méthodes HTTP bloquées (ex. DELETE, PUT)")} htmlFor="set-egress-methods" hint={t("Méthodes refusées par le proxy egress (TRACE et TRACK sont toujours bloquées).")}>
+              <TextInput id="set-egress-methods" value={draft.egressBlockedMethods ?? ""} onChange={(e) => setDraft({ ...draft, egressBlockedMethods: e.target.value })} placeholder="DELETE, PUT" />
+            </Field>
+            <Field label={t("Proxy egress local")} htmlFor="set-egress-url" hint={t("Toutes les requêtes sortantes de l'agent (navigateur, web_fetch, connecteurs, MCP distant, shell réseau) passent par ce proxy local avec règles de domaines/méthodes, DNS pinning et journal d'audit (Activité, type egress).")}>
+              <TextInput id="set-egress-url" readOnly value={draft.egressProxyUrl || t("Inactif")} />
             </Field>
             <Field label={t("Effort de raisonnement par défaut")} htmlFor="set-effort" hint={t("Auto = paramètre du fournisseur ; Faible / Moyen / Élevé envoie l'effort au modèle (reasoning_effort, reasoning.effort ou think selon le fournisseur).")}>
               <select

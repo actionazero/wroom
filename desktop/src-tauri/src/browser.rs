@@ -233,6 +233,18 @@ async fn eval_js(port: u16, expression: &str) -> Result<Value, String> {
     Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
 }
 
+fn egress_proxy_args(proxy: Option<&str>) -> Vec<String> {
+    match proxy.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(proxy) => vec![
+            format!("--proxy-server={proxy}"),
+            "--proxy-bypass-list=<-loopback>".into(),
+            "--disable-quic".into(),
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
+        ],
+        None => Vec::new(),
+    }
+}
+
 /// Starts (or switches) the driven browser. `visible: None` reuses any running mode; `Some(true)` opens a visible
 /// Chromium window the user can take over while the agent keeps controlling it over CDP.
 pub async fn start_full(
@@ -342,11 +354,14 @@ pub async fn start_full(
         "--disable-extensions",
     ])
     .arg(format!("--user-data-dir={}", profile.to_string_lossy()))
-    .arg(&target_url)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
+    .arg(&target_url);
+    // Force loopback and all agent navigation through the local egress proxy. Disable QUIC
+    // and non-proxied WebRTC UDP so Chromium cannot bypass the proxy over UDP.
+    cmd.args(egress_proxy_args(crate::egress::proxy_url().as_deref()));
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
@@ -987,5 +1002,17 @@ mod tests {
         assert_eq!(p, base.join("screenshots").join("page.png"));
         assert!(screenshot_path(&base, Some("../x.png")).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn egress_proxy_args_force_all_traffic_through_proxy() {
+        let args = egress_proxy_args(Some("http://127.0.0.1:4567"));
+        assert!(args.contains(&"--proxy-server=http://127.0.0.1:4567".to_string()));
+        assert!(args.contains(&"--proxy-bypass-list=<-loopback>".to_string()));
+        assert!(args.contains(&"--disable-quic".to_string()));
+        assert!(
+            args.contains(&"--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string())
+        );
+        assert!(egress_proxy_args(None).is_empty());
+        assert!(egress_proxy_args(Some("  ")).is_empty());
     }
 }

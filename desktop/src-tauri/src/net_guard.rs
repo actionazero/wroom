@@ -37,10 +37,16 @@ pub fn blocked_hostname(host: &str) -> bool {
         || h == "metadata.google.internal"
 }
 
-/// Returns the matching blocked domain if the URL host matches the comma/newline separated deny list.
-pub fn blocked_domain(url: &str, list: &str) -> Option<String> {
-    let u = reqwest::Url::parse(url).ok()?;
-    let host = u.host_str()?.to_ascii_lowercase();
+/// Returns the matching domain if `host` equals or is a subdomain of an entry in the list.
+pub fn matched_domain(host: &str, list: &str) -> Option<String> {
+    let h = host
+        .trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if h.is_empty() {
+        return None;
+    }
     for raw in list.split([',', '\n', ';']) {
         let d = raw
             .trim()
@@ -50,11 +56,62 @@ pub fn blocked_domain(url: &str, list: &str) -> Option<String> {
         if d.is_empty() {
             continue;
         }
-        if host == d || host.ends_with(&format!(".{d}")) {
+        if h == d || h.ends_with(&format!(".{d}")) {
             return Some(d);
         }
     }
     None
+}
+
+/// Returns the matching blocked domain if the URL host matches the comma/newline separated deny list.
+pub fn blocked_domain(url: &str, list: &str) -> Option<String> {
+    let u = reqwest::Url::parse(url).ok()?;
+    let host = u.host_str()?.to_string();
+    matched_domain(&host, list)
+}
+
+/// Resolves a host once for DNS-pinned outbound connections. All resolved addresses are checked
+/// against the SSRF block list unless private network access is explicitly enabled.
+pub async fn resolve_pinned(
+    host: &str,
+    port: u16,
+    allow_private: bool,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let host = host.trim().trim_matches(['[', ']']).to_string();
+    if host.is_empty() {
+        return Err("Hôte vide.".into());
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !allow_private && is_blocked_ip(ip) {
+            return Err(format!(
+                "Accès refusé à l'adresse privée/local {ip} (activez « Autoriser le réseau local » si nécessaire)."
+            ));
+        }
+        return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+    }
+    if !allow_private && blocked_hostname(&host) {
+        return Err(format!(
+            "Accès refusé à l'hôte local « {host} » (activez « Autoriser le réseau local » dans les réglages agent si nécessaire)."
+        ));
+    }
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|e| format!("Résolution DNS impossible pour « {host} » : {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("Aucune adresse résolue pour « {host} »."));
+    }
+    if !allow_private {
+        for addr in &addrs {
+            if is_blocked_ip(addr.ip()) {
+                return Err(format!(
+                    "Accès refusé : « {host} » résout vers une adresse privée/local ({}).",
+                    addr.ip()
+                ));
+            }
+        }
+    }
+    Ok(addrs)
 }
 
 pub fn validate_url_syntax(url: &str) -> Result<reqwest::Url, String> {
@@ -121,10 +178,11 @@ pub fn client(timeout_s: u64, allow_private: bool) -> reqwest::Client {
         }
         attempt.follow()
     });
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_s))
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.6")
-        .redirect(policy)
+        .redirect(policy);
+    crate::egress::apply_proxy(builder)
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -175,6 +233,11 @@ mod tests {
             Some("bad.example".into())
         );
         assert!(blocked_domain("https://good.example/", "bad.example").is_none());
+        assert_eq!(
+            matched_domain("Sub.Example.COM.", "example.com"),
+            Some("example.com".into())
+        );
+        assert!(matched_domain("notexample.com", "example.com").is_none());
     }
 
     #[tokio::test]
@@ -184,5 +247,21 @@ mod tests {
         assert!(check_url("file:///etc/passwd", true).await.is_err());
         assert!(check_url("http://127.0.0.1:8080/x", true).await.is_ok());
         assert!(check_url("https://example.com/", false).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn resolve_pinned_blocks_private_resolution() {
+        assert!(resolve_pinned("127.0.0.1", 80, false).await.is_err());
+        assert!(resolve_pinned("localhost", 80, false).await.is_err());
+        assert_eq!(
+            resolve_pinned("10.0.0.1", 443, false)
+                .await
+                .unwrap_err()
+                .contains("privée"),
+            true
+        );
+        let addrs = resolve_pinned("127.0.0.1", 8080, true).await.unwrap();
+        assert_eq!(addrs[0].port(), 8080);
+        assert!(addrs[0].ip().is_loopback());
     }
 }

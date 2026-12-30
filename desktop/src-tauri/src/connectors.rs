@@ -391,11 +391,13 @@ pub async fn list_public(store: &AgentStore) -> Result<Vec<Value>, String> {
 }
 
 fn client(timeout_s: u64) -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_s))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.5")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    crate::egress::apply_proxy(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(timeout_s))
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Wroom/0.5"),
+    )
+    .build()
+    .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 fn cfg_str(row: &Value, key: &str) -> String {
@@ -1353,10 +1355,10 @@ async fn google_access_token(row: &Value) -> Option<String> {
             c
         }
     };
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .ok()?;
+    let client =
+        crate::egress::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(20)))
+            .build()
+            .ok()?;
     let resp = client
         .post(&endpoint)
         .form(&[
@@ -1550,10 +1552,10 @@ async fn xero_access_token(row: &Value) -> Option<String> {
     if endpoint.is_empty() {
         endpoint = "https://identity.xero.com/connect/token".to_string();
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .ok()?;
+    let client =
+        crate::egress::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(20)))
+            .build()
+            .ok()?;
     let resp = client
         .post(&endpoint)
         .basic_auth(&client_id, Some(&client_secret))

@@ -8,6 +8,7 @@ mod commands;
 mod computer;
 mod connectors;
 mod documents;
+mod egress;
 mod engine;
 mod jobs;
 mod mcp_client;
@@ -356,6 +357,9 @@ pub fn run() {
             app.manage(state);
             let dd = app.state::<AppState>().paths.data_dir.clone();
             browser::cleanup_orphan(&dd);
+            if let Err(e) = egress::start(&dd) {
+                eprintln!("Proxy egress local indisponible : {e}");
+            }
             engine::spawn_worker(app.handle().clone());
             agent::spawn_scheduler(app.handle().clone());
             update::spawn_checker(app.handle().clone());

@@ -223,5 +223,18 @@ l'application arrêtent Chromium.
   vérification de jetons webhook et de signatures HMAC). Les fonctions locales
   d'exécution refusent de s'exécuter hors du contexte worker. Le worker est relancé
   automatiquement s'il s'arrête et chaque requête a un délai maximal.
+- **Proxy egress local (0.23.0)** : un proxy HTTP L7 + `CONNECT` L4 écoute uniquement sur
+  `127.0.0.1` (port éphémère, démarré au lancement). Le navigateur Chromium, `web_fetch`,
+  `web_search`, les connecteurs (y compris dans le worker), les serveurs MCP distants
+  (les serveurs MCP locaux sur loopback restent directs) et le shell réseau
+  (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`) passent par ce proxy. Règles lues en direct dans
+  `agent.db` : `blockedDomains`, liste blanche `egressAllowedDomains` (vide = tous),
+  méthodes bloquées `egressBlockedMethods` (TRACE et TRACK toujours refusés),
+  `allowPrivateNetwork` pour autoriser localhost/privé. Chaque hôte est résolu une seule
+  fois (DNS pinning) ; toutes ses adresses sont contrôlées (anti-SSRF) et la connexion se
+  fait sur l'adresse validée. Les redirections ne sont jamais suivies par le proxy : la
+  requête suivante est recontrôlée. Journal d'audit de type `egress` (méthode, hôte, port,
+  chemin sans query string ni en-tête, décision, statut, durée) visible dans Activité ;
+  état via `egress.status` et `GET /v1/status` (`egress`).
 - Approbations et journal d'audit locaux ; aucune télémétrie.
 - Les clés API externes `staff` sont requises pour déclencher l'agent via REST/MCP.

@@ -170,6 +170,9 @@ async fn send_once(req: &Value, timeout_s: u64) -> Result<Value, String> {
 /// in-process so connector parsing/logic can be tested without spawning the application binary.
 pub async fn request(op: &str, mut payload: Value, timeout_s: u64) -> Result<Value, String> {
     payload["op"] = json!(op);
+    if let Some(proxy) = crate::egress::proxy_url() {
+        payload["proxyUrl"] = json!(proxy);
+    }
     if cfg!(test) {
         return handle_request(payload).await;
     }
@@ -321,10 +324,10 @@ async fn oauth_exchange_request(req: &Value) -> Result<Value, String> {
             "Client secret OAuth manquant : enregistrez-le d'abord dans le connecteur.".to_string()
         }
     })?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client =
+        crate::egress::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(20)))
+            .build()
+            .map_err(|e| e.to_string())?;
     let mut form: Vec<(&str, &str)> = vec![
         ("client_id", client_id),
         ("client_secret", client_secret.as_str()),
@@ -371,6 +374,11 @@ async fn oauth_exchange_request(req: &Value) -> Result<Value, String> {
 
 /// Handles one protocol request. Shared by the worker process and unit-test direct mode.
 pub async fn handle_request(req: Value) -> Result<Value, String> {
+    if let Some(proxy) = req.get("proxyUrl").and_then(|v| v.as_str()) {
+        if !proxy.trim().is_empty() {
+            crate::egress::set_proxy_url(proxy);
+        }
+    }
     let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
     match op {
         "ping" => Ok(json!({

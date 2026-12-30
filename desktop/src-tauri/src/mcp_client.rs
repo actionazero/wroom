@@ -98,6 +98,7 @@ fn parse_headers(raw: Option<String>) -> serde_json::Map<String, Value> {
 fn client_with_headers(
     timeout_s: u64,
     headers: &serde_json::Map<String, Value>,
+    url: &str,
 ) -> reqwest::Client {
     let mut map = reqwest::header::HeaderMap::new();
     for (k, v) in headers {
@@ -110,11 +111,17 @@ fn client_with_headers(
             }
         }
     }
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_s))
-        .default_headers(map)
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .default_headers(map);
+    // User-configured local MCP servers stay reachable on loopback; remote MCP endpoints go
+    // through the local egress proxy (rules, SSRF checks, DNS pinning, audit).
+    let builder = if crate::egress::is_loopback_url(url) {
+        builder.no_proxy()
+    } else {
+        crate::egress::apply_proxy(builder)
+    };
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
 async fn parse_rpc_response(resp: reqwest::Response) -> Result<(Value, Option<String>), String> {
@@ -284,7 +291,7 @@ pub async fn http_list_tools(
     url: &str,
     headers: &serde_json::Map<String, Value>,
 ) -> Result<Vec<(String, String, Value)>, String> {
-    let client = client_with_headers(20, headers);
+    let client = client_with_headers(20, headers, url);
     let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}});
     let mut last_err = String::new();
     for attempt in 0..2 {
@@ -331,7 +338,7 @@ pub async fn http_call_tool(
     tool: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
-    let client = client_with_headers(60, headers);
+    let client = client_with_headers(60, headers, url);
     let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
     let mut last_err = String::new();
     for attempt in 0..2 {

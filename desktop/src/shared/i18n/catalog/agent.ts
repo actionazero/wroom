@@ -566,4 +566,10 @@ export default {
   "Toute la période": "All time",
   "Toutes les entrées du journal d'activité seront définitivement supprimées. Les conversations, sauvegardes et fichiers ne sont pas touchés.": "All activity log entries will be permanently deleted. Conversations, backups and files are not affected.",
   "{count} entrée(s) supprimée(s)": "{count} entry(ies) deleted",
+  "Domaines autorisés (liste blanche, séparés par des virgules)": "Allowed domains (allow-list, comma separated)",
+  "Liste blanche optionnelle du proxy egress : vide = tous les domaines (hors domaines bloqués).": "Optional egress proxy allow-list: empty = all domains (except blocked ones).",
+  "Méthodes HTTP bloquées (ex. DELETE, PUT)": "Blocked HTTP methods (e.g. DELETE, PUT)",
+  "Méthodes refusées par le proxy egress (TRACE et TRACK sont toujours bloquées).": "Methods refused by the egress proxy (TRACE and TRACK are always blocked).",
+  "Proxy egress local": "Local egress proxy",
+  "Toutes les requêtes sortantes de l'agent (navigateur, web_fetch, connecteurs, MCP distant, shell réseau) passent par ce proxy local avec règles de domaines/méthodes, DNS pinning et journal d'audit (Activité, type egress).": "All outbound agent requests (browser, web_fetch, connectors, remote MCP, network shell) go through this local proxy with domain/method rules, DNS pinning and audit logging (Activity, egress kind).",
 } satisfies Catalog;

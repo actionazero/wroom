@@ -349,7 +349,8 @@ async fn status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response 
         "accounts": accounts,
         "jobs": {"unfinished": unfinished},
         "employees": db.employees.len(),
-        "api": {"listening": true, "port": db.settings.api_port}
+        "api": {"listening": true, "port": db.settings.api_port},
+        "egress": crate::egress::status()
     });
     drop(db);
     log_request(&ctx, Some(key), "GET", "/v1/status", 200).await;

@@ -385,7 +385,16 @@ async fn web_search(ctx: &ToolCtx<'_>, query: &str, max_results: usize) -> Resul
     let max_results = max_results.clamp(1, 10);
     let searx = ctx.store.kv_get("searxUrl").unwrap_or_default();
     let allow_private = crate::net_guard::allow_private(ctx.store);
-    let client = crate::net_guard::client(20, allow_private);
+    let client = if !searx.trim().is_empty() && crate::egress::is_loopback_url(searx.trim()) {
+        // User-configured local SearXNG is a trusted local service (like local MCP servers).
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    } else {
+        crate::net_guard::client(20, allow_private)
+    };
     if !searx.trim().is_empty() {
         let url = format!("{}/search", searx.trim().trim_end_matches('/'));
         let resp = client
