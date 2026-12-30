@@ -411,7 +411,7 @@ pub fn run() {
                     .spawn(move || loop {
                         std::thread::sleep(Duration::from_millis(250));
                         if workspace::runtime_dir(&sync_dd).is_dir() {
-                            let _ = workspace::sync(&sync_dd);
+                            workspace::sync_periodic(&sync_dd);
                         }
                     })
                     .ok();

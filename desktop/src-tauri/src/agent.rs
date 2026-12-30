@@ -3850,12 +3850,22 @@ pub async fn handle_command(
         }))),
         "vault.status" => Some(ok(Ok(crate::vault::status(&data_dir)))),
         "vault.rotateKeys" => Some(ok((|| {
+            let old_db = crate::agent_db::current_db_key()?;
             let new_db = hex::encode(rand::random::<[u8; 32]>());
-            store.rekey(&new_db)?;
-            crate::secrets::set_secret("agentDbKey", &new_db)?;
+            store.rekey_from(&old_db, &new_db)?;
+            if let Err(e) = crate::secrets::set_secret("agentDbKey", &new_db) {
+                let _ = store.rekey_from(&new_db, &old_db);
+                return Err(e);
+            }
+            crate::agent_db::set_cached_db_key(&new_db);
+            let old_ws = crate::workspace::current_workspace_key()?;
             let new_ws = hex::encode(rand::random::<[u8; 32]>());
-            crate::workspace::rekey(&data_dir, &new_ws)?;
-            crate::secrets::set_secret("workspaceDbKey", &new_ws)?;
+            crate::workspace::rekey_from(&data_dir, &old_ws, &new_ws)?;
+            if let Err(e) = crate::secrets::set_secret("workspaceDbKey", &new_ws) {
+                let _ = crate::workspace::rekey_from(&data_dir, &new_ws, &old_ws);
+                return Err(e);
+            }
+            crate::workspace::set_cached_workspace_key(&new_ws);
             store.audit_add(None, None, "maintenance", Some("vault.rotateKeys"), None, None, "ok", Some("Clés SQLCipher agent.db et workspace renouvelées"), None);
             Ok(json!({"rotated": true, "status": crate::vault::status(&data_dir)}))
         })())),

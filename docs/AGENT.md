@@ -282,6 +282,10 @@ l'application arrêtent Chromium.
 - **C2PA signé (0.27.0)** : `provenance.setCertificate` stocke certificat X.509 + clé PEM au
   trousseau ; `sign_manifest_in_place` signe les manifestes (openssl SHA-256) et
   `verify_manifest` vérifie signature + empreinte. `provenance.status/clearCertificate`.
+- **Robustesse clés (0.30.1)** : cache mémoire des clés SQLCipher (agent.db/workspace),
+  `get_secret_checked` + `resolve_key_material` (jamais de nouvelle clé sur erreur trousseau ou
+  base existante), rotation avec clés old/new explicites et rollback, `sync_periodic` par
+  empreinte de métadonnées pour éviter les réécritures inutiles.
 - **Tests & release (0.30.0)** : connecteurs avec `apiBase` configurable pour tests mockés ;
   `vault.rotateKeys` (rekey SQLCipher agent.db + workspace) ; `agent.backupVerify` (CRC ZIP,
   state.json, agent.db, workspace, checksum) ; timeline graphique (poignées, zoom, waveform

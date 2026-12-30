@@ -200,24 +200,44 @@ fn rebuild_search_index(conn: &Connection) -> Result<(), String> {
     }
 }
 
-fn db_key_hex() -> String {
-    if cfg!(test) {
-        return "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string();
+fn db_key_cache() -> &'static std::sync::Mutex<Option<String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+pub(crate) fn set_cached_db_key(key: &str) {
+    if let Ok(mut guard) = db_key_cache().lock() {
+        *guard = Some(key.trim().to_string());
     }
-    if let Some(k) = crate::secrets::get_secret("agentDbKey").filter(|s| !s.trim().is_empty()) {
-        let k = k.trim().to_string();
-        if k.len() >= 32 {
-            return k;
+}
+
+pub(crate) fn current_db_key() -> Result<String, String> {
+    db_key_hex(false)
+}
+
+fn db_key_hex(allow_create: bool) -> Result<String, String> {
+    if cfg!(test) {
+        return Ok("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string());
+    }
+    if let Ok(guard) = db_key_cache().lock() {
+        if let Some(k) = guard.as_ref() {
+            return Ok(k.clone());
         }
     }
-    let key: [u8; 32] = rand::random();
-    let encoded = hex::encode(key);
-    let _ = crate::secrets::set_secret("agentDbKey", &encoded);
-    encoded
+    let found = crate::secrets::get_secret_checked("agentDbKey");
+    let key = crate::secrets::resolve_key_material(
+        found,
+        allow_create,
+        || hex::encode(rand::random::<[u8; 32]>()),
+        |k| crate::secrets::set_secret("agentDbKey", k),
+    )?;
+    set_cached_db_key(&key);
+    Ok(key)
 }
 
 fn apply_db_key(conn: &Connection) -> Result<(), String> {
-    let key = db_key_hex();
+    let key = db_key_hex(false)?;
     conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key))
         .map_err(|e| format!("Clé SQLCipher : {e}"))
 }
@@ -235,23 +255,30 @@ fn open_encrypted(path: &Path) -> Result<Connection, String> {
 /// Migrates a legacy plaintext SQLite database to SQLCipher transparently (sqlcipher_export).
 fn ensure_encrypted_database(path: &Path) -> Result<Connection, String> {
     if !path.exists() {
+        let _ = db_key_hex(true)?;
         return open_encrypted(path);
     }
-    if let Ok(conn) = open_encrypted(path) {
-        return Ok(conn);
+    let is_plaintext = std::fs::read(path)
+        .ok()
+        .map(|b| b.starts_with(b"SQLite format 3\0"))
+        .unwrap_or(false);
+    if !is_plaintext {
+        // Existing encrypted database: never generate a fresh key on a read failure.
+        return open_encrypted(path).map_err(|e| {
+            format!("Base chiffrée agent.db illisible (clé du trousseau incorrecte ou base corrompue) : {e}")
+        });
     }
-    // Not readable with the key: try a plaintext SQLite file and migrate it.
     let plain = Connection::open(path).map_err(|e| format!("SQLite : {e}"))?;
     plain
         .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
             r.get::<_, i64>(0)
         })
-        .map_err(|e| format!("Base agent.db illisible (clé SQLCipher incorrecte ?) : {e}"))?;
+        .map_err(|e| format!("Base agent.db en clair illisible : {e}"))?;
     let _ = plain.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     let tmp = path.with_extension("db.enc.tmp");
     let _ = std::fs::remove_file(&tmp);
     let tmp_escaped = tmp.to_string_lossy().replace('\'', "''");
-    let key = db_key_hex();
+    let key = db_key_hex(true)?;
     plain
         .execute_batch(&format!(
             "ATTACH DATABASE '{}' AS encrypted KEY \"x'{}'\";",
@@ -605,14 +632,25 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
     }
 
     /// Rotates the SQLCipher database key (PRAGMA rekey). The caller must update the keyring key
-    /// immediately after this call succeeds.
+    /// and the in-memory cache immediately after this call succeeds.
     pub fn rekey(&self, new_key_hex: &str) -> Result<(), String> {
+        let old = current_db_key()?;
+        self.rekey_from(&old, new_key_hex)
+    }
+
+    pub(crate) fn rekey_from(&self, old_key_hex: &str, new_key_hex: &str) -> Result<(), String> {
         if new_key_hex.len() < 32 || !new_key_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(
                 "Nouvelle clé SQLCipher invalide (hexadécimal 32+ caractères attendu).".into(),
             );
         }
-        let conn = self.conn()?;
+        let conn = Connection::open(&self.path).map_err(|e| format!("SQLite : {e}"))?;
+        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", old_key_hex))
+            .map_err(|e| format!("Clé SQLCipher actuelle : {e}"))?;
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| format!("Base chiffrée illisible avant rotation : {e}"))?;
         conn.execute_batch(&format!("PRAGMA rekey = \"x'{}'\";", new_key_hex))
             .map_err(|e| format!("Rotation de clé SQLCipher : {e}"))?;
         Ok(())

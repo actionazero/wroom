@@ -10,20 +10,40 @@ use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-fn workspace_key_hex() -> String {
-    if cfg!(test) {
-        return "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100".to_string();
+fn workspace_key_cache() -> &'static std::sync::Mutex<Option<String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+pub(crate) fn set_cached_workspace_key(key: &str) {
+    if let Ok(mut guard) = workspace_key_cache().lock() {
+        *guard = Some(key.trim().to_string());
     }
-    if let Some(k) = crate::secrets::get_secret("workspaceDbKey").filter(|s| !s.trim().is_empty()) {
-        let k = k.trim().to_string();
-        if k.len() >= 32 {
-            return k;
+}
+
+pub(crate) fn current_workspace_key() -> Result<String, String> {
+    workspace_key_hex(false)
+}
+
+fn workspace_key_hex(allow_create: bool) -> Result<String, String> {
+    if cfg!(test) {
+        return Ok("ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100".to_string());
+    }
+    if let Ok(guard) = workspace_key_cache().lock() {
+        if let Some(k) = guard.as_ref() {
+            return Ok(k.clone());
         }
     }
-    let key: [u8; 32] = rand::random();
-    let encoded = hex::encode(key);
-    let _ = crate::secrets::set_secret("workspaceDbKey", &encoded);
-    encoded
+    let found = crate::secrets::get_secret_checked("workspaceDbKey");
+    let key = crate::secrets::resolve_key_material(
+        found,
+        allow_create,
+        || hex::encode(rand::random::<[u8; 32]>()),
+        |k| crate::secrets::set_secret("workspaceDbKey", k),
+    )?;
+    set_cached_workspace_key(&key);
+    Ok(key)
 }
 
 fn store_path(data_dir: &Path) -> PathBuf {
@@ -35,8 +55,13 @@ fn open_store(data_dir: &Path) -> Result<Connection, String> {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::create_dir_all(data_dir);
-    let conn = Connection::open(store_path(data_dir)).map_err(|e| format!("Workspace DB : {e}"))?;
-    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", workspace_key_hex()))
+    let path = store_path(data_dir);
+    let conn = Connection::open(&path).map_err(|e| format!("Workspace DB : {e}"))?;
+    let allow_create = std::fs::metadata(&path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(true);
+    let key = workspace_key_hex(allow_create)?;
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key))
         .map_err(|e| format!("Clé workspace : {e}"))?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
         .map_err(|e| format!("Workspace DB : {e}"))?;
@@ -227,18 +252,109 @@ pub fn sync(data_dir: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
+    remember_periodic_fingerprint(data_dir, &runtime);
     Ok(())
+}
+
+fn periodic_fingerprints() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+    static FPS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    FPS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn metadata_fingerprint(root: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(root: &Path, base: &Path, entries: &mut Vec<(String, u64, u128)>) {
+        let Ok(rd) = std::fs::read_dir(root) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                walk(&path, base, entries);
+            } else if meta.is_file() {
+                let rel = path
+                    .strip_prefix(base)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                entries.push((rel, meta.len(), mtime));
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    walk(root, root, &mut entries);
+    entries.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    entries.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn remember_periodic_fingerprint(data_dir: &Path, runtime: &Path) {
+    let key = runtime.to_string_lossy().to_string();
+    let fp = metadata_fingerprint(runtime);
+    if let Ok(mut map) = periodic_fingerprints().lock() {
+        if runtime.is_dir() {
+            map.insert(key, fp);
+        } else {
+            map.remove(&key);
+        }
+    }
+    let _ = data_dir;
+}
+
+/// Syncs only when the runtime tree metadata changed since the last successful sync. Used by
+/// the 250 ms background loop and hot workspace accessors to avoid rewriting the full DB and
+/// hammering the keyring when nothing changed.
+pub fn sync_periodic(data_dir: &Path) {
+    let runtime = runtime_dir(data_dir);
+    if !runtime.is_dir() {
+        return;
+    }
+    let key = runtime.to_string_lossy().to_string();
+    let fp = metadata_fingerprint(&runtime);
+    let unchanged = periodic_fingerprints()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).copied())
+        .map(|last| last == fp)
+        .unwrap_or(false);
+    if unchanged {
+        return;
+    }
+    if sync(data_dir).is_ok() {
+        if let Ok(mut map) = periodic_fingerprints().lock() {
+            map.insert(key, fp);
+        }
+    }
 }
 
 /// Rotates the workspace SQLCipher key after flushing the runtime view.
 pub fn rekey(data_dir: &Path, new_key_hex: &str) -> Result<(), String> {
+    let old = current_workspace_key()?;
+    rekey_from(data_dir, &old, new_key_hex)
+}
+
+pub(crate) fn rekey_from(
+    data_dir: &Path,
+    old_key_hex: &str,
+    new_key_hex: &str,
+) -> Result<(), String> {
     if new_key_hex.len() < 32 || !new_key_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Nouvelle clé workspace invalide.".into());
     }
     sync(data_dir)?;
     let conn = Connection::open(store_path(data_dir)).map_err(|e| format!("Workspace DB : {e}"))?;
-    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", workspace_key_hex()))
-        .map_err(|e| format!("Clé workspace : {e}"))?;
+    conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", old_key_hex))
+        .map_err(|e| format!("Clé workspace actuelle : {e}"))?;
+    conn.query_row("SELECT count(*) FROM files", [], |r| r.get::<_, i64>(0))
+        .map_err(|e| format!("Workspace chiffré illisible avant rotation : {e}"))?;
     conn.execute_batch(&format!("PRAGMA rekey = \"x'{}'\";", new_key_hex))
         .map_err(|e| format!("Rotation clé workspace : {e}"))?;
     Ok(())
@@ -251,6 +367,9 @@ pub fn unmount(data_dir: &Path) {
     let key = runtime.to_string_lossy().to_string();
     if let Ok(mut guard) = initialized().lock() {
         guard.remove(&key);
+    }
+    if let Ok(mut map) = periodic_fingerprints().lock() {
+        map.remove(&key);
     }
 }
 
@@ -274,7 +393,7 @@ pub fn sync_throttled(data_dir: &Path) {
         due
     };
     if due {
-        let _ = sync(data_dir);
+        sync_periodic(data_dir);
     }
 }
 
@@ -359,4 +478,26 @@ mod tests {
         assert_eq!(data, b"a conserver");
         let _ = std::fs::remove_dir_all(&base);
     }
+}
+#[test]
+fn periodic_sync_flushes_changed_files_once() {
+    let base = std::env::temp_dir().join(format!(
+        "wroom-ws-periodic-{}-{}",
+        std::process::id(),
+        crate::models::now_ms()
+    ));
+    let _ = std::fs::create_dir_all(&base);
+    let rt = workspace_dir(&base);
+    std::fs::write(rt.join("note.txt"), b"v1").unwrap();
+    sync_periodic(&base);
+    std::fs::write(rt.join("note.txt"), b"v2 plus long").unwrap();
+    sync_periodic(&base);
+    unmount(&base);
+    let rt2 = workspace_dir(&base);
+    assert_eq!(
+        std::fs::read(rt2.join("note.txt")).unwrap(),
+        b"v2 plus long"
+    );
+    unmount(&base);
+    let _ = std::fs::remove_dir_all(&base);
 }

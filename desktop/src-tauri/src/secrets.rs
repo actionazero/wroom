@@ -54,15 +54,24 @@ fn save_fallback(map: &HashMap<String, String>) {
 }
 
 pub fn keyring_available() -> bool {
+    // Cache only a successful probe: if the keyring is temporarily locked or the daemon is
+    // restarting, later calls retry instead of permanently downgrading to the file fallback.
     static AVAIL: OnceLock<bool> = OnceLock::new();
-    *AVAIL.get_or_init(|| match keyring::Entry::new(SERVICE, "__wroom_probe__") {
+    if let Some(v) = AVAIL.get() {
+        return *v;
+    }
+    let ok = match keyring::Entry::new(SERVICE, "__wroom_probe__") {
         Ok(e) => match e.get_password() {
             Ok(_) => true,
             Err(keyring::Error::NoEntry) => true,
             Err(_) => false,
         },
         Err(_) => false,
-    })
+    };
+    if ok {
+        let _ = AVAIL.set(true);
+    }
+    ok
 }
 
 pub fn set_secret(id: &str, value: &str) -> Result<(), String> {
@@ -84,16 +93,67 @@ pub fn set_secret(id: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn get_secret(id: &str) -> Option<String> {
+/// Reads a secret while distinguishing an absent entry from a transient keyring failure
+/// (locked collection, crashed daemon, permission error). Encryption-key callers must use this
+/// function so a locked keyring never looks like a missing key and triggers key regeneration.
+pub fn get_secret_checked(id: &str) -> Result<Option<String>, String> {
     if keyring_available() {
-        if let Ok(e) = keyring::Entry::new(SERVICE, id) {
-            match e.get_password() {
-                Ok(v) if !v.is_empty() => return Some(v),
-                _ => {}
+        match keyring::Entry::new(SERVICE, id) {
+            Ok(e) => match e.get_password() {
+                Ok(v) if !v.is_empty() => return Ok(Some(v)),
+                Ok(_) | Err(keyring::Error::NoEntry) => {}
+                Err(e) => {
+                    if let Some(v) = load_fallback().get(id).cloned().filter(|s| !s.is_empty()) {
+                        return Ok(Some(v));
+                    }
+                    return Err(e.to_string());
+                }
+            },
+            Err(e) => {
+                if let Some(v) = load_fallback().get(id).cloned().filter(|s| !s.is_empty()) {
+                    return Ok(Some(v));
+                }
+                return Err(e.to_string());
             }
         }
     }
-    load_fallback().get(id).cloned().filter(|s| !s.is_empty())
+    Ok(load_fallback().get(id).cloned().filter(|s| !s.is_empty()))
+}
+
+pub fn get_secret(id: &str) -> Option<String> {
+    get_secret_checked(id).ok().flatten()
+}
+
+fn is_valid_encryption_key(key: &str) -> bool {
+    let k = key.trim();
+    k.len() >= 32 && k.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Resolves SQLCipher key material without ever overwriting an existing key after a transient
+/// keyring error. A new key is generated only when the lookup succeeded and explicitly found no
+/// entry AND the caller confirmed this is a new/plaintext database (`allow_create`).
+pub fn resolve_key_material(
+    found: Result<Option<String>, String>,
+    allow_create: bool,
+    new_key: impl FnOnce() -> String,
+    save: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    match found {
+        Ok(Some(k)) if is_valid_encryption_key(&k) => Ok(k.trim().to_string()),
+        Ok(Some(_)) => Err("Clé de chiffrement invalide dans le trousseau.".into()),
+        Err(e) => Err(format!(
+            "Trousseau système indisponible ({e}) : clé de chiffrement non lue, aucune nouvelle clé générée."
+        )),
+        Ok(None) if allow_create => {
+            let key = new_key();
+            save(&key)?;
+            Ok(key)
+        }
+        Ok(None) => Err(
+            "Clé de chiffrement absente du trousseau (trousseau verrouillé ou clé supprimée)."
+                .into(),
+        ),
+    }
 }
 
 pub fn has_secret(id: &str) -> bool {
@@ -117,5 +177,57 @@ pub fn backend_name() -> &'static str {
         "gnome_libsecret"
     } else {
         "file"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn key_resolution_never_regenerates_on_lookup_error_or_existing_db() {
+        let saved = Cell::new(false);
+        let err = resolve_key_material(
+            Err("verrouillé".into()),
+            true,
+            || "a".repeat(64),
+            |_| {
+                saved.set(true);
+                Ok(())
+            },
+        );
+        assert!(err.is_err());
+        assert!(!saved.get());
+        let none_existing = resolve_key_material(
+            Ok(None),
+            false,
+            || "b".repeat(64),
+            |_| {
+                saved.set(true);
+                Ok(())
+            },
+        );
+        assert!(none_existing.is_err());
+        assert!(!saved.get());
+        let created = resolve_key_material(
+            Ok(None),
+            true,
+            || "c".repeat(64),
+            |_| {
+                saved.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(created.unwrap(), "c".repeat(64));
+        assert!(saved.get());
+        let existing = resolve_key_material(
+            Ok(Some("d".repeat(64))),
+            false,
+            || unreachable!(),
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(existing, "d".repeat(64));
     }
 }
