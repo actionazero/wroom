@@ -21,6 +21,12 @@ mod store;
 mod tunnel;
 mod update;
 mod voice;
+mod worker;
+
+/// Entry point for the isolated connector/secrets worker (`wroom --connector-worker`).
+pub fn run_connector_worker() {
+    worker::run_worker();
+}
 
 use models::{CommandResult, EventItem};
 use serde_json::Value;

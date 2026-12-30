@@ -189,12 +189,16 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
-pub fn secret_value(connector_id: &str, field: &str) -> Option<String> {
+pub(crate) fn secret_value_local(connector_id: &str, field: &str) -> Option<String> {
+    if !crate::worker::is_worker_context() {
+        return None;
+    }
     crate::secrets::get_secret(&secret_id(connector_id, field))
 }
 
-/// Adds `secretsSet` and strips any accidental secret field from the returned config.
-pub fn public_view(row: &Value) -> Value {
+/// Adds `secretsSet` (probed through the isolated connector worker) and strips any accidental
+/// secret field from the returned config. The main process never reads connector secrets.
+async fn public_view(row: &Value) -> Result<Value, String> {
     let mut v = row.clone();
     let id = v
         .get("id")
@@ -211,16 +215,36 @@ pub fn public_view(row: &Value) -> Value {
             cfg.remove(*f);
         }
     }
+    let ids: Vec<String> = secret_fields(&kind)
+        .iter()
+        .map(|f| secret_id(&id, f))
+        .collect();
+    let present = if ids.is_empty() {
+        Vec::new()
+    } else {
+        crate::worker::secrets_present(&ids).await?
+    };
     let set: Vec<Value> = secret_fields(&kind)
         .iter()
-        .filter(|f| secret_value(&id, f).map(|s| !s.is_empty()).unwrap_or(false))
-        .map(|f| json!(f))
+        .zip(present.iter())
+        .filter(|(_, is_set)| **is_set)
+        .map(|(f, _)| json!(f))
         .collect();
     v["secretsSet"] = json!(set);
-    v
+    Ok(v)
 }
 
-pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String> {
+/// Returns whether a connector secret is configured (metadata only, never the value).
+pub async fn secret_present(connector_id: &str, field: &str) -> Result<bool, String> {
+    let ids = vec![secret_id(connector_id, field)];
+    Ok(crate::worker::secrets_present(&ids)
+        .await?
+        .into_iter()
+        .next()
+        .unwrap_or(false))
+}
+
+pub async fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String> {
     let kind = input
         .get("kind")
         .and_then(|v| v.as_str())
@@ -273,7 +297,7 @@ pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String
             });
         if let Some(v) = new_val {
             if !v.is_empty() {
-                crate::secrets::set_secret(&secret_id(&temp_id, field), &v)?;
+                crate::worker::secret_set(&secret_id(&temp_id, field), &v).await?;
             }
         }
         config.remove(*field);
@@ -290,10 +314,7 @@ pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String
                 }
                 let name = f["name"].as_str().unwrap_or("");
                 if f["secret"].as_bool() == Some(true) {
-                    if secret_value(&temp_id, name)
-                        .map(|s| s.is_empty())
-                        .unwrap_or(true)
-                    {
+                    if !secret_present(&temp_id, name).await? {
                         return Err(format!(
                             "Champ requis manquant : {}",
                             f["label"].as_str().unwrap_or(name)
@@ -324,7 +345,7 @@ pub fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String
     let row = store
         .connector_get(&id)
         .ok_or("Connecteur introuvable après enregistrement")?;
-    Ok(public_view(&row))
+    public_view(&row).await
 }
 
 fn persist_connector(
@@ -350,26 +371,24 @@ fn persist_connector(
     Ok((id, true))
 }
 
-pub fn delete_connector(store: &AgentStore, id: &str) -> Result<(), String> {
+pub async fn delete_connector(store: &AgentStore, id: &str) -> Result<(), String> {
     if let Some(row) = store.connector_get(id) {
         let kind = row.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         for f in secret_fields(kind) {
-            crate::secrets::delete_secret(&secret_id(id, f));
+            let _ = crate::worker::secret_delete(&secret_id(id, f)).await;
         }
     }
     store.connector_delete(id)
 }
 
-pub fn list_public(store: &AgentStore) -> Vec<Value> {
-    store
-        .connectors_list(false)
-        .unwrap_or_default()
-        .iter()
-        .map(public_view)
-        .collect()
+pub async fn list_public(store: &AgentStore) -> Result<Vec<Value>, String> {
+    let rows = store.connectors_list(false).unwrap_or_default();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        out.push(public_view(row).await?);
+    }
+    Ok(out)
 }
-
-// ---------------------------------------------------------------- helpers
 
 fn client(timeout_s: u64) -> reqwest::Client {
     reqwest::Client::builder()
@@ -797,9 +816,11 @@ async fn email_action(row: &Value, action: &str, extra: Value) -> Result<Value, 
     let mut req = extra;
     req["action"] = json!(action);
     req["config"] = row.get("config").cloned().unwrap_or(json!({}));
-    req["password"] = json!(secret_value(id, "password").unwrap_or_default());
-    req["oauthClientSecret"] = json!(secret_value(id, "oauthClientSecret").unwrap_or_default());
-    req["oauthRefreshToken"] = json!(secret_value(id, "oauthRefreshToken").unwrap_or_default());
+    req["password"] = json!(secret_value_local(id, "password").unwrap_or_default());
+    req["oauthClientSecret"] =
+        json!(secret_value_local(id, "oauthClientSecret").unwrap_or_default());
+    req["oauthRefreshToken"] =
+        json!(secret_value_local(id, "oauthRefreshToken").unwrap_or_default());
     let mut cmd = tokio::process::Command::new("python3");
     cmd.args(["-c", EMAIL_SCRIPT])
         .stdin(Stdio::piped())
@@ -1318,9 +1339,9 @@ async fn google_access_token(row: &Value) -> Option<String> {
             return Some(tok);
         }
     }
-    let refresh = secret_value(&id, "oauthRefreshToken").filter(|s| !s.is_empty())?;
+    let refresh = secret_value_local(&id, "oauthRefreshToken").filter(|s| !s.is_empty())?;
     let client_id = cfg_str(row, "oauthClientId");
-    let client_secret = secret_value(&id, "oauthClientSecret").unwrap_or_default();
+    let client_secret = secret_value_local(&id, "oauthClientSecret").unwrap_or_default();
     if client_id.is_empty() {
         return None;
     }
@@ -1410,7 +1431,7 @@ pub fn ics_remove_event(ics: &str, uid: &str) -> (String, bool) {
 
 fn ssh_key_file(data_dir: &Path, row: &Value) -> Result<Option<std::path::PathBuf>, String> {
     let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("vm");
-    let Some(key) = secret_value(id, "privateKey").filter(|s| !s.trim().is_empty()) else {
+    let Some(key) = secret_value_local(id, "privateKey").filter(|s| !s.trim().is_empty()) else {
         return Ok(None);
     };
     let dir = data_dir.join("keys");
@@ -1520,8 +1541,8 @@ async fn xero_access_token(row: &Value) -> Option<String> {
         }
     }
     let client_id = cfg_str(row, "clientId");
-    let client_secret = secret_value(&id, "clientSecret")?;
-    let refresh = secret_value(&id, "refreshToken")?;
+    let client_secret = secret_value_local(&id, "clientSecret")?;
+    let refresh = secret_value_local(&id, "refreshToken")?;
     if client_id.is_empty() || refresh.is_empty() {
         return None;
     }
@@ -1581,7 +1602,7 @@ fn facebook_base(row: &Value) -> String {
 
 fn custom_auth_header(row: &Value) -> Option<(String, String)> {
     let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let token = secret_value(id, "token").filter(|s| !s.is_empty())?;
+    let token = secret_value_local(id, "token").filter(|s| !s.is_empty())?;
     let header = {
         let h = cfg_str(row, "authHeader");
         if h.is_empty() {
@@ -1697,12 +1718,15 @@ fn meta_ad_account(row: &Value) -> String {
     }
 }
 
-pub async fn call_tool(
+pub(crate) async fn call_tool_local(
     store: &AgentStore,
     data_dir: &Path,
     name: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    if !crate::worker::is_worker_context() {
+        return Err("Exécution des connecteurs réservée au worker isolé.".into());
+    }
     let rows = store.connectors_list(true)?;
     let wanted = args.get("connector").and_then(|v| v.as_str());
     let allow_private = crate::net_guard::allow_private(store);
@@ -1769,7 +1793,7 @@ pub async fn call_tool(
         "telegram_send_message" => {
             let row = choose(&rows, "telegram", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Telegram manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Telegram manquant.")?;
             let chat = args
                 .get("chat_id")
                 .and_then(|v| v.as_str())
@@ -1858,7 +1882,7 @@ pub async fn call_tool(
         "github_notifications" => {
             let row = choose(&rows, "github", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton GitHub manquant.")?;
             let all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
             let resp = http
                 .get("https://api.github.com/notifications")
@@ -1884,7 +1908,7 @@ pub async fn call_tool(
         "github_search_issues" => {
             let row = choose(&rows, "github", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton GitHub manquant.")?;
             let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let resp = http
                 .get("https://api.github.com/search/issues")
@@ -1910,7 +1934,7 @@ pub async fn call_tool(
         "github_create_issue" => {
             let row = choose(&rows, "github", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton GitHub manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton GitHub manquant.")?;
             let repo = args
                 .get("repo")
                 .and_then(|v| v.as_str())
@@ -1945,7 +1969,7 @@ pub async fn call_tool(
         "notion_search" => {
             let row = choose(&rows, "notion", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Notion manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Notion manquant.")?;
             let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let resp = http
                 .post("https://api.notion.com/v1/search")
@@ -1992,7 +2016,7 @@ pub async fn call_tool(
         "notion_create_page" => {
             let row = choose(&rows, "notion", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Notion manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Notion manquant.")?;
             let parent = args.get("parent_id").and_then(|v| v.as_str()).unwrap_or("");
             let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -2106,7 +2130,7 @@ pub async fn call_tool(
                 return Ok(json!({"items": items, "days": days, "source": "microsoft"}));
             }
             if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
-                || secret_value(id, "oauthRefreshToken").is_some()
+                || secret_value_local(id, "oauthRefreshToken").is_some()
             {
                 let token = google_access_token(row)
                     .await
@@ -2183,7 +2207,7 @@ pub async fn call_tool(
                                 .to_string(),
                         );
                     let user = cfg_str(row, "caldavUser");
-                    let pass = secret_value(id, "caldavPassword").unwrap_or_default();
+                    let pass = secret_value_local(id, "caldavPassword").unwrap_or_default();
                     let method =
                         reqwest::Method::from_bytes(b"REPORT").unwrap_or(reqwest::Method::GET);
                     if let Ok(resp) = http
@@ -2268,7 +2292,7 @@ pub async fn call_tool(
                 );
             }
             if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
-                || secret_value(id, "oauthRefreshToken").is_some()
+                || secret_value_local(id, "oauthRefreshToken").is_some()
             {
                 let token = google_access_token(row)
                     .await
@@ -2326,7 +2350,7 @@ pub async fn call_tool(
                 let safe = crate::net_guard::check_url(&target, allow_private).await?;
                 let ics_body = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Wroom//FR\r\n{vevent}END:VCALENDAR\r\n");
                 let user = cfg_str(row, "caldavUser");
-                let pass = secret_value(id, "caldavPassword").unwrap_or_default();
+                let pass = secret_value_local(id, "caldavPassword").unwrap_or_default();
                 let resp = http
                     .put(safe)
                     .header("Content-Type", "text/calendar; charset=utf-8")
@@ -2390,7 +2414,7 @@ pub async fn call_tool(
                 return Ok(json!({"deleted": true, "uid": uid, "source": "microsoft"}));
             }
             if cfg_str(row, "authMode").eq_ignore_ascii_case("oauth2")
-                || secret_value(id, "oauthRefreshToken").is_some()
+                || secret_value_local(id, "oauthRefreshToken").is_some()
             {
                 let token = google_access_token(row)
                     .await
@@ -2423,7 +2447,7 @@ pub async fn call_tool(
                 let target = format!("{}/{}.ics", caldav.trim_end_matches('/'), uid);
                 let safe = crate::net_guard::check_url(&target, allow_private).await?;
                 let user = cfg_str(row, "caldavUser");
-                let pass = secret_value(id, "caldavPassword").unwrap_or_default();
+                let pass = secret_value_local(id, "caldavPassword").unwrap_or_default();
                 let resp = http
                     .delete(safe)
                     .basic_auth(user, Some(pass))
@@ -2524,7 +2548,7 @@ pub async fn call_tool(
         "whatsapp_send_message" => {
             let row = choose(&rows, "whatsapp", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton WhatsApp manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton WhatsApp manquant.")?;
             let phone_id = cfg_str(row, "phoneNumberId");
             let to = args
                 .get("to")
@@ -2549,7 +2573,7 @@ pub async fn call_tool(
         "instagram_profile" => {
             let row = choose(&rows, "instagram", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Instagram manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Instagram manquant.")?;
             let ig_user = cfg_str(row, "igUserId");
             let resp = http
                 .get(format!("https://graph.facebook.com/v20.0/{ig_user}"))
@@ -2577,7 +2601,7 @@ pub async fn call_tool(
         "instagram_list_media" => {
             let row = choose(&rows, "instagram", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Instagram manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Instagram manquant.")?;
             let ig_user = cfg_str(row, "igUserId");
             let limit = args
                 .get("limit")
@@ -2606,7 +2630,7 @@ pub async fn call_tool(
         "instagram_publish_image" => {
             let row = choose(&rows, "instagram", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Instagram manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Instagram manquant.")?;
             let ig_user = cfg_str(row, "igUserId");
             let image_url = args.get("image_url").and_then(|v| v.as_str()).unwrap_or("");
             let caption = args.get("caption").and_then(|v| v.as_str()).unwrap_or("");
@@ -2663,7 +2687,7 @@ pub async fn call_tool(
         "meta_ads_insights" => {
             let row = choose(&rows, "metaAds", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Meta Ads manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Meta Ads manquant.")?;
             let acct = meta_ad_account(row);
             let ver = facebook_base(row);
             let preset = args
@@ -2714,7 +2738,7 @@ pub async fn call_tool(
         "meta_ads_campaigns" => {
             let row = choose(&rows, "metaAds", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Meta Ads manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Meta Ads manquant.")?;
             let acct = meta_ad_account(row);
             let ver = facebook_base(row);
             let resp = http
@@ -2741,7 +2765,7 @@ pub async fn call_tool(
         "facebook_page_info" => {
             let row = choose(&rows, "facebook", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Facebook manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Facebook manquant.")?;
             let page = cfg_str(row, "pageId");
             let ver = facebook_base(row);
             let resp = http
@@ -2767,7 +2791,7 @@ pub async fn call_tool(
         "facebook_page_post" => {
             let row = choose(&rows, "facebook", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton Facebook manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton Facebook manquant.")?;
             let page = cfg_str(row, "pageId");
             let ver = facebook_base(row);
             let message = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
@@ -2794,7 +2818,7 @@ pub async fn call_tool(
         "hubspot_contacts_search" => {
             let row = choose(&rows, "hubspot", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton HubSpot manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton HubSpot manquant.")?;
             let limit = args
                 .get("limit")
                 .and_then(|v| v.as_i64())
@@ -2837,7 +2861,7 @@ pub async fn call_tool(
         "hubspot_deals_list" => {
             let row = choose(&rows, "hubspot", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton HubSpot manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton HubSpot manquant.")?;
             let limit = args
                 .get("limit")
                 .and_then(|v| v.as_i64())
@@ -2875,7 +2899,7 @@ pub async fn call_tool(
         "hubspot_create_contact" => {
             let row = choose(&rows, "hubspot", wanted)?;
             let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value(id, "token").ok_or("Jeton HubSpot manquant.")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton HubSpot manquant.")?;
             let email = args
                 .get("email")
                 .and_then(|v| v.as_str())
@@ -3151,16 +3175,38 @@ pub fn parse_whatsapp_webhook(body: &Value) -> Vec<(String, String, String)> {
     out
 }
 
+/// Executes a connector tool in the isolated worker process.
+pub async fn call_tool(
+    store: &AgentStore,
+    data_dir: &Path,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let _ = store;
+    crate::worker::call_tool(data_dir, name, args).await
+}
+
+/// Polls Telegram connectors inside the isolated worker process.
+pub async fn telegram_poll(store: &AgentStore) -> Vec<(String, String, String)> {
+    let data_dir = store.path.parent().unwrap_or_else(|| Path::new("."));
+    crate::worker::telegram_poll(data_dir)
+        .await
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------- test
 
-pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
+pub(crate) async fn test_local(id: &str, store: &AgentStore) -> Result<Value, String> {
+    if !crate::worker::is_worker_context() {
+        return Err("Test de connecteur réservé au worker isolé.".into());
+    }
     let row = store.connector_get(id).ok_or("Connecteur introuvable")?;
     let kind = row["kind"].as_str().unwrap_or("").to_string();
     let allow_private = crate::net_guard::allow_private(store);
     let http = crate::net_guard::client(15, allow_private);
     let result: Result<String, String> = match kind.as_str() {
         "telegram" => {
-            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             let resp = http
                 .get(format!("https://api.telegram.org/bot{token}/getMe"))
                 .send()
@@ -3188,7 +3234,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
                 .map(|_| "URL de webhook valide".to_string())
         }
         "github" => {
-            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             let resp = http
                 .get("https://api.github.com/user")
                 .header("User-Agent", "Wroom")
@@ -3208,7 +3254,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             }
         }
         "notion" => {
-            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             let resp = http
                 .get("https://api.notion.com/v1/users/me")
                 .header("Authorization", format!("Bearer {token}"))
@@ -3234,7 +3280,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             Ok(format!("{} élément(s) détecté(s)", items.len()))
         }
         "metaAds" => {
-            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             let acct = meta_ad_account(&row);
             let ver = facebook_base(&row);
             let resp = http
@@ -3262,7 +3308,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             }
         }
         "facebook" => {
-            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             let page = cfg_str(&row, "pageId");
             let ver = facebook_base(&row);
             let resp = http
@@ -3287,7 +3333,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             }
         }
         "hubspot" => {
-            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             let resp = http
                 .get("https://api.hubapi.com/crm/v3/objects/contacts?limit=1")
                 .bearer_auth(&token)
@@ -3353,7 +3399,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
                 };
             }
             if cfg_str(&row, "authMode").eq_ignore_ascii_case("oauth2")
-                || secret_value(id, "oauthRefreshToken").is_some()
+                || secret_value_local(id, "oauthRefreshToken").is_some()
             {
                 return match google_access_token(&row).await {
                     Some(_) => Ok("Google Calendar OAuth2 connecté".into()),
@@ -3385,8 +3431,8 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             } else if cfg_str(&row, "imapHost").is_empty() || cfg_str(&row, "smtpHost").is_empty() {
                 Err("Serveurs IMAP et SMTP requis".into())
             } else if cfg_str(&row, "authMode").eq_ignore_ascii_case("oauth2") {
-                if secret_value(id, "oauthRefreshToken").is_none()
-                    || secret_value(id, "oauthClientSecret").is_none()
+                if secret_value_local(id, "oauthRefreshToken").is_none()
+                    || secret_value_local(id, "oauthClientSecret").is_none()
                     || cfg_str(&row, "oauthClientId").is_empty()
                 {
                     Err(
@@ -3399,7 +3445,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
                         Err(e) => Err(e),
                     }
                 }
-            } else if secret_value(id, "password").is_none() {
+            } else if secret_value_local(id, "password").is_none() {
                 Err("Mot de passe manquant".into())
             } else {
                 match email_action(&row, "test", json!({})).await {
@@ -3409,7 +3455,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             }
         }
         "whatsapp" => {
-            let _ = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let _ = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             if cfg_str(&row, "phoneNumberId").is_empty() {
                 Err("phoneNumberId manquant".into())
             } else {
@@ -3417,7 +3463,7 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
             }
         }
         "instagram" => {
-            let token = secret_value(id, "token").ok_or("Jeton manquant")?;
+            let token = secret_value_local(id, "token").ok_or("Jeton manquant")?;
             let ig_user = cfg_str(&row, "igUserId");
             if ig_user.is_empty() {
                 Err("igUserId manquant".into())
@@ -3489,9 +3535,18 @@ pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
     result.map(|msg| json!({"ok": true, "message": msg}))
 }
 
+/// Tests a connector in the isolated worker process.
+pub async fn test(id: &str, store: &AgentStore) -> Result<Value, String> {
+    let data_dir = store.path.parent().unwrap_or_else(|| Path::new("."));
+    crate::worker::test_connector(data_dir, id).await
+}
+
 // ---------------------------------------------------------------- telegram polling
 
-pub async fn telegram_poll(store: &AgentStore) -> Vec<(String, String, String)> {
+pub(crate) async fn telegram_poll_local(store: &AgentStore) -> Vec<(String, String, String)> {
+    if !crate::worker::is_worker_context() {
+        return Vec::new();
+    }
     // Returns (connector_id, chat_id, text) for new allowed messages.
     let rows = store.connectors_list(true).unwrap_or_default();
     let mut out = Vec::new();
@@ -3504,7 +3559,7 @@ pub async fn telegram_poll(store: &AgentStore) -> Vec<(String, String, String)> 
             continue;
         }
         let id = row["id"].as_str().unwrap_or("").to_string();
-        let Some(token) = secret_value(&id, "token") else {
+        let Some(token) = secret_value_local(&id, "token") else {
             continue;
         };
         let key = format!("telegramOffset:{id}");
@@ -3601,8 +3656,8 @@ mod tests {
         assert!(ics_to_ms("n/a").is_none());
     }
 
-    #[test]
-    fn required_connector_fields_are_validated() {
+    #[tokio::test]
+    async fn required_connector_fields_are_validated() {
         let base = std::env::temp_dir().join(format!(
             "wroom-con-test-{}-{}",
             std::process::id(),
@@ -3614,12 +3669,14 @@ mod tests {
             &store,
             &serde_json::json!({"kind": "webhook", "label": "Test", "config": {}}),
         )
+        .await
         .unwrap_err();
         assert!(err.contains("Champ requis manquant"), "{err}");
         let err = save_connector(
             &store,
             &serde_json::json!({"kind": "rss", "label": "Flux", "config": {}}),
         )
+        .await
         .unwrap_err();
         assert!(err.contains("Champ requis manquant"), "{err}");
         let _ = std::fs::remove_dir_all(&base);
@@ -3673,7 +3730,7 @@ mod tests {
                     .await;
             }
         });
-        let conn = save_connector(&store, &json!({"kind": "webhook", "label": "Mock", "config": {"url": format!("http://127.0.0.1:{port}/hook")}, "enabled": true})).unwrap();
+        let conn = save_connector(&store, &json!({"kind": "webhook", "label": "Mock", "config": {"url": format!("http://127.0.0.1:{port}/hook")}, "enabled": true})).await.unwrap();
         let id = conn["id"].as_str().unwrap();
         let res = call_tool(
             &store,

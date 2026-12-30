@@ -1818,9 +1818,11 @@ async fn oauth_google_flow(store: &AgentStore, id: &str) -> Result<Value, String
     if client_id.is_empty() {
         return Err("Renseignez d'abord l'identifiant client OAuth (client_id) et enregistrez le connecteur.".into());
     }
-    let client_secret = crate::connectors::secret_value(id, "oauthClientSecret")
-        .filter(|s| !s.is_empty())
-        .ok_or("Client secret OAuth manquant : enregistrez-le d'abord dans le connecteur.")?;
+    if !crate::connectors::secret_present(id, "oauthClientSecret").await? {
+        return Err(
+            "Client secret OAuth manquant : enregistrez-le d'abord dans le connecteur.".into(),
+        );
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("Port OAuth local : {e}"))?;
@@ -1871,49 +1873,15 @@ async fn oauth_google_flow(store: &AgentStore, id: &str) -> Result<Value, String
     let Some(code) = code else {
         return Err("Code d'autorisation Google manquant.".into());
     };
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret.as_str()),
-            ("code", code.as_str()),
-            ("redirect_uri", redirect.as_str()),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("Échange de jeton Google : {e}"))?;
-    let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
-    if !status.is_success() {
-        return Err(format!(
-            "Google OAuth HTTP {} : {}",
-            status.as_u16(),
-            crate::sandbox::truncate_chars(&v.to_string(), 200)
-        ));
-    }
-    let Some(refresh) = v
-        .get("refresh_token")
-        .and_then(|r| r.as_str())
-        .filter(|s| !s.is_empty())
-    else {
-        return Err("Google n'a pas renvoyé de refresh_token (révoquez l'accès ou réessayez avec consentement).".into());
-    };
-    crate::secrets::set_secret(&format!("connector:{id}:oauthRefreshToken"), refresh)?;
-    if let Some(access) = v.get("access_token").and_then(|a| a.as_str()) {
-        let _ = access;
-    }
+    crate::worker::oauth_exchange(id, "google", &client_id, &code, &redirect, None).await?;
     let mut config = row.get("config").cloned().unwrap_or_else(|| json!({}));
     config["authMode"] = json!("oauth2");
     let cfg_obj = config.as_object().cloned().unwrap_or_default();
     crate::connectors::save_connector(
         store,
         &json!({"id": id, "kind": kind, "label": row["label"].clone(), "config": Value::Object(cfg_obj), "enabled": row["enabled"].as_bool().unwrap_or(true)}),
-    )?;
+    )
+    .await?;
     crate::mcp_client::clear_http_session(id).await;
     store.connector_set_check(id, None);
     Ok(json!({"ok": true, "connectorId": id, "hasRefreshToken": true}))
@@ -1935,11 +1903,12 @@ async fn oauth_microsoft_flow(store: &AgentStore, id: &str) -> Result<Value, Str
     if client_id.is_empty() {
         return Err("Renseignez d'abord l'identifiant client OAuth (client_id) Microsoft et enregistrez le connecteur.".into());
     }
-    let client_secret = crate::connectors::secret_value(id, "oauthClientSecret")
-        .filter(|s| !s.is_empty())
-        .ok_or(
-            "Client secret OAuth Microsoft manquant : enregistrez-le d'abord dans le connecteur.",
-        )?;
+    if !crate::connectors::secret_present(id, "oauthClientSecret").await? {
+        return Err(
+            "Client secret OAuth Microsoft manquant : enregistrez-le d'abord dans le connecteur."
+                .into(),
+        );
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("Port OAuth local : {e}"))?;
@@ -1992,40 +1961,8 @@ async fn oauth_microsoft_flow(store: &AgentStore, id: &str) -> Result<Value, Str
         return Err("Code d'autorisation Microsoft manquant.".into());
     };
     let token_endpoint = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
-        .post(token_endpoint)
-        .form(&[
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret.as_str()),
-            ("code", code.as_str()),
-            ("redirect_uri", redirect.as_str()),
-            ("grant_type", "authorization_code"),
-            ("scope", scope),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("Échange de jeton Microsoft : {e}"))?;
-    let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
-    if !status.is_success() {
-        return Err(format!(
-            "Microsoft OAuth HTTP {} : {}",
-            status.as_u16(),
-            crate::sandbox::truncate_chars(&v.to_string(), 250)
-        ));
-    }
-    let Some(refresh) = v
-        .get("refresh_token")
-        .and_then(|r| r.as_str())
-        .filter(|s| !s.is_empty())
-    else {
-        return Err("Microsoft n'a pas renvoyé de refresh_token (révoquez l'accès ou réessayez avec consentement).".into());
-    };
-    crate::secrets::set_secret(&format!("connector:{id}:oauthRefreshToken"), refresh)?;
+    crate::worker::oauth_exchange(id, "microsoft", &client_id, &code, &redirect, Some(scope))
+        .await?;
     let mut config = row.get("config").cloned().unwrap_or_else(|| json!({}));
     config["oauthProvider"] = json!("microsoft");
     config["oauthTokenEndpoint"] = json!(token_endpoint);
@@ -2062,7 +1999,8 @@ async fn oauth_microsoft_flow(store: &AgentStore, id: &str) -> Result<Value, Str
     crate::connectors::save_connector(
         store,
         &json!({"id": id, "kind": kind, "label": row["label"].clone(), "config": Value::Object(cfg_obj), "enabled": row["enabled"].as_bool().unwrap_or(true)}),
-    )?;
+    )
+    .await?;
     crate::mcp_client::clear_http_session(id).await;
     store.connector_set_check(id, None);
     Ok(json!({"ok": true, "connectorId": id, "provider": "microsoft", "hasRefreshToken": true}))
@@ -4331,19 +4269,27 @@ pub async fn handle_command(
             }
         }
         "connector.kinds" => Some(ok(Ok(json!({"items": crate::connectors::kind_schema()})))),
-        "connector.list" => Some(ok(Ok(
-            json!({"items": crate::connectors::list_public(&store)}),
-        ))),
-        "connector.save" => Some(ok(
-            crate::connectors::save_connector(&store, input).map(|c| json!({"connector": c}))
-        )),
-        "connector.remove" => Some(ok((|| {
+        "connector.list" => Some(ok(async {
+            crate::connectors::list_public(&store)
+                .await
+                .map(|items| json!({"items": items}))
+        }
+        .await)),
+        "connector.save" => Some(ok(async {
+            crate::connectors::save_connector(&store, input)
+                .await
+                .map(|c| json!({"connector": c}))
+        }
+        .await)),
+        "connector.remove" => Some(ok(async {
             crate::connectors::delete_connector(
                 &store,
                 input.get("id").and_then(|v| v.as_str()).unwrap_or(""),
-            )?;
+            )
+            .await?;
             Ok(json!({"deleted": true}))
-        })())),
+        }
+        .await)),
         "connector.oauthGoogle" => {
             let id = input
                 .get("id")

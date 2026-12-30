@@ -1331,10 +1331,12 @@ async fn whatsapp_verify(
         .filter(|c| c["kind"].as_str() == Some("whatsapp"))
     {
         let id = c["id"].as_str().unwrap_or("");
-        if let Some(expected) = crate::connectors::secret_value(id, "verifyToken") {
-            if !expected.is_empty() && constant_time_eq(token, &expected) {
-                return (StatusCode::OK, challenge).into_response();
-            }
+        let secret_id = crate::connectors::secret_id(id, "verifyToken");
+        if crate::worker::secret_equals(&secret_id, token)
+            .await
+            .unwrap_or(false)
+        {
+            return (StatusCode::OK, challenge).into_response();
         }
     }
     (StatusCode::FORBIDDEN, "verification failed").into_response()
@@ -1361,17 +1363,34 @@ async fn whatsapp_webhook(
             continue;
         };
         let id = conn["id"].as_str().unwrap_or("");
-        if let Some(app_secret) =
-            crate::connectors::secret_value(id, "appSecret").filter(|s| !s.is_empty())
+        let secret_id = crate::connectors::secret_id(id, "appSecret");
+        let check = match crate::worker::secret_hmac_check(
+            &secret_id,
+            &body.to_string(),
+            sig_header.as_deref(),
+        )
+        .await
         {
-            let expected = format!(
-                "sha256={}",
-                hmac_sha256_hex(app_secret.as_bytes(), body.to_string().as_bytes())
-            );
-            match sig_header.as_deref() {
-                Some(sig) if constant_time_eq(sig, &expected) => {}
-                _ => return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden", "message": "Signature X-Hub-Signature-256 invalide"}))).into_response(),
+            Ok(check) => check,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "worker_unavailable", "message": e})),
+                )
+                    .into_response()
             }
+        };
+        if check.get("present").and_then(|v| v.as_bool()) == Some(true)
+            && check.get("valid").and_then(|v| v.as_bool()) != Some(true)
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "forbidden",
+                    "message": "Signature X-Hub-Signature-256 invalide"
+                })),
+            )
+                .into_response();
         }
         let input = json!({
             "prompt": text,

@@ -214,5 +214,14 @@ l'application arrêtent Chromium.
   `*secret*`, `*password*`, `*auth*`) sont déplacées dans le trousseau système.
 - Clés API, jetons OAuth/webhooks, mots de passe des connecteurs et en-têtes MCP dans
   le trousseau système (repli `secrets.json` 600).
+- **Isolation des connecteurs (0.22.0)** : les connecteurs et leurs secrets
+  (`connector:<id>:<champ>`) sont exécutés dans un worker dédié (`wroom
+  --connector-worker`), joignable par un protocole JSON-lines multiplexé sur
+  stdin/stdout. Le processus principal ne lit jamais les secrets connecteurs : il
+  référence leurs identifiants et demande au worker les opérations (présence,
+  stockage, suppression, test, appels d'outils, polling Telegram, échange OAuth,
+  vérification de jetons webhook et de signatures HMAC). Les fonctions locales
+  d'exécution refusent de s'exécuter hors du contexte worker. Le worker est relancé
+  automatiquement s'il s'arrête et chaque requête a un délai maximal.
 - Approbations et journal d'audit locaux ; aucune télémétrie.
 - Les clés API externes `staff` sont requises pour déclencher l'agent via REST/MCP.

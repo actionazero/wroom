@@ -76,6 +76,10 @@ pub fn get_secret(id: &str) -> Option<String> {
     load_fallback().get(id).cloned().filter(|s| !s.is_empty())
 }
 
+pub fn has_secret(id: &str) -> bool {
+    get_secret(id).map(|s| !s.is_empty()).unwrap_or(false)
+}
+
 pub fn delete_secret(id: &str) {
     if keyring_available() {
         if let Ok(e) = keyring::Entry::new(SERVICE, id) {
