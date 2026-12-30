@@ -51,7 +51,8 @@ async function main() {
       if (await exec("return document.body && document.body.innerText.includes(arguments[0]);", [needle])) return;
       await sleep(400);
     }
-    throw new Error(`Texte introuvable dans la WebView Tauri: ${needle}`);
+    const diag = await exec("return JSON.stringify({title: document.title, url: location.href, text: document.body ? document.body.innerText.slice(0, 600) : 'NO_BODY'});").catch((e) => `diag-error: ${e.message}`);
+    throw new Error(`Texte introuvable dans la WebView Tauri: ${needle} — ${diag}`);
   };
   await waitText("Studio", 40000);
   const title = await exec("return document.title;");
