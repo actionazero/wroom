@@ -38,21 +38,35 @@ jobs:
           tool: tauri-driver
       - name: Run real Tauri WebDriver smoke test
         run: |
-          export XDG_DATA_HOME="$RUNNER_TEMP/wroom-data"
-          export XDG_CONFIG_HOME="$RUNNER_TEMP/wroom-config"
+          export XDG_DATA_HOME="$RUNNER_TEMP/wroom-smoke-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/wroom-smoke-config"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/wroom-smoke-runtime"
+          export WROOM_API_ENABLED=1
+          export WROOM_E2E_APP="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/wroom"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          xvfb-run -a tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$RUNNER_TEMP/tauri-driver-smoke.log" 2>&1 &
+          DRIVER_PID=$!
+          trap 'kill $DRIVER_PID 2>/dev/null || true; pkill -x wroom 2>/dev/null || true' EXIT
+          node desktop/e2e-tauri/smoke.mjs
+      - name: Run interactive Tauri WebDriver E2E with mock LLM
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/wroom-int-data"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/wroom-int-config"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/wroom-int-runtime"
           export WROOM_API_ENABLED=1
           export WROOM_BOOTSTRAP_API_KEY="wsk_e2e_tauri_0123456789"
           export WROOM_E2E_APP="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/wroom"
-          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
-          xvfb-run -a tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$RUNNER_TEMP/tauri-driver.log" 2>&1 &
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          xvfb-run -a tauri-driver --native-driver /usr/bin/WebKitWebDriver > "$RUNNER_TEMP/tauri-driver-interactive.log" 2>&1 &
           DRIVER_PID=$!
-          trap 'kill $DRIVER_PID 2>/dev/null || true' EXIT
-          node desktop/e2e-tauri/smoke.mjs
+          trap 'kill $DRIVER_PID 2>/dev/null || true; pkill -x wroom 2>/dev/null || true' EXIT
           node desktop/e2e-tauri/interactive.mjs
       - name: Upload driver log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: tauri-driver-log
-          path: ${{ runner.temp }}/tauri-driver.log
+          path: ${{ runner.temp }}/tauri-driver-*.log
           if-no-files-found: ignore

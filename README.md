@@ -1,4 +1,4 @@
-# Wroom 0.31.0
+# Wroom 0.31.1
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Correctifs CI 0.31.1** : image Docker multi-arch (copie de `agent-kit` et du logo dans l'étape de build Ubuntu) et workflow Tauri WebDriver séparé en deux sessions isolées (smoke puis interactif avec données/exécution dédiées).
 - **Lot complet 0.31.0** :
   - **Récupération & résilience** : clé de récupération SQLCipher exportable/importable chiffrée par mot de passe (`vault.exportRecovery`/`vault.importRecovery`, écran Diagnostics) ; **réparation automatique** de `agent.db` au démarrage depuis la sauvegarde vérifiée la plus récente (`autoRepair`, commande `agent.backupAutoRepair`, ancienne base conservée dans `backups/unreadable-agent-*.db`) ; sauvegardes limitées aussi en nombre (`backupMaxCount`), points d'ancrage d'audit périodiques signés HMAC (`agent.auditCheckpoint`/`agent.auditCheckpointVerify`) ; audit `audit_add` sérialisé par transaction `BEGIN IMMEDIATE` (chaîne HMAC robuste en concurrence) ; tests de concurrence SQLCipher, réparation, sauvegarde corrompue, fallback fournisseurs et clés ; permissions `workspace.db` en 600.
   - **Workspace** : synchronisation **différentielle** (seuls les fichiers modifiés sont écrits, suppression ciblée, `BEGIN IMMEDIATE`), **historique par fichier** (20 versions, commandes `workspace.files`/`history`/`diff`/`restoreVersion`, UI dans Diagnostics), **résolution de conflits** (version base conservée + copie `.conflict-*`), **quotas** taille fichier/totale (`workspaceMaxFileMb`/`workspaceMaxTotalMb`) avec erreur claire sur `write_file` et compteurs dans Diagnostics.
@@ -140,9 +141,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.31.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.31.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.31.0-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.31.1_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.31.1-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.31.1-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

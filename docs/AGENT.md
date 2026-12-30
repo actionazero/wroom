@@ -282,6 +282,8 @@ l'application arrêtent Chromium.
 - **C2PA signé (0.27.0)** : `provenance.setCertificate` stocke certificat X.509 + clé PEM au
   trousseau ; `sign_manifest_in_place` signe les manifestes (openssl SHA-256) et
   `verify_manifest` vérifie signature + empreinte. `provenance.status/clearCertificate`.
+- **Correctifs CI (0.31.1)** : Docker multi-arch copie `agent-kit` + logo ; E2E Tauri
+  smoke et interactif isolés dans deux étapes/sessions WebDriver distinctes.
 - **Lot complet (0.31.0)** : workspace différentiel avec historique de versions (`workspace.*`),
   conflits préservés, quotas fichier/total (`workspaceMaxFileMb`, `workspaceMaxTotalMb`) ;
   récupération de clés chiffrée (`vault.exportRecovery`/`vault.importRecovery`), réparation

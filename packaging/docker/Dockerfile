@@ -22,7 +22,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
  && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain stable
 WORKDIR /src
+COPY agent-kit /src/agent-kit
 COPY desktop/src-tauri /src/desktop/src-tauri
+COPY desktop/src/renderer/assets/logo.png /src/desktop/src/renderer/assets/logo.png
 COPY --from=frontend /src/desktop/dist /src/desktop/dist
 WORKDIR /src/desktop/src-tauri
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
