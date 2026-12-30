@@ -1777,14 +1777,7 @@ async fn space_share_page(
     let inject = format!(
         "<script>window.wroomSpace={{state:{state},save:function(s){{this.state=s;}}}};</script>"
     );
-    let doc = if html.to_lowercase().contains("</body>") {
-        let idx = html.to_lowercase().rfind("</body>").unwrap_or(html.len());
-        format!("{}{}{}", &html[..idx], inject, &html[idx..])
-    } else if html.to_lowercase().contains("<html") {
-        format!("{html}{inject}")
-    } else {
-        format!("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>html,body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}}</style></head><body>{inject}{html}</body></html>", xml_escape(title))
-    };
+    let doc = inject_space_bridge(html, &inject, &title);
     (
         [
             (
@@ -1798,6 +1791,27 @@ async fn space_share_page(
         doc,
     )
         .into_response()
+}
+
+/// Injects the `window.wroomSpace` bridge before the page's own scripts (shared Space pages).
+fn inject_space_bridge(html: &str, inject: &str, title: &str) -> String {
+    let lower = html.to_lowercase();
+    if let Some(idx) = lower.rfind("</head>") {
+        return format!("{}{}{}", &html[..idx], inject, &html[idx..]);
+    }
+    if let Some(idx) = lower.find("<body") {
+        if let Some(rel) = html[idx..].find('>') {
+            let pos = idx + rel + 1;
+            return format!("{}{}{}", &html[..pos], inject, &html[pos..]);
+        }
+    }
+    if lower.contains("<html") {
+        return format!("{inject}{html}");
+    }
+    format!(
+        "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title>{inject}<style>html,body{{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}}</style></head><body>{html}</body></html>",
+        xml_escape(title)
+    )
 }
 
 fn xml_escape(s: &str) -> String {
@@ -2381,5 +2395,20 @@ mod security_tests {
         assert!(PWA_HTML.contains("/v1/push/key"));
         assert!(PWA_HTML.contains("/v1/agent/approvals"));
         assert!(PWA_SW.contains("notificationclick"));
+    }
+    #[test]
+    fn shared_space_bridge_precedes_page_scripts() {
+        let html = "<!doctype html><html><head><title>X</title></head><body><script>window.wroomSpace.state</script></body></html>";
+        let inject = "<script>window.wroomSpace={state:{}};</script>";
+        let doc = inject_space_bridge(html, inject, "Titre");
+        let bridge_pos = doc.find("window.wroomSpace={state").unwrap();
+        let script_pos = doc.find("window.wroomSpace.state").unwrap();
+        assert!(bridge_pos < script_pos, "{doc}");
+        let bare = "<div>bonjour</div>";
+        let wrapped = inject_space_bridge(bare, inject, "Titre & Co");
+        assert!(wrapped.contains("Titre &amp; Co"));
+        assert!(
+            wrapped.find("window.wroomSpace={state").unwrap() < wrapped.find("bonjour").unwrap()
+        );
     }
 }

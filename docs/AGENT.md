@@ -243,5 +243,9 @@ l'application arrêtent Chromium.
   requête suivante est recontrôlée. Journal d'audit de type `egress` (méthode, hôte, port,
   chemin sans query string ni en-tête, décision, statut, durée) visible dans Activité ;
   état via `egress.status` et `GET /v1/status` (`egress`).
+- **Espaces sandboxés** : le pont `window.wroomSpace` est injecté avant les scripts de
+  l'espace (UI et page partagée `/v1/spaces/share/{token}`) ; le CSP de l'interface autorise
+  les `<script>` inline pour le cadre isolé (`sandbox` sans `allow-same-origin`) tout en
+  bloquant les gestionnaires d'événements inline (`script-src-attr 'none'`).
 - Approbations et journal d'audit locaux ; aucune télémétrie.
 - Les clés API externes `staff` sont requises pour déclencher l'agent via REST/MCP.

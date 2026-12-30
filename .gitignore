@@ -14,3 +14,8 @@ desktop/src-tauri/gen/
 
 # coverage reports
 coverage/
+
+# Playwright E2E
+desktop/test-results/
+desktop/playwright-report/
+desktop/blob-report/

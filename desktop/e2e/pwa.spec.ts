@@ -1,0 +1,111 @@
+import { test, expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+// The PWA is embedded in the Rust API server; serve the exact source HTML through Playwright
+// routing so the real page JavaScript is exercised in Chromium against mocked /v1 endpoints.
+const rustSource = readFileSync(fileURLToPath(new URL("../src-tauri/src/api_server.rs", import.meta.url)), "utf8");
+const pwaMatch = rustSource.match(/const PWA_HTML: &str = r##"([\s\S]*?)"##;/);
+if (!pwaMatch) throw new Error("PWA_HTML introuvable dans api_server.rs");
+const pwaHtml = pwaMatch[1]!;
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+test.describe("PWA mobile", () => {
+  test("connexion, approbation distante, exécution agent et vue navigateur en direct", async ({ page }) => {
+    let approvals = [{ id: "apr_pwa_1", tool: "run_shell", arguments: { command: "ls" } }];
+    const requests: { method: string; url: string; body?: string }[] = [];
+    let runPolls = 0;
+    let allowBody: { allow?: boolean } | null = null;
+
+    await page.route("**/app", (route) =>
+      route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: pwaHtml }),
+    );
+    await page.route("**/app/sw.js", (route) =>
+      route.fulfill({ status: 200, contentType: "application/javascript", body: "self.addEventListener('install',()=>self.skipWaiting());" }),
+    );
+    await page.route("**/app/manifest.webmanifest", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/manifest+json",
+        body: JSON.stringify({ name: "Wroom", short_name: "Wroom", start_url: "/app", display: "standalone" }),
+      }),
+    );
+    await page.route("**/app/icon.png", (route) =>
+      route.fulfill({ status: 200, contentType: "image/png", body: png }),
+    );
+    await page.route("**/v1/**", async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const path = url.pathname;
+      const method = req.method();
+      const body = req.postData();
+      requests.push({ method, url: path + url.search, body: body ?? undefined });
+      const json = (data: unknown) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+
+      if (path === "/v1/agent/approvals" && method === "GET") {
+        return json({ items: approvals });
+      }
+      if (path.startsWith("/v1/agent/approvals/") && method === "POST") {
+        allowBody = JSON.parse(body || "{}");
+        const id = decodeURIComponent(path.split("/").pop() || "");
+        approvals = approvals.filter((a) => a.id !== id);
+        return json({ ok: true });
+      }
+      if (path === "/v1/agent/runs" && method === "POST") {
+        return json({ runId: "run_pwa_1", sessionId: "ses_pwa_1" });
+      }
+      if (path === "/v1/agent/runs" && method === "GET") {
+        return json({ items: [] });
+      }
+      if (path === "/v1/agent/runs/run_pwa_1" && method === "GET") {
+        runPolls += 1;
+        const completed = runPolls >= 2;
+        return json({
+          run: completed
+            ? { id: "run_pwa_1", status: "completed", result: "Réponse PWA prête." }
+            : { id: "run_pwa_1", status: "running" },
+          messages: [],
+        });
+      }
+      if (path === "/v1/browser/screenshot") {
+        return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      }
+      if (path === "/v1/push/key") {
+        return json({ publicKey: "AAAA" });
+      }
+      return json({});
+    });
+
+    await page.goto("http://127.0.0.1:4173/app");
+    await expect(page.locator("#auth")).toBeVisible();
+    await page.locator("#key").fill("wsk_e2e_test_key");
+    await page.locator("#loginBtn").click();
+    await expect(page.locator("#main")).toBeVisible();
+
+    // Approbation distante (agent) : carte visible puis résolution.
+    await expect(page.getByText("Approbation requise — run_shell")).toBeVisible({ timeout: 8000 });
+    await page.getByRole("button", { name: "Autoriser" }).click();
+    await expect.poll(() => allowBody?.allow).toBe(true);
+    await expect(page.getByText("Approbation requise — run_shell")).toHaveCount(0);
+
+    // Exécution agent : POST /v1/agent/runs puis polling jusqu'à completed.
+    await page.locator("#prompt").fill("Bonjour PWA");
+    await page.locator("#sendBtn").click();
+    await expect(page.getByText("Bonjour PWA")).toBeVisible();
+    await expect(page.getByText("Réponse PWA prête.")).toBeVisible({ timeout: 15000 });
+    expect(
+      requests.some((r) => r.method === "POST" && r.url === "/v1/agent/runs" && r.body?.includes("Bonjour PWA")),
+    ).toBe(true);
+
+    // Vue navigateur en direct : capture PNG chargée en blob.
+    await page.getByRole("button", { name: "📺" }).click();
+    await expect(page.locator("#browserView")).toBeVisible();
+    await expect(page.locator("#browserShot")).toHaveAttribute("src", /^blob:/, { timeout: 8000 });
+    await expect(page.locator("#browserMsg")).toContainText("mise à jour");
+    expect(requests.some((r) => r.url === "/v1/browser/screenshot")).toBe(true);
+  });
+});

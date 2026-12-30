@@ -1015,4 +1015,31 @@ mod tests {
         assert!(egress_proxy_args(None).is_empty());
         assert!(egress_proxy_args(Some("  ")).is_empty());
     }
+    #[tokio::test]
+    async fn downloads_quarantine_dangerous_extensions_and_list_safe_files() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-browser-downloads-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let dir = base.join("downloads");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("setup.exe"), b"mz").unwrap();
+        std::fs::write(dir.join("photo.png"), b"png").unwrap();
+        std::fs::write(dir.join("partial.crdownload"), b"x").unwrap();
+        let res = downloads(&base).await.unwrap();
+        assert_eq!(res["quarantined"], 1);
+        let items = res["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items
+            .iter()
+            .any(|i| i["name"] == "setup.exe" && i["quarantined"] == true));
+        assert!(items
+            .iter()
+            .any(|i| i["name"] == "photo.png" && i["quarantined"] == false));
+        assert!(dir.join("quarantine").join("setup.exe").is_file());
+        assert!(dir.join("photo.png").is_file());
+        assert!(!dir.join("setup.exe").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

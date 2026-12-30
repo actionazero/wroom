@@ -1,0 +1,676 @@
+import type { Page } from "@playwright/test";
+
+/**
+ * Deterministic in-memory Tauri bridge for Playwright E2E tests.
+ * The real renderer bundle, React components, i18n and routing run in Chromium; only the
+ * `muse_cmd` boundary is replaced by this mock (injected before the bundle starts).
+ */
+
+export interface MockOptions {
+  route?: string;
+  connectors?: Record<string, unknown>[];
+  spaces?: Record<string, unknown>[];
+  audit?: Record<string, unknown>[];
+  backups?: Record<string, unknown>[];
+  sessions?: Record<string, unknown>[];
+  messages?: Record<string, Record<string, unknown>[]>;
+  runs?: Record<string, Record<string, unknown>[]>;
+  browserStatus?: Record<string, unknown>;
+  voiceStatus?: Record<string, unknown>;
+  serviceStatus?: Record<string, unknown>;
+}
+
+const SETTINGS = {
+  onboardingStep: 4,
+  riskAccepted: true,
+  libraryDir: "/home/test/Pictures/Wroom",
+  perAccountConcurrency: 1,
+  globalConcurrency: 2,
+  preSubmitRetries: 2,
+  notifications: false,
+  launchAtLogin: false,
+  displayMode: "auto",
+  lastRoute: "/studio",
+  closeToTrayExplained: true,
+  apiEnabled: true,
+  apiPort: 47821,
+  apiAccess: "local",
+  apiNamedHost: "",
+  apiDomainEnabled: false,
+  apiDomainHost: "",
+  apiDomainProxy: "managed",
+  extendMaxSteps: 6,
+  bridgeHttpEnabled: true,
+  concurrencyUiPages: 2,
+  language: "fr",
+  updateCheck: false,
+  computerEnabled: false,
+  computerScope: "ask",
+};
+
+const CONNECTOR_KINDS = [
+  {
+    kind: "webhook",
+    label: "Webhook",
+    description: "Poster un message vers un webhook (n8n, Make, Zapier…).",
+    fields: [
+      { name: "url", label: "URL du webhook", required: true, type: "text" },
+      { name: "secret", label: "Secret (optionnel)", secret: true, type: "text" },
+    ],
+  },
+  {
+    kind: "telegram",
+    label: "Telegram",
+    description: "Bot Telegram (BotFather).",
+    fields: [
+      { name: "token", label: "Jeton du bot", secret: true, required: true },
+      { name: "chatId", label: "Chat ID par défaut" },
+    ],
+  },
+];
+
+const AGENT_SETTINGS = {
+  maxSteps: 30,
+  heartbeatEnabled: false,
+  heartbeatIntervalMin: 60,
+  heartbeatQuietStart: "22:00",
+  heartbeatQuietEnd: "08:00",
+  searxUrl: "",
+  embeddingModel: "nomic-embed-text",
+  voiceModelPath: "",
+  voicePiperModel: "",
+  voiceLang: "fr",
+  voiceRate: "1.0",
+  voiceName: "",
+  browserPort: 9333,
+  allowUnsandboxed: false,
+  allowPrivateNetwork: false,
+  retentionDays: 90,
+  memoryReflection: true,
+  maxTokensPerRun: 120000,
+  contextCompaction: true,
+  contextMaxTokens: 24000,
+  utilityModel: "",
+  purchaseGuard: true,
+  blockedDomains: "",
+  egressAllowedDomains: "",
+  egressBlockedMethods: "",
+  egressProxyUrl: "http://127.0.0.1:39833",
+  egressProxyRunning: true,
+  assistantName: "Wroom",
+  assistantPersonality: "",
+  notifyPush: true,
+  notifyTelegram: false,
+  notifyWhatsapp: false,
+  reasoningEffort: "auto",
+  autoBackup: true,
+  backupIntervalHours: 24,
+  backupRetentionDays: 14,
+  backupHasPassphrase: false,
+  inboundWebhookSecret: "whsec_e2e_test",
+};
+
+function buildOptions(opts: MockOptions) {
+  const route = opts.route ?? "/studio";
+  const now = Date.now();
+  return {
+    route,
+    snapshot: {
+      accounts: [],
+      proxies: [],
+      batches: [],
+      settings: { ...SETTINGS, lastRoute: route },
+      engine: {
+        connected: true,
+        uiChangedKinds: [],
+        vibesUiChanged: false,
+        diskFreeBytes: 100 * 1024 * 1024 * 1024,
+        diskState: "ok",
+        gpuCompositing: true,
+        osTransparency: true,
+        osReducedMotion: false,
+        version: "0.24.0",
+        secretStore: { level: "os", backend: "gnome_libsecret", unreadable: 0 },
+      },
+      capabilities: {
+        "image.text": true,
+        "image.reference": true,
+        "video.text": true,
+        "video.reference": true,
+        "chat.text": true,
+        "muse.video.extend": true,
+        "vibes.video.text": false,
+        "vibes.video.reference": false,
+        "vibes.video.extend": false,
+      },
+      counts: { unfinished: 0, review: 0, failedUnseen: 0 },
+      chains: [],
+      recovered: null,
+      rev: 1,
+      providers: [
+        {
+          id: "ollama",
+          kind: "ollama",
+          label: "Ollama (local)",
+          baseUrl: "http://127.0.0.1:11434",
+          hasKey: false,
+          keyHint: null,
+          chatModel: "gemma4:e2b",
+          imageModel: "",
+          videoModel: "",
+          availableModels: ["gemma4:e2b"],
+          enabled: true,
+          state: "ready",
+          lastCheckAt: now,
+          lastError: null,
+          latencyMs: 12,
+          rev: 1,
+        },
+      ],
+      employees: [],
+      api: {
+        enabled: true,
+        port: 47821,
+        access: "local",
+        listening: true,
+        localUrl: "http://127.0.0.1:47821/v1",
+        lanUrls: [],
+        error: null,
+        suggestedPort: null,
+        namedHost: "",
+        tunnel: { state: "off", progress: null, url: null, error: null, since: null, attempt: 0, hasToken: false },
+        domain: { enabled: false, host: "", state: "off", steps: [], error: null },
+        urls: [],
+        keys: [],
+        oauth: { clients: [], pending: [] },
+      },
+    },
+    connectors: opts.connectors ?? [],
+    spaces: opts.spaces ?? [],
+    audit: opts.audit ?? [],
+    backups: opts.backups ?? [],
+    sessions: opts.sessions ?? [],
+    messages: opts.messages ?? {},
+    runs: opts.runs ?? {},
+    jobs: [] as Record<string, unknown>[],
+    tools: [
+      { name: "web_fetch", description: "Lire une page web", policy: "allow" },
+      { name: "run_shell", description: "Exécuter une commande", policy: "ask" },
+    ],
+    skills: [] as Record<string, unknown>[],
+    memories: [] as Record<string, unknown>[],
+    mcpServers: [] as Record<string, unknown>[],
+    connectorKinds: CONNECTOR_KINDS,
+    agentSettings: { ...AGENT_SETTINGS },
+    browserStatus: opts.browserStatus ?? {
+      running: false,
+      paused: false,
+      visible: false,
+      port: 9333,
+      binary: "chromium",
+      browser: null,
+      url: null,
+      title: null,
+      hasChromium: true,
+    },
+    voiceStatus: opts.voiceStatus ?? {
+      whisperBinary: "whisper-cli",
+      ttsBinary: "espeak-ng",
+      recorderBinary: "pw-record",
+      piperBinary: null,
+      piperModel: null,
+      canSpeakPiper: false,
+      canSpeak: true,
+      canRecord: true,
+      canTranscribe: true,
+      modelPath: "/models/ggml-base.bin",
+      defaultModelPath: "/models/ggml-base.bin",
+      bargeInAvailable: true,
+    },
+    serviceStatus: opts.serviceStatus ?? {
+      installed: true,
+      enabled: true,
+      active: true,
+      state: "active",
+      enabledState: "enabled",
+      unitPath: "/home/test/.config/systemd/user/wroom.service",
+      background: true,
+    },
+    tunnelStatus: { running: false, url: "", kind: "", note: "", hasCloudflared: true, hasTailscale: false },
+    spacesState: {},
+  };
+}
+
+export type E2EStateOptions = ReturnType<typeof buildOptions>;
+
+export async function installMock(page: Page, opts: MockOptions = {}): Promise<void> {
+  const options = buildOptions(opts);
+  await page.addInitScript((initial) => {
+    type Any = any;
+    const w = window as Any;
+    // Keep a mutable copy; test code can inspect/mutate it via window.__WROOM_E2E__.state.
+    const state: Any = JSON.parse(JSON.stringify(initial));
+    const calls: Any[] = [];
+    const listeners = new Set<(batch: Any[]) => void>();
+    let seq = 1;
+    const ok = (data: Any) => ({ ok: true, data });
+    const fail = (error: string) => ({ ok: false, error });
+    const clone = (v: Any) => JSON.parse(JSON.stringify(v));
+
+    function baseSettings() {
+      return { ...state.agentSettings };
+    }
+
+    function newJob(input: Any) {
+      const now = Date.now();
+      return {
+        id: `job_e2e_${seq++}`,
+        batchId: null,
+        kind: input.kind ?? "image",
+        mode: input.mode ?? "text",
+        prompt: input.prompt ?? "",
+        referenceIds: input.referenceIds ?? [],
+        accountPref: input.accountPref ?? "",
+        accountId: null,
+        state: "queued",
+        stateUntil: null,
+        priority: 0,
+        attemptNo: 0,
+        downloadAttempts: 0,
+        errorClass: null,
+        errorMessage: null,
+        remoteRef: null,
+        submitIntentAt: null,
+        acceptedAt: null,
+        clientRequestId: input.clientRequestId ?? null,
+        apiKeyId: null,
+        site: "muse",
+        operation: "generate",
+        boundAccountId: null,
+        sourceAssetId: null,
+        chainId: null,
+        stepIndex: null,
+        extendMode: null,
+        directive: null,
+        execPath: null,
+        resultText: null,
+        resultTextTruncated: false,
+        outputsTruncated: false,
+        conversationId: null,
+        createdAt: now,
+        updatedAt: now,
+        startedAt: null,
+        completedAt: null,
+        seq: seq++,
+        rev: 1,
+      };
+    }
+
+    function handle(command: string, input: Any): Any {
+      const inp = input ?? {};
+      switch (command) {
+        case "app.snapshot":
+          return ok(clone(state.snapshot));
+        case "app.setRoute":
+          state.snapshot.settings.lastRoute = inp.route ?? "/studio";
+          return ok({});
+        case "app.markReady":
+          return ok({});
+        case "job.query":
+          return ok({ items: clone(state.jobs), nextCursor: null, total: state.jobs.length });
+        case "job.create": {
+          const job = newJob(inp);
+          state.jobs.push(job);
+          emit("job", job);
+          return ok([job.id]);
+        }
+        case "job.get":
+          return ok({ job: state.jobs.find((j: Any) => j.id === inp.jobId) ?? null, attempts: [], events: [] });
+        case "job.cancel":
+          return ok({ cancelled: true });
+        case "agent.sessions":
+          return ok({ items: clone(state.sessions) });
+        case "agent.session": {
+          const id = inp.sessionId;
+          const session = state.sessions.find((s: Any) => s.id === id) ?? { id, title: "Session", kind: "main", createdAt: Date.now(), updatedAt: Date.now() };
+          return ok(clone({ session, messages: state.messages[id] ?? [], runs: state.runs[id] ?? [] }));
+        }
+        case "agent.start": {
+          let sid = inp.sessionId;
+          if (!sid) {
+            sid = `ses_e2e_${seq++}`;
+            state.sessions.unshift({ id: sid, title: String(inp.prompt ?? "Session").slice(0, 40), kind: "main", createdAt: Date.now(), updatedAt: Date.now() });
+          }
+          const rid = `run_e2e_${seq++}`;
+          const result = `Réponse de test : ${inp.prompt ?? ""}`;
+          const messages = state.messages[sid] ?? [];
+          messages.push({ id: seq++, role: "user", content: inp.prompt ?? "", createdAt: Date.now() });
+          messages.push({ id: seq++, role: "assistant", content: result, createdAt: Date.now() });
+          state.messages[sid] = messages;
+          const runs = state.runs[sid] ?? [];
+          runs.unshift({ id: rid, sessionId: sid, status: "completed", result, goal: inp.prompt ?? "", steps: 1, tokens: 10, createdAt: Date.now(), endedAt: Date.now() });
+          state.runs[sid] = runs;
+          return ok({ runId: rid, sessionId: sid });
+        }
+        case "agent.settings":
+          return ok(baseSettings());
+        case "agent.settingsSet": {
+          state.agentSettings[inp.key] = inp.value;
+          return ok(baseSettings());
+        }
+        case "agent.rotateWebhookSecret":
+          state.agentSettings.inboundWebhookSecret = `whsec_${seq++}`;
+          return ok({});
+        case "agent.tools":
+          return ok({ items: clone(state.tools) });
+        case "agent.policySet": {
+          const tool = state.tools.find((t: Any) => t.name === inp.tool);
+          if (tool) tool.policy = inp.policy;
+          return ok({ ok: true });
+        }
+        case "agent.grantTool":
+          return ok({ granted: true, tool: inp.tool, scope: inp.scope, expiresAt: null });
+        case "agent.audit":
+          return ok({ items: clone(state.audit) });
+        case "agent.auditExport":
+          return ok({ path: "/home/test/.local/share/wroom/audit.csv", count: state.audit.length });
+        case "agent.auditDelete": {
+          const before = state.audit.length;
+          state.audit = state.audit.filter((a: Any) => a.id !== inp.id);
+          return ok({ deleted: state.audit.length < before });
+        }
+        case "agent.auditDeleteMany": {
+          const ids = new Set(inp.ids ?? []);
+          const before = state.audit.length;
+          state.audit = state.audit.filter((a: Any) => !ids.has(a.id));
+          return ok({ deleted: before - state.audit.length });
+        }
+        case "agent.auditClear": {
+          const n = state.audit.length;
+          state.audit = [];
+          return ok({ deleted: n });
+        }
+        case "agent.selfTest":
+          return ok({
+            ok: true,
+            items: [
+              { name: "base_de_donnees", ok: true, detail: "SQLite accessible", critical: true },
+              { name: "proxy_egress_local", ok: true, detail: "Proxy egress local actif", critical: false },
+            ],
+          });
+        case "agent.backup":
+          return ok({ path: "/home/test/.local/share/wroom/agent.db.bak", bytes: 4096 });
+        case "agent.backupList":
+          return ok({ items: clone(state.backups) });
+        case "agent.backupCreate": {
+          const name = `wroom-backup-e2e-${seq++}.zip`;
+          const backup = { name, bytes: 2048, modifiedAt: Date.now(), encrypted: !!state.agentSettings.backupHasPassphrase };
+          state.backups.unshift(backup);
+          return ok({ backup });
+        }
+        case "agent.backupRestore":
+          return ok({ message: "Restauration préparée (appliquée au prochain démarrage)." });
+        case "agent.setBackupPassphrase":
+          state.agentSettings.backupHasPassphrase = !!String(inp.passphrase ?? "").trim();
+          return ok({ ok: true });
+        case "connector.kinds":
+          return ok({ items: clone(state.connectorKinds) });
+        case "connector.list":
+          return ok({ items: clone(state.connectors) });
+        case "connector.save": {
+          const existing = state.connectors.find((c: Any) => c.id === inp.id);
+          if (existing) {
+            Object.assign(existing, {
+              label: inp.label ?? existing.label,
+              config: inp.config ?? existing.config,
+              enabled: inp.enabled ?? existing.enabled,
+            });
+            if (inp.secrets) {
+              const set = new Set(existing.secretsSet ?? []);
+              Object.keys(inp.secrets).forEach((k) => set.add(k));
+              existing.secretsSet = Array.from(set);
+            }
+            return ok({ connector: clone(existing) });
+          }
+          const connector = {
+            id: `con_e2e_${seq++}`,
+            kind: inp.kind,
+            label: inp.label ?? inp.kind,
+            config: inp.config ?? {},
+            enabled: inp.enabled ?? true,
+            secretsSet: Object.keys(inp.secrets ?? {}),
+            lastCheck: null,
+            lastError: null,
+          };
+          state.connectors.push(connector);
+          return ok({ connector: clone(connector) });
+        }
+        case "connector.remove":
+          state.connectors = state.connectors.filter((c: Any) => c.id !== inp.id);
+          return ok({ deleted: true });
+        case "connector.test": {
+          const c = state.connectors.find((x: Any) => x.id === inp.id);
+          if (c) c.lastCheck = Date.now();
+          return ok({ ok: true, message: "Test réussi (mock)" });
+        }
+        case "connector.openApiImport":
+          return ok({ baseUrl: "https://api.example.test", toolsJson: "[]", count: 1 });
+        case "mcpServer.list":
+          return ok({ items: clone(state.mcpServers) });
+        case "mcpServer.save": {
+          const id = inp.id || `mcp_e2e_${seq++}`;
+          const existing = state.mcpServers.find((m: Any) => m.id === id);
+          const server = { id, label: inp.label, transport: inp.transport, url: inp.url ?? null, command: inp.command ?? null, args: inp.args ?? [], env: inp.env ?? {}, enabled: inp.enabled ?? true, hasHeaders: !!inp.headers && Object.keys(inp.headers).length > 0, toolCount: 0, status: "ok" };
+          if (existing) Object.assign(existing, server);
+          else state.mcpServers.push(server);
+          return ok({ id, tools: 0 });
+        }
+        case "mcpServer.remove":
+          state.mcpServers = state.mcpServers.filter((m: Any) => m.id !== inp.id);
+          return ok({});
+        case "mcpServer.toggle":
+        case "mcpServer.refresh":
+          return ok({});
+        case "skill.list":
+          return ok({ items: clone(state.skills) });
+        case "skill.save": {
+          const id = `skill_e2e_${seq++}`;
+          state.skills.push({ id, name: inp.name, description: inp.description ?? "", language: inp.language ?? "python", createdAt: Date.now() });
+          return ok({ id });
+        }
+        case "skill.delete":
+          return ok({});
+        case "memory.list":
+          return ok({ items: clone(state.memories) });
+        case "memory.add": {
+          const item = { id: seq++, text: inp.text, tags: inp.tags ?? "", ts: Date.now(), embedded: true };
+          state.memories.push(item);
+          return ok({ item });
+        }
+        case "memory.update": {
+          const m = state.memories.find((x: Any) => x.id === inp.id);
+          if (m) Object.assign(m, { text: inp.text, tags: inp.tags });
+          return ok({});
+        }
+        case "memory.delete":
+          state.memories = state.memories.filter((m: Any) => m.id !== inp.id);
+          return ok({});
+        case "space.list":
+          return ok({ items: clone(state.spaces.map((s: Any) => ({ id: s.id, title: s.title, description: s.description, icon: s.icon, updatedAt: s.updatedAt, createdAt: s.createdAt, shareToken: s.shareToken ?? null, editToken: s.editToken ?? null, refreshMinutes: s.refreshMinutes ?? 0, lastRefreshAt: s.lastRefreshAt ?? null }))) });
+        case "space.get": {
+          const s = state.spaces.find((x: Any) => x.id === inp.id);
+          return s ? ok({ space: clone(s) }) : fail("Espace introuvable.");
+        }
+        case "space.save": {
+          const existing = state.spaces.find((s: Any) => s.id === inp.id);
+          if (existing) {
+            Object.assign(existing, { title: inp.title, description: inp.description ?? "", icon: inp.icon ?? "📊", html: inp.html ?? existing.html, updatedAt: Date.now() });
+            return ok({ space: clone(existing) });
+          }
+          const space = {
+            id: `spc_e2e_${seq++}`,
+            title: inp.title,
+            description: inp.description ?? "",
+            icon: inp.icon ?? "📊",
+            html: inp.html ?? "",
+            state: {},
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            shareToken: null,
+            editToken: null,
+            refreshMinutes: 0,
+            lastRefreshAt: null,
+          };
+          state.spaces.unshift(space);
+          return ok({ space: clone(space) });
+        }
+        case "space.share": {
+          const s = state.spaces.find((x: Any) => x.id === inp.id);
+          if (!s) return fail("Espace introuvable.");
+          s.shareToken = s.shareToken || `shr_e2e_${seq++}`;
+          if (inp.editable) s.editToken = s.editToken || `edit_e2e_${seq++}`;
+          return ok({ token: s.shareToken, editToken: s.editToken ?? null, path: `/v1/spaces/share/${s.shareToken}` });
+        }
+        case "space.unshare": {
+          const s = state.spaces.find((x: Any) => x.id === inp.id);
+          if (s) { s.shareToken = null; s.editToken = null; }
+          return ok({ ok: true });
+        }
+        case "space.refreshNow":
+          return ok({ ok: true });
+        case "space.setRefresh": {
+          const s = state.spaces.find((x: Any) => x.id === inp.id);
+          if (s) s.refreshMinutes = inp.minutes ?? 0;
+          return ok({ ok: true });
+        }
+        case "space.setState": {
+          const s = state.spaces.find((x: Any) => x.id === inp.id);
+          if (s) s.state = inp.state ?? {};
+          return ok({ ok: true });
+        }
+        case "space.versions":
+          return ok({ items: [{ id: 1, title: "Version précédente", author: "user", createdAt: Date.now() - 60000, bytes: 1234 }] });
+        case "space.restoreVersion":
+          return ok({ ok: true });
+        case "space.delete":
+          state.spaces = state.spaces.filter((s: Any) => s.id !== inp.id);
+          return ok({ deleted: true });
+        case "browser.status":
+          return ok(clone(state.browserStatus));
+        case "browser.start": {
+          state.browserStatus.running = true;
+          if (inp.visible) state.browserStatus.visible = true;
+          if (inp.url) state.browserStatus.url = inp.url;
+          return ok({ running: true, port: 9333, visible: !!state.browserStatus.visible });
+        }
+        case "browser.stop":
+          state.browserStatus.running = false;
+          state.browserStatus.paused = false;
+          return ok({ stopped: true });
+        case "browser.pause":
+          state.browserStatus.paused = true;
+          return ok({ paused: true });
+        case "browser.resume":
+          state.browserStatus.paused = false;
+          return ok({ paused: false });
+        case "browser.open":
+          state.browserStatus.url = inp.url;
+          return ok({ ok: true });
+        case "voice.status":
+          return ok(clone(state.voiceStatus));
+        case "voice.speak":
+          return ok({ message: "Texte lu à voix haute.", interrupted: false, userText: null, bargeInAvailable: true, sentences: 2 });
+        case "voice.stopSpeak":
+          return ok({ stopped: true });
+        case "voice.downloadModel":
+        case "voice.downloadPiper":
+        case "voice.recordStart":
+        case "voice.recordStop":
+        case "voice.recordCancel":
+          return ok({});
+        case "agent.serviceStatus":
+          return ok(clone(state.serviceStatus));
+        case "agent.serviceInstall":
+        case "agent.serviceUninstall":
+          state.serviceStatus.installed = command === "agent.serviceInstall";
+          return ok({ message: command === "agent.serviceInstall" ? "Service activé" : "Service désactivé", status: clone(state.serviceStatus) });
+        case "tunnel.status":
+          return ok(clone(state.tunnelStatus));
+        case "tunnel.start":
+          state.tunnelStatus.running = true;
+          state.tunnelStatus.url = "https://e2e.trycloudflare.com";
+          return ok(clone(state.tunnelStatus));
+        case "tunnel.stop":
+          state.tunnelStatus.running = false;
+          return ok({ running: false });
+        case "computer.preview":
+          return ok({ dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" });
+        case "computer.resolveApproval":
+        case "agent.resolveApproval":
+          return ok({ resolved: true });
+        case "settings.set":
+          return ok(clone(state.snapshot));
+        default:
+          return ok({});
+      }
+    }
+
+    function emit(type: string, payload: Any) {
+      for (const cb of listeners) cb([{ type, payload, rev: 0 }]);
+    }
+
+    const bridge = {
+      invoke: (command: string, input?: Any) => {
+        calls.push({ command, input: input ?? {} });
+        try {
+          return Promise.resolve(handle(command, input));
+        } catch (e) {
+          return Promise.resolve(fail(e instanceof Error ? e.message : String(e)));
+        }
+      },
+      onEvents: (cb: (batch: Any[]) => void) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      pathForFile: () => "",
+      platform: "linux",
+    };
+    w.__WROOM_E2E_BRIDGE__ = bridge;
+    w.__WROOM_E2E__ = { state, calls, emit, handle };
+    // The renderer treats a 1.5 s heartbeat gap as a lost engine connection.
+    setInterval(() => emit("heartbeat", null), 400);
+  }, options);
+}
+
+export async function calls(page: Page): Promise<{ command: string; input: Record<string, unknown> }[]> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __WROOM_E2E__?: { calls: { command: string; input: Record<string, unknown> }[] } };
+    return w.__WROOM_E2E__?.calls ?? [];
+  });
+}
+
+export async function clearCalls(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __WROOM_E2E__?: { calls: unknown[] } };
+    if (w.__WROOM_E2E__) w.__WROOM_E2E__.calls.length = 0;
+  });
+}
+
+export async function emitted(page: Page, type: string, payload: unknown): Promise<void> {
+  await page.evaluate(({ type, payload }) => {
+    const w = window as unknown as { __WROOM_E2E__?: { emit: (t: string, p: unknown) => void } };
+    w.__WROOM_E2E__?.emit(type, payload);
+  }, { type, payload });
+}
+
+export async function setState(page: Page, patch: Record<string, unknown>): Promise<void> {
+  await page.evaluate((patch) => {
+    const w = window as unknown as { __WROOM_E2E__?: { state: Record<string, unknown> } };
+    if (w.__WROOM_E2E__) Object.assign(w.__WROOM_E2E__.state, patch);
+  }, patch);
+}
+
+export async function lastCall(page: Page, command: string): Promise<{ command: string; input: Record<string, unknown> } | undefined> {
+  const all = await calls(page);
+  return [...all].reverse().find((c) => c.command === command);
+}

@@ -45,10 +45,12 @@ render();
 
 function buildDoc(html: string, state: Record<string, unknown>): string {
   const safeState = JSON.stringify(state ?? {}).replace(/</g, "\\u003c");
-  const bridge = `<script>(function(){window.wroomSpace={state:${safeState},save:function(s){this.state=s;try{parent.postMessage({type:'wroom-space-save',state:s},'*')}catch(e){}}};window.addEventListener('message',function(e){if(e.data&&e.data.type==='wroom-space-state'){window.wroomSpace.state=e.data.state;if(typeof window.wroomSpace.onState==='function')window.wroomSpace.onState(e.data.state);}}});})();</script>`;
-  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${bridge}</body>`);
-  if (/<html/i.test(html)) return html + bridge;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}</style></head><body>${bridge}${html}</body></html>`;
+  const bridge = `<script>(function(){window.wroomSpace={state:${safeState},save:function(s){this.state=s;try{parent.postMessage({type:'wroom-space-save',state:s},'*')}catch(e){}}};window.addEventListener('message',function(e){if(e.data&&e.data.type==='wroom-space-state'){window.wroomSpace.state=e.data.state;if(typeof window.wroomSpace.onState==='function')window.wroomSpace.onState(e.data.state);}});})();</script>`;
+  // The bridge must exist before the space's own scripts run (default tracker script reads window.wroomSpace).
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${bridge}</head>`);
+  if (/<body[^>]*>/i.test(html)) return html.replace(/<body[^>]*>/i, (m) => `${m}${bridge}`);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => `${m}${bridge}`);
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${bridge}<style>html,body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}</style></head><body>${html}</body></html>`;
 }
 
 interface SpaceForm {
