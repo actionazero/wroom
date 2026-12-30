@@ -18,3 +18,24 @@ Ce kit permet d'héberger Wroom sur un serveur Linux (VPS/VM) accessible à dist
 - Ne jamais exposer le port 47821 en clair sur Internet sans tunnel TLS.
 - L'API utilise des clés `wsk_…` hachées SHA-256 et un rate-limit ; révoquez toute clé inutilisée.
 - Les secrets restent dans le trousseau du serveur (ou `secrets.json` 600 en repli).
+
+
+## Docker (image headless)
+```bash
+docker compose -f packaging/docker/docker-compose.yml up -d --build
+```
+Le conteneur lance Wroom `--background` sous Xvfb, expose l'API/PWA sur `127.0.0.1:47821`
+(volume `wroom-data` monté sur `/data`). Variables prises en charge au démarrage :
+`WROOM_API_ENABLED=1`, `WROOM_API_PORT`, `WROOM_API_ACCESS=lan`, et
+`WROOM_BOOTSTRAP_API_KEY=wsk_…` pour créer une clé staff initiale (hachée SHA-256 dans l'état).
+
+## Mises à jour automatiques
+```bash
+sudo install -m755 packaging/remote/auto-update.sh /usr/local/bin/wroom-auto-update.sh
+sudo cp packaging/remote/systemd/wroom-update.service /etc/systemd/system/
+sudo cp packaging/remote/systemd/wroom-update.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now wroom-update.timer
+```
+Le script interroge le manifeste (GitHub Releases ou `WROOM_UPDATE_MANIFEST_URL`), télécharge le
+paquet `.pkg.tar.zst`, vérifie son SHA-256, l'installe et redémarre le service. `--check-only`
+permet un test sans installation.

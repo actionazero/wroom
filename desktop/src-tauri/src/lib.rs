@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 mod agent;
 mod agent_db;
 mod agent_llm;
@@ -12,15 +13,19 @@ mod egress;
 mod engine;
 mod jobs;
 mod mcp_client;
+mod media;
 mod models;
 mod net_guard;
+mod provenance;
 mod push;
 mod sandbox;
 mod secrets;
 mod staff;
 mod store;
+mod stream;
 mod tunnel;
 mod update;
+mod vault;
 mod voice;
 mod worker;
 
@@ -353,6 +358,9 @@ pub fn run() {
             #[cfg(unix)]
             spawn_ipc_listener(app.handle().clone());
             let paths = AppPaths::detect();
+            if let Err(e) = vault::unlock(&paths.data_dir) {
+                eprintln!("Coffre au repos : {e}");
+            }
             let state = AppState::load(paths);
             app.manage(state);
             let dd = app.state::<AppState>().paths.data_dir.clone();
@@ -398,11 +406,15 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building Wroom")
-        .run(|_app, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 browser::stop_now();
                 tunnel::stop_now();
                 voice::stop_now();
+                let data_dir = app.state::<AppState>().paths.data_dir.clone();
+                if let Err(e) = vault::lock(&data_dir) {
+                    eprintln!("Coffre au repos : {e}");
+                }
             }
         });
 }

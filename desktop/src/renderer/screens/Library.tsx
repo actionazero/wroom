@@ -1,11 +1,11 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, ArrowRightToLine, ChevronLeft, ChevronRight, Copy, ExternalLink, Film, FolderOpen, Heart, Image as ImageIcon, Images, Layers, Play, RefreshCw, Search, Trash2, Wand2, X } from "lucide-react";
+import { AlertTriangle, ArrowRightToLine, ChevronLeft, ChevronRight, Copy, ExternalLink, Film, FolderOpen, Heart, Image as ImageIcon, Images, Layers, Play, RefreshCw, Scissors, Search, ShieldCheck, Trash2, Wand2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes, formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
 import type { Asset, Batch, JobKind, Page } from "@shared/types";
-import { Confirm, Menu, useLayer, useOverlayPresence } from "../components/Overlay";
+import { Confirm, Dialog, Menu, useLayer, useOverlayPresence } from "../components/Overlay";
 import { Button, Empty, IconButton, SectionTitle, SitePill, Spinner } from "../components/ui";
 import { act, call } from "../lib/api";
 import { useDebounced, useFocusTrap, useHotkey, useWindowWidth } from "../lib/hooks";
@@ -313,6 +313,13 @@ export function Lightbox() {
   const [asset, setAsset] = useState<Asset | null>(null);
   const [broken, setBroken] = useState(false);
   const [confirmTrash, setConfirmTrash] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [startS, setStartS] = useState(0);
+  const [endS, setEndS] = useState(5);
+  const [frameAt, setFrameAt] = useState(1);
+  const [busyEdit, setBusyEdit] = useState(false);
+  const [provOpen, setProvOpen] = useState(false);
+  const [prov, setProv] = useState<{ manifest?: unknown; verified?: boolean; signed?: boolean; sidecarPath?: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const ref = useFocusTrap(!!lb);
   const isTop = useLayer(!!lb);
@@ -330,8 +337,60 @@ export function Lightbox() {
   useEffect(() => {
     if (!lb) return;
     setBroken(false);
+    setEditOpen(false);
+    setProvOpen(false);
+    setProv(null);
     void call<Asset | null>("library.get", { assetId: lb.assetId }, { quiet: true }).then(setAsset, () => setAsset(null));
   }, [lb]);
+  const openVideoEditor = () => {
+    if (!asset) return;
+    setStartS(0);
+    setEndS(Math.max(1, Math.round(((asset.durationMs ?? 5000) / 1000) * 10) / 10));
+    setFrameAt(Math.min(1, Math.max(0, ((asset.durationMs ?? 5000) / 1000) / 2)));
+    setEditOpen(true);
+  };
+  const followDerived = (derived: Asset | undefined) => {
+    if (!derived || !lb) return;
+    setState({ lightbox: { assetId: derived.id, ids: [...lb.ids, derived.id] } });
+  };
+  const runTrim = async () => {
+    if (!asset || busyEdit) return;
+    setBusyEdit(true);
+    try {
+      const r = await call<{ asset: Asset }>("video.trim", { assetId: asset.id, startS, endS });
+      setEditOpen(false);
+      followDerived(r.asset);
+      pushToast({ tone: "ok", title: t("Vidéo découpée") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyEdit(false);
+    }
+  };
+  const runFrame = async () => {
+    if (!asset || busyEdit) return;
+    setBusyEdit(true);
+    try {
+      const r = await call<{ asset: Asset }>("video.frame", { assetId: asset.id, atS: frameAt });
+      setEditOpen(false);
+      followDerived(r.asset);
+      pushToast({ tone: "ok", title: t("Image clé extraite") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyEdit(false);
+    }
+  };
+  const openProvenance = async () => {
+    if (!asset) return;
+    try {
+      const r = await call<{ manifest?: unknown; verified?: boolean; signed?: boolean; sidecarPath?: string }>("asset.provenance", { assetId: asset.id }, { quiet: true });
+      setProv(r);
+      setProvOpen(true);
+    } catch {
+      /* toast */
+    }
+  };
   useEffect(() => {
     if (!lb) return;
     const on = (e: KeyboardEvent) => {
@@ -477,7 +536,9 @@ export function Lightbox() {
                   </Button>
                 </>
               )}
+              {asset.kind === "video" && <Button icon={<Scissors className="size-4" />} onClick={openVideoEditor}>{t("Découper / image clé")}</Button>}
               {asset.kind === "video" && <Button icon={<Wand2 className="size-4" />} onClick={() => { close(); void useAsReference(asset, "video"); }}>{t("Sửa video")}</Button>}
+              <Button icon={<ShieldCheck className="size-4" />} onClick={() => void openProvenance()}>{t("Provenance C2PA")}</Button>
               <Button variant="ghost" icon={<Trash2 className="size-4" />} onClick={() => setConfirmTrash(true)}>
                 {t("Thùng rác")}
               </Button>
@@ -485,6 +546,41 @@ export function Lightbox() {
           </div>
         )}
       </aside>
+      {editOpen && asset && (
+        <Dialog
+          open
+          onClose={() => setEditOpen(false)}
+          title={t("Éditer la vidéo (keyframes / timestamp)")}
+          width={520}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setEditOpen(false)} disabled={busyEdit}>{t("Annuler")}</Button>
+              <Button variant="secondary" loading={busyEdit} onClick={() => void runFrame()}>{t("Extraire l'image clé")}</Button>
+              <Button variant="primary" loading={busyEdit} onClick={() => void runTrim()}>{t("Découper la vidéo")}</Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <p className="text-ink-2">{t("Découpez un segment (en secondes) ou extrayez une image clé à un timestamp précis.")}</p>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Début (s)")}<input type="number" min={0} step={0.1} value={startS} onChange={(e) => setStartS(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={endS} onChange={(e) => setEndS(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Image clé à (s)")}<input type="number" min={0} step={0.1} value={frameAt} onChange={(e) => setFrameAt(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {provOpen && (
+        <Dialog open onClose={() => setProvOpen(false)} title={t("Provenance C2PA (manifeste local)")} width={620} footer={<Button onClick={() => setProvOpen(false)}>{t("Fermer")}</Button>}>
+          <div className="flex flex-col gap-2 text-sm">
+            <p className={prov?.verified ? "text-ok-ink" : "text-attention-ink"}>
+              {prov?.verified ? t("Empreinte SHA-256 vérifiée : manifeste cohérent avec le fichier.") : t("Empreinte non vérifiée ou fichier modifié.")}
+            </p>
+            <p className="text-xs text-ink-3">{prov?.signed ? t("Signé") : t("Manifeste local non signé (aucun certificat C2PA configuré).")} {prov?.sidecarPath ? `· ${prov.sidecarPath}` : ""}</p>
+            <pre className="max-h-[380px] overflow-auto whitespace-pre-wrap break-words rounded-[12px] bg-ink/5 p-3 font-mono text-xs text-ink-2">{JSON.stringify(prov?.manifest ?? {}, null, 2)}</pre>
+          </div>
+        </Dialog>
+      )}
       <Confirm
         open={confirmTrash}
         title={t("Chuyển tệp này vào Thùng rác?")}

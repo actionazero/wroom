@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, RefreshCw, ScrollText, Search, Trash2 } from "lucide-react";
+import { Download, RefreshCw, ScrollText, Search, ShieldCheck, Trash2 } from "lucide-react";
 import type { AuditEntry } from "@shared/agent";
 import { t } from "@shared/i18n";
-import { formatDateTime } from "@shared/format";
+import { formatDateTime, formatNumber } from "@shared/format";
 import { call } from "../lib/api";
 import { onEntity, pushToast } from "../lib/store";
 import { Confirm } from "../components/Overlay";
+import { cx } from "../lib/ui";
 import { Button, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
 
 const STATUS_TONE: Record<string, "ok" | "danger" | "attention" | "neutral"> = { ok: "ok", error: "danger", denied: "danger", warning: "attention", completed: "ok", failed: "danger", cancelled: "neutral", running: "attention" };
@@ -24,6 +25,22 @@ export function Activity() {
   const [exporting, setExporting] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [integrity, setIntegrity] = useState<{ ok: boolean; checked: number; reason?: string } | null>(null);
+  const [usage, setUsage] = useState<{ total?: { count?: number; totalTokens?: number; costUsd?: number }; byModel?: { providerId?: string; model?: string; kind?: string; count?: number; totalTokens?: number; costUsd?: number }[] } | null>(null);
+
+  const verifyAudit = async () => {
+    setVerifying(true);
+    try {
+      const r = await call<{ ok: boolean; checked: number; brokenId?: number | null; reason?: string }>("agent.auditVerify");
+      setIntegrity(r);
+      pushToast({ tone: r.ok ? "ok" : "danger", title: r.ok ? t("Journal d'audit intègre ({count} entrées)", { count: r.checked }) : t("Chaîne d'audit invalide : {reason}", { reason: r.reason ?? "" }) }, r.ok ? 3000 : 7000);
+    } catch {
+      /* toast */
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -38,6 +55,7 @@ export function Activity() {
 
   useEffect(() => {
     void refresh();
+    call<{ total?: { count?: number; totalTokens?: number; costUsd?: number }; byModel?: { providerId?: string; model?: string; kind?: string; count?: number; totalTokens?: number; costUsd?: number }[] }>("usage.summary", { days: 30 }, { quiet: true }).then(setUsage, () => undefined);
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onEntity((type) => {
       if (!type.startsWith("agent.") && type !== "space.updated") return;
@@ -146,6 +164,7 @@ export function Activity() {
         actions={
           <>
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
+            <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-4" />} loading={verifying} onClick={() => void verifyAudit()}>{t("Vérifier l'intégrité")}</Button>
             <Button size="sm" variant="ghost" icon={<Download className="size-4" />} onClick={exportJson} disabled={filtered.length === 0}>{t("Exporter JSON")}</Button>
             <Button size="sm" icon={<Download className="size-4" />} loading={exporting} onClick={() => void exportCsv()}>{t("Exporter CSV")}</Button>
             <Button size="sm" variant="ghost" icon={<Trash2 className="size-4" />} disabled={filtered.length === 0 || deleting} onClick={() => setDeleteTarget({ mode: "filtered" })}>{t("Supprimer le filtré")}</Button>
@@ -156,6 +175,41 @@ export function Activity() {
         {t("Activité")}
       </SectionTitle>
       <p className="mt-1 text-sm text-ink-2">{t("Journal d'audit complet : exécutions de l'agent, appels d'outils, décisions d'approbation, erreurs et durées. Rien n'est envoyé à l'extérieur.")}</p>
+
+      {integrity && (
+        <p className={cx("mt-2 text-xs font-medium", integrity.ok ? "text-ok-ink" : "text-danger-ink")} role="status">
+          {integrity.ok ? t("Chaîne HMAC vérifiée : {count} entrées intègres.", { count: integrity.checked }) : t("Intégrité compromise : {reason}", { reason: integrity.reason ?? "" })}
+        </p>
+      )}
+      {usage?.total && (
+        <details className="glass-card mt-3 rounded-lg px-4 py-2.5 text-sm">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-ink-2">
+            <span className="font-medium text-ink">{t("Consommation & coûts (30 jours)")}</span>
+            <span>{t("{count} exécution(s)", { count: usage.total.count ?? 0 })}</span>
+            <span className="font-mono text-xs">{formatNumber(usage.total.totalTokens ?? 0)} {t("tokens")}</span>
+            <span className="font-mono text-xs">~${(usage.total.costUsd ?? 0).toFixed(4)}</span>
+          </summary>
+          {(usage.byModel?.length ?? 0) > 0 && (
+            <table className="mt-2 w-full text-left text-xs">
+              <thead className="text-ink-3">
+                <tr><th className="py-1">{t("Fournisseur")}</th><th>{t("Modèle")}</th><th>{t("Type")}</th><th className="text-right">{t("Exécutions")}</th><th className="text-right">{t("Tokens")}</th><th className="text-right">{t("Coût estimé")}</th></tr>
+              </thead>
+              <tbody>
+                {usage.byModel!.map((m, i) => (
+                  <tr key={i} className="border-t border-line/60 text-ink">
+                    <td className="py-1">{m.providerId || "—"}</td>
+                    <td className="font-mono">{m.model || "—"}</td>
+                    <td>{m.kind || "run"}</td>
+                    <td className="text-right">{m.count ?? 0}</td>
+                    <td className="text-right font-mono">{formatNumber(m.totalTokens ?? 0)}</td>
+                    <td className="text-right font-mono">${(m.costUsd ?? 0).toFixed(4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </details>
+      )}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <div className="relative min-w-[220px] flex-1">

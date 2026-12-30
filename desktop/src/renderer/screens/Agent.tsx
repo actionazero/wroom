@@ -208,6 +208,8 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   const [statusLine, setStatusLine] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [sessionQuery, setSessionQuery] = useState("");
+  const [metaProject, setMetaProject] = useState("");
+  const [metaTags, setMetaTags] = useState("");
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [loading, setLoading] = useState(true);
@@ -472,10 +474,22 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     void refreshSessions();
   };
 
+  useEffect(() => {
+    const cur = sessions.find((s) => s.id === sessionId);
+    setMetaProject(cur?.project ?? "");
+    setMetaTags(cur?.tags ?? "");
+  }, [sessionId, sessions]);
+
+  const saveSessionMeta = async () => {
+    if (!sessionId) return;
+    await call("agent.sessionMeta", { sessionId, project: metaProject, tags: metaTags }, { quiet: true }).catch(() => undefined);
+    void refreshSessions();
+  };
+
   const filteredSessions = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
     if (!q) return sessions;
-    return sessions.filter((s) => (s.title || "").toLowerCase().includes(q));
+    return sessions.filter((s) => `${s.title ?? ""} ${s.project ?? ""} ${s.tags ?? ""}`.toLowerCase().includes(q));
   }, [sessions, sessionQuery]);
 
   const renameSession = async (id: string) => {
@@ -684,6 +698,28 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
               className="h-8 w-full rounded-[9px] border border-line-strong bg-surface pl-7 pr-2 text-xs text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
           </div>
+          {sessionId && (
+            <div className="mt-1.5 grid grid-cols-2 gap-1">
+              <input
+                value={metaProject}
+                onChange={(e) => setMetaProject(e.target.value)}
+                onBlur={() => void saveSessionMeta()}
+                onKeyDown={(e) => { if (e.key === "Enter") void saveSessionMeta(); }}
+                placeholder={t("Projet")}
+                aria-label={t("Projet de la conversation")}
+                className="h-7 min-w-0 rounded-[8px] border border-line-strong bg-surface px-1.5 text-[11px] text-ink placeholder:text-ink-3 focus:outline-none"
+              />
+              <input
+                value={metaTags}
+                onChange={(e) => setMetaTags(e.target.value)}
+                onBlur={() => void saveSessionMeta()}
+                onKeyDown={(e) => { if (e.key === "Enter") void saveSessionMeta(); }}
+                placeholder={t("Tags")}
+                aria-label={t("Tags de la conversation")}
+                className="h-7 min-w-0 rounded-[8px] border border-line-strong bg-surface px-1.5 text-[11px] text-ink placeholder:text-ink-3 focus:outline-none"
+              />
+            </div>
+          )}
           <div className="mt-2 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
             {loading ? (
               <div className="flex justify-center py-6"><Spinner label={t("Chargement…")} /></div>
@@ -710,7 +746,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                       className="min-w-0 flex-1 rounded border border-line-strong bg-surface px-1 py-0.5 text-xs text-ink focus:outline-none"
                     />
                   ) : (
-                    <button type="button" onClick={() => setSessionId(s.id)} className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-sm text-ink" title={s.title}>
+                    <button type="button" onClick={() => setSessionId(s.id)} className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-sm text-ink" title={[s.title, s.project ? `#${s.project}` : "", s.tags ? `[${s.tags}]` : ""].filter(Boolean).join(" ")}>
                       {s.kind === "side" && <MessageSquarePlus className="size-3 shrink-0 text-ink-3" aria-label={t("Chat latéral")} />}
                       {s.kind === "fork" && <GitBranch className="size-3 shrink-0 text-ink-3" aria-label={t("Branche")} />}
                       <span className="truncate">{s.title || t("Sans titre")}</span>

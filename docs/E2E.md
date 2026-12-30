@@ -20,7 +20,10 @@ Chromium headless, avec le pont Tauri `window.muse` remplacé par un bridge dét
   Chromium réel, contenu vérifié), export CSV, suppression d'une entrée et effacement complet.
 - **PWA mobile** (`e2e/pwa.spec.ts`) : le HTML PWA réel est extrait de `api_server.rs` et servi via
   le routage Playwright ; les endpoints `/v1/*` sont mockés pour tester la connexion par clé,
-  l'approbation distante, l'exécution agent avec polling et la vue navigateur en direct.
+  l'approbation distante, l'envoi de pièces jointes, le streaming SSE de l'exécution agent,
+  les boutons voix (micro/synthèse), et la vue navigateur en direct.
+- **Recherche globale** : ouverture depuis la barre latérale, requête `search.global` et
+  navigation vers la conversation trouvée.
 
 Les téléchargements Chromium de Wroom (quarantaine des extensions dangereuses) et l'injection du
 pont des espaces partagés sont couverts par les tests Rust (`browser.rs`, `api_server.rs`).

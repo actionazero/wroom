@@ -66,6 +66,21 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "hubspot_deals_list"
         | "xero_invoices_list"
         | "xero_contacts_list"
+        | "slack_read_messages"
+        | "discord_read_messages"
+        | "gmail_list"
+        | "gmail_read"
+        | "outlook_list"
+        | "outlook_read"
+        | "drive_list"
+        | "drive_download"
+        | "dropbox_list"
+        | "dropbox_download"
+        | "stripe_list_customers"
+        | "stripe_list_payments"
+        | "paypal_transactions"
+        | "poppy_manifest"
+        | "poppy_call"
         | "vm_status"
         | "space_list"
         | "space_get"
@@ -93,7 +108,11 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "vm_upload"
         | "vm_download"
         | "facebook_page_post"
-        | "hubspot_create_contact" => "ask",
+        | "hubspot_create_contact"
+        | "gmail_send"
+        | "outlook_send"
+        | "drive_upload"
+        | "dropbox_upload" => "ask",
         _ if tool.starts_with("computer_") => "ask",
         _ if tool.starts_with("skill_") => "ask",
         _ if tool.starts_with("mcp__") => "ask",

@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, Clock, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
+import { ArrowUp, Bot, Clapperboard, Clock, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasWorkingAccount } from "@shared/capabilities";
 import { CHAT_ATTACH_FILE_MAX, CHAT_ATTACH_MAX, CHAT_ATTACH_TOTAL_MAX, CHAT_PROMPT_MAX, validateChatPrompt } from "@shared/chat";
@@ -10,8 +10,8 @@ import { capKey } from "@shared/scheduler";
 import type { CapabilityKey, JobKind, JobMode, Site } from "@shared/types";
 import { validatePrompt } from "@shared/validate";
 import { Avatar } from "../components/Avatar";
-import { Menu } from "../components/Overlay";
-import { IconButton } from "../components/ui";
+import { Dialog, Menu } from "../components/Overlay";
+import { Button, IconButton } from "../components/ui";
 import { call } from "../lib/api";
 import { getDraft, setDraft, useDraft, type RefView } from "../lib/composer";
 import { sendAgentPrompt } from "../lib/agentBridge";
@@ -136,6 +136,12 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const providers = useUi((s) => s.snap?.providers) ?? [];
   const [sending, setSending] = useState(false);
   const [lastSent, setLastSent] = useState<string | null>(null);
+  const [showConsistency, setShowConsistency] = useState(false);
+  const [storyOpen, setStoryOpen] = useState(false);
+  const [storyIdea, setStoryIdea] = useState("");
+  const [storyScenes, setStoryScenes] = useState(3);
+  const [storyPlan, setStoryPlan] = useState<{ scenes: { index: number; title: string; prompt: string }[]; summary?: string } | null>(null);
+  const [storyBusy, setStoryBusy] = useState(false);
   const ta = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
@@ -197,10 +203,57 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     return null;
   }, [d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, convBusy, agent]);
 
+  const consistencySuffix = (): string => {
+    const parts: string[] = [];
+    if (d.character.trim()) parts.push(`Personnage cohérent : ${d.character.trim()}`);
+    if (d.style.trim()) parts.push(`Style cohérent : ${d.style.trim()}`);
+    return parts.length ? `\n\n${parts.join(". ")}.` : "";
+  };
+  const planStoryboard = async () => {
+    if (!storyIdea.trim() || storyBusy) return;
+    setStoryBusy(true);
+    try {
+      const r = await call<{ scenes: { index: number; title: string; prompt: string }[]; summary?: string }>("media.storyboard", { prompt: storyIdea.trim() + consistencySuffix(), scenes: storyScenes, kind: "video" });
+      setStoryPlan(r);
+    } catch {
+      /* toast */
+    } finally {
+      setStoryBusy(false);
+    }
+  };
+  const launchStoryboard = async () => {
+    if (!storyPlan || storyBusy) return;
+    setStoryBusy(true);
+    try {
+      for (const scene of storyPlan.scenes) {
+        await call("job.create", {
+          kind: "video",
+          mode: "text",
+          prompt: scene.prompt,
+          referenceIds: [],
+          accountPref: d.accountPref,
+          repeat: 1,
+          clientRequestId: uid(),
+          site: "muse",
+          durationS: d.videoDuration,
+          resolution: d.videoResolution,
+          aspectRatio: d.videoAspect,
+        });
+      }
+      pushToast({ tone: "ok", title: t("{count} scènes de storyboard lancées", { count: storyPlan.scenes.length }) }, 4000);
+      setStoryOpen(false);
+      setStoryPlan(null);
+    } catch {
+      /* toast */
+    } finally {
+      setStoryBusy(false);
+    }
+  };
   const send = async () => {
     if (sending || blockReason) return;
     setSending(true);
     const sentPrompt = d.prompt;
+    const finalPrompt = textual ? d.prompt : d.prompt + consistencySuffix();
     try {
       if (agent) {
         const ok = await sendAgentPrompt(d.prompt);
@@ -222,7 +275,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
         await call<string[]>("job.create", {
           kind: d.kind,
           mode: d.mode,
-          prompt: d.prompt,
+          prompt: finalPrompt,
           referenceIds: d.mode === "reference" ? d.references.map((r) => r.id) : [],
           accountPref: d.accountPref,
           repeat: d.repeat,
@@ -342,6 +395,18 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           className="block w-full resize-none bg-transparent px-2 py-1.5 text-md leading-[22px] text-ink placeholder:text-ink-3 focus:outline-none focus-visible:shadow-none focus-visible:outline-none"
           aria-describedby="composer-hint"
         />
+        {!textual && showConsistency && (
+          <div className="mb-2 grid grid-cols-1 gap-2 rounded-[14px] bg-ink/5 p-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="composer-character">{t("Personnage (cohérence)")}</label>
+              <input id="composer-character" value={d.character ?? ""} onChange={(e) => setDraft({ character: e.target.value })} placeholder={t("Ex. jeune femme rousse, veste verte, mêmes traits…")} className="h-9 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink focus:outline-none" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="composer-style">{t("Style (cohérence)")}</label>
+              <input id="composer-style" value={d.style ?? ""} onChange={(e) => setDraft({ style: e.target.value })} placeholder={t("Ex. photographie cinématographique, palette chaude…")} className="h-9 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink focus:outline-none" />
+            </div>
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {agent ? null : chat ? (
             <IconButton label={t("Đính kèm tệp (CSV, TXT, MD, JSON, PDF, ảnh, MP4)")} variant="secondary" size="md" onClick={() => fileInput.current?.click()}>
@@ -384,6 +449,29 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               );
             })}
           </div>
+          {!textual && (
+            <button
+              type="button"
+              onClick={() => setShowConsistency((v) => !v)}
+              aria-expanded={showConsistency}
+              className={cx("inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium", showConsistency ? "bg-accent/15 text-accent-ink" : "bg-ink/5 text-ink hover:bg-ink/8")}
+              title={t("Décrire un personnage et un style cohérents ajoutés au prompt")}
+            >
+              <Users className="size-4" aria-hidden />
+              {t("Personnage & style")}
+            </button>
+          )}
+          {!textual && (
+            <button
+              type="button"
+              onClick={() => { setStoryIdea(d.prompt); setStoryPlan(null); setStoryOpen(true); }}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8"
+              title={t("Storyboard automatique multi-scènes : planifie puis lance les scènes vidéo")}
+            >
+              <Clapperboard className="size-4" aria-hidden />
+              {t("Storyboard")}
+            </button>
+          )}
           {!textual && (
             <Menu
               label={t("Cách tạo")}
@@ -481,6 +569,45 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       <p id="composer-hint" className="sr-only">
         {agent ? t("Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.") : chat ? t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán tệp đính kèm.") : t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán ảnh tham chiếu.")}
       </p>
+      {storyOpen && (
+        <Dialog
+          open
+          onClose={() => setStoryOpen(false)}
+          title={t("Storyboard automatique multi-scènes")}
+          width={680}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setStoryOpen(false)} disabled={storyBusy}>{t("Annuler")}</Button>
+              <Button variant="secondary" loading={storyBusy && !storyPlan} onClick={() => void planStoryboard()}>{t("Planifier les scènes")}</Button>
+              {storyPlan && <Button variant="primary" loading={storyBusy} onClick={() => void launchStoryboard()}>{t("Lancer les {count} scènes", { count: storyPlan.scenes.length })}</Button>}
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1 text-sm text-ink-2">
+              {t("Idée du film")}
+              <textarea value={storyIdea} onChange={(e) => setStoryIdea(e.target.value)} rows={2} placeholder={t("Ex. Un astronaute explore une planète de glace")} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:outline-none" />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-ink-2">
+              {t("Nombre de scènes")}
+              <select value={storyScenes} onChange={(e) => setStoryScenes(Number(e.target.value))} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                {[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            {storyPlan && (
+              <div className="flex flex-col gap-2">
+                <p className="text-xs text-ink-3">{storyPlan.summary}</p>
+                {storyPlan.scenes.map((s) => (
+                  <div key={s.index} className="rounded-[12px] border border-line/70 bg-surface/70 p-3 text-sm">
+                    <div className="font-medium text-ink">{s.index}. {t(s.title)}</div>
+                    <p className="mt-1 text-xs text-ink-2">{s.prompt}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

@@ -1621,6 +1621,14 @@ fn save_media(
     let path = dir.join(&fname);
     fs::write(&path, bytes).map_err(|e| format!("Impossible d'enregistrer le fichier : {}", e))?;
     let sha = sha256_hex(bytes);
+    let manifest = crate::provenance::manifest_for(
+        &path,
+        &job.prompt,
+        kind,
+        job.source_asset_id.as_deref(),
+        &sha,
+    );
+    let _ = crate::provenance::write_sidecar(&path, &manifest);
     let (width, height) = if kind == "image" {
         image::image_dimensions(&path).unwrap_or((0, 0))
     } else {

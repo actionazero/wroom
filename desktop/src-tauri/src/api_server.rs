@@ -3,9 +3,11 @@ use crate::models::*;
 use crate::store::*;
 use axum::extract::{DefaultBodyLimit, Path as AxPath, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -141,7 +143,12 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
             get(list_agent_runs).post(create_agent_run),
         )
         .route("/v1/agent/runs/{id}", get(get_agent_run))
+        .route("/v1/agent/runs/{id}/stream", get(stream_agent_run))
         .route("/v1/agent/runs/{id}/cancel", post(cancel_agent_run))
+        .route(
+            "/v1/voice/transcribe",
+            post(voice_transcribe).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
         .route("/v1/agent/sessions", get(list_agent_sessions))
         .route(
             "/v1/agent/sessions/{id}",
@@ -831,7 +838,78 @@ async fn create_agent_run(
         Ok(k) => k,
         Err(r) => return r,
     };
-    let prompt = body.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+    let mut prompt = body
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Some(attachments) = body.get("attachments").and_then(|v| v.as_array()) {
+        if attachments.len() > 5 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "validation", "message": "5 pièces jointes maximum par message."})),
+            ).into_response();
+        }
+        if !attachments.is_empty() {
+            let uploads = crate::sandbox::workspace_dir(&ctx.paths.data_dir).join("uploads");
+            if let Err(e) = std::fs::create_dir_all(&uploads) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "io", "message": e.to_string()})),
+                )
+                    .into_response();
+            }
+            let mut saved = Vec::new();
+            for att in attachments {
+                let raw_name = att
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("piece-jointe");
+                let safe: String = raw_name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .take(80)
+                    .collect();
+                let safe = if safe.trim().is_empty() || safe.starts_with('.') {
+                    "piece-jointe".to_string()
+                } else {
+                    safe
+                };
+                let data = att.get("data").and_then(|v| v.as_str()).unwrap_or("");
+                let b64 = data.split_once(',').map(|(_, b)| b).unwrap_or(data);
+                let bytes = match base64::engine::general_purpose::STANDARD.decode(b64) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": format!("Pièce jointe invalide : {raw_name}")}))).into_response();
+                    }
+                };
+                if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error": "validation", "message": format!("Pièce jointe vide ou trop volumineuse (> 10 Mo) : {raw_name}")}))).into_response();
+                }
+                let fname = format!(
+                    "{}-{}",
+                    &uuid::Uuid::new_v4().simple().to_string()[..8],
+                    safe
+                );
+                if let Err(e) = std::fs::write(uploads.join(&fname), &bytes) {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": "io", "message": e.to_string()})),
+                    )
+                        .into_response();
+                }
+                saved.push(format!("uploads/{fname}"));
+            }
+            prompt.push_str("\n\nPièces jointes enregistrées dans le workspace : ");
+            prompt.push_str(&saved.join(", "));
+        }
+    }
     let mut input = json!({"prompt": prompt, "source": "api"});
     for (from, to) in [
         ("session_id", "sessionId"),
@@ -857,6 +935,119 @@ async fn create_agent_run(
             (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error": "validation", "message": e})),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn stream_agent_run(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
+    let _key = match auth(&ctx, &headers, "GET", "/v1/agent/runs/{id}/stream", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let store = crate::agent_db::AgentStore::new(&ctx.paths.data_dir);
+    if store.run_get(&id).is_none() {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response();
+    }
+    let stream = futures_util::stream::unfold(
+        (store, id, 0usize, 0u64, false),
+        |(store, id, sent, ticks, done)| async move {
+            if done {
+                return None;
+            }
+            if ticks > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            }
+            let run = store.run_get(&id).unwrap_or(Value::Null);
+            let live = crate::stream::get(&id);
+            let status = run["status"].as_str().unwrap_or("running").to_string();
+            let terminal = matches!(status.as_str(), "completed" | "failed" | "cancelled");
+            let mut lines: Vec<String> = Vec::new();
+            let live_len = live.chars().count();
+            if live_len > sent {
+                let delta: String = live.chars().skip(sent).collect();
+                lines.push(json!({"type": "delta", "text": delta}).to_string());
+            }
+            if terminal {
+                lines.push(json!({"type": "done", "status": status, "result": run["result"], "error": run["error"]}).to_string());
+            } else if ticks % 4 == 0 {
+                lines.push(json!({"type": "status", "status": status}).to_string());
+            }
+            let event = if lines.is_empty() {
+                Event::default().comment("keepalive")
+            } else {
+                Event::default().data(lines.join("\n"))
+            };
+            Some((
+                Ok::<Event, std::convert::Infallible>(event),
+                (store, id, live_len, ticks + 1, terminal),
+            ))
+        },
+    );
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+async fn voice_transcribe(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let key = match auth(&ctx, &headers, "POST", "/v1/voice/transcribe", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    if body.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "validation", "message": "Audio vide."})),
+        )
+            .into_response();
+    }
+    let ct = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let ext = if ct.contains("wav") {
+        "wav"
+    } else if ct.contains("ogg") {
+        "ogg"
+    } else if ct.contains("mp4") || ct.contains("m4a") {
+        "m4a"
+    } else {
+        "webm"
+    };
+    let uploads = crate::sandbox::workspace_dir(&ctx.paths.data_dir).join("uploads");
+    let _ = std::fs::create_dir_all(&uploads);
+    let path = uploads.join(format!("voice-{}.{ext}", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = std::fs::write(&path, &body) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "io", "message": e.to_string()})),
+        )
+            .into_response();
+    }
+    let store = crate::agent_db::AgentStore::new(&ctx.paths.data_dir);
+    let model = store.kv_get("voiceModelPath");
+    let res = crate::voice::transcribe_file(&path, &ctx.paths.data_dir, model.as_deref()).await;
+    let _ = std::fs::remove_file(&path);
+    match res {
+        Ok(text) => {
+            log_request(&ctx, Some(key), "POST", "/v1/voice/transcribe", 200).await;
+            (StatusCode::OK, Json(json!({"text": text}))).into_response()
+        }
+        Err(e) => {
+            log_request(&ctx, Some(key), "POST", "/v1/voice/transcribe", 400).await;
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "voice", "message": e})),
             )
                 .into_response()
         }
@@ -1517,6 +1708,12 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 #composer textarea { resize:none; min-height:46px; max-height:140px; }
 .hint { color:var(--muted); font-size:12px; }
 #approvals { display:flex; flex-direction:column; gap:8px; padding:0 12px; max-width:860px; width:100%; margin:8px auto 0; }
+#files { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px 0; max-width:860px; width:100%; margin:0 auto; }
+#composer button.ghost { padding:9px 10px; }
+.file-chip { display:inline-flex; align-items:center; gap:6px; padding:5px 9px; border:1px solid var(--line); border-radius:999px; background:var(--card); font-size:12px; max-width:220px; }
+.file-chip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.file-chip button { background:transparent; color:var(--muted); padding:0 2px; font-size:14px; }
+#composer.recording { box-shadow: inset 0 0 0 2px #ef4444; }
 .approval { background:var(--card); border:1px solid #f59e0b; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:8px; }
 .approval .tool { font-weight:700; font-size:14px; }
 .approval pre { margin:0; white-space:pre-wrap; word-break:break-word; font-size:12px; color:var(--muted); max-height:120px; overflow:auto; }
@@ -1540,7 +1737,15 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
   </div>
   <div id="approvals"></div>
   <div id="log"></div>
-  <div id="composer"><textarea id="prompt" rows="1" placeholder="Décrivez votre objectif…"></textarea><button id="sendBtn">Envoyer</button></div>
+  <div id="files"></div>
+  <div id="composer">
+    <button class="ghost" id="fileBtn" title="Joindre des fichiers (photos, PDF, documents…)">📎</button>
+    <button class="ghost" id="micBtn" title="Dicter un message">🎤</button>
+    <textarea id="prompt" rows="1" placeholder="Décrivez votre objectif…"></textarea>
+    <button id="sendBtn">Envoyer</button>
+    <button class="ghost" id="speakBtn" title="Lire les réponses à voix haute">🔈</button>
+  </div>
+  <input id="fileInput" type="file" multiple style="display:none">
 </div>
 <script>
 const LS_KEY = 'wroom_pwa_key', LS_SESSION = 'wroom_pwa_session';
@@ -1561,31 +1766,154 @@ function login() {
   localStorage.setItem(LS_KEY, key);
   showMain(true);
 }
+let pendingFiles = [];
+let speakOn = false;
+function renderFiles() {
+  const box = $('files'); box.innerHTML = '';
+  pendingFiles.forEach((f, i) => {
+    const chip = document.createElement('div'); chip.className = 'file-chip';
+    const label = document.createElement('span'); label.textContent = f.name;
+    const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '✕'; rm.title = 'Retirer';
+    rm.onclick = () => { pendingFiles.splice(i, 1); renderFiles(); };
+    chip.append(label, rm); box.appendChild(chip);
+  });
+}
+function readFileData(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+function addSpeak(text) {
+  if (!speakOn || !('speechSynthesis' in window)) return;
+  try { speechSynthesis.speak(new SpeechSynthesisUtterance(String(text || '').slice(0, 1200))); } catch (e) {}
+}
+async function pollRunFallback(rid, status, assistantEl) {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1200));
+    const st = await api('/v1/agent/runs/' + encodeURIComponent(rid));
+    const run = st.run || {};
+    if (run.status === 'completed') { status.remove(); assistantEl.style.display = 'block'; assistantEl.textContent = run.result || 'Terminé.'; addSpeak(assistantEl.textContent); break; }
+    if (run.status === 'failed' || run.status === 'cancelled') { status.remove(); assistantEl.remove(); add('error', run.error || ('Exécution ' + run.status)); break; }
+    const msgs = st.messages || [];
+    const tool = msgs.filter((m) => m.role === 'tool').slice(-1)[0];
+    if (tool) status.textContent = 'Outil : ' + (tool.toolName || '') + ' (' + (tool.ok === false ? 'erreur' : 'ok') + ')';
+  }
+}
+async function streamRun(rid, status, assistantEl) {
+  let resp;
+  try {
+    resp = await fetch('/v1/agent/runs/' + encodeURIComponent(rid) + '/stream', { headers: { 'Authorization': 'Bearer ' + key, 'Accept': 'text/event-stream' } });
+  } catch (e) { resp = null; }
+  if (!resp || !resp.ok || !resp.body) {
+    return pollRunFallback(rid, status, assistantEl);
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '', live = '', final = null;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buf += decoder.decode(chunk.value, { stream: true });
+    const blocks = buf.split('\n\n');
+    buf = blocks.pop() || '';
+    for (const block of blocks) {
+      const dataLines = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
+      if (!dataLines.length) continue;
+      for (const raw of dataLines.join('\n').split('\n')) {
+        if (!raw) continue;
+        let ev = null;
+        try { ev = JSON.parse(raw); } catch (e) { continue; }
+        if (ev.type === 'delta') {
+          live += ev.text || '';
+          if (live) { assistantEl.style.display = 'block'; assistantEl.textContent = live; status.textContent = 'Réponse en cours…'; }
+        } else if (ev.type === 'status') {
+          status.textContent = 'Wroom réfléchit…';
+        } else if (ev.type === 'done') {
+          final = ev;
+        }
+      }
+    }
+    if (final) break;
+  }
+  if (!final) return pollRunFallback(rid, status, assistantEl);
+  status.remove();
+  if (final.status === 'completed') {
+    assistantEl.style.display = 'block';
+    assistantEl.textContent = final.result || live || 'Terminé.';
+    addSpeak(assistantEl.textContent);
+  } else {
+    assistantEl.remove();
+    add('error', final.error || ('Exécution ' + final.status));
+  }
+}
 async function send() {
-  const text = $('prompt').value.trim(); if (!text) return;
+  const text = $('prompt').value.trim();
+  if (!text && !pendingFiles.length) return;
   $('prompt').value = ''; $('prompt').style.height = 'auto';
-  add('user', text);
+  add('user', text || ('📎 ' + pendingFiles.map((f) => f.name).join(', ')));
   const status = add('status', 'Wroom réfléchit…');
   $('sendBtn').disabled = true;
+  const assistantEl = document.createElement('div');
+  assistantEl.className = 'msg assistant'; assistantEl.style.display = 'none';
+  $('log').appendChild(assistantEl);
   try {
-    const body = { prompt: text, source: 'pwa' };
+    const body = { prompt: text || 'Analyse les pièces jointes.', source: 'pwa' };
     if (sessionId) body.session_id = sessionId;
+    if (pendingFiles.length) body.attachments = pendingFiles.map((f) => ({ name: f.name, mime: f.mime, data: f.data }));
+    pendingFiles = []; renderFiles();
     const started = await api('/v1/agent/runs', { method: 'POST', body: JSON.stringify(body) });
     if (started.sessionId) { sessionId = started.sessionId; localStorage.setItem(LS_SESSION, sessionId); }
-    const rid = started.runId;
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const st = await api('/v1/agent/runs/' + encodeURIComponent(rid));
-      const run = st.run || {};
-      if (run.status === 'completed') { status.remove(); add('assistant', run.result || 'Terminé.'); break; }
-      if (run.status === 'failed' || run.status === 'cancelled') { status.remove(); add('error', run.error || ('Exécution ' + run.status)); break; }
-      const msgs = st.messages || [];
-      const tool = msgs.filter((m) => m.role === 'tool').slice(-1)[0];
-      if (tool) status.textContent = 'Outil : ' + (tool.toolName || '') + ' (' + (tool.ok === false ? 'erreur' : 'ok') + ')';
-    }
-  } catch (e) { status.remove(); add('error', e.message || String(e)); }
+    await streamRun(started.runId, status, assistantEl);
+  } catch (e) {
+    status.remove(); assistantEl.remove(); add('error', e.message || String(e));
+  }
   $('sendBtn').disabled = false;
 }
+$('fileBtn').onclick = () => $('fileInput').click();
+$('fileInput').addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files || []).slice(0, Math.max(0, 5 - pendingFiles.length));
+  for (const f of files) {
+    if (f.size > 10 * 1024 * 1024) { add('error', 'Fichier trop volumineux (10 Mo max) : ' + f.name); continue; }
+    try { pendingFiles.push({ name: f.name || 'piece-jointe', mime: f.type || 'application/octet-stream', data: await readFileData(f) }); } catch (err) { add('error', 'Lecture impossible : ' + f.name); }
+  }
+  e.target.value = '';
+  renderFiles();
+});
+let mediaRecorder = null, mediaChunks = [];
+$('micBtn').onclick = async () => {
+  if (mediaRecorder && mediaRecorder.state === 'recording') { mediaRecorder.stop(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { add('error', 'Micro indisponible sur ce navigateur.'); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) mediaChunks.push(ev.data); };
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      $('micBtn').textContent = '🎤'; $('composer').classList.remove('recording');
+      const blob = new Blob(mediaChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      if (!blob.size) return;
+      $('micBtn').disabled = true; $('micBtn').textContent = '…';
+      try {
+        const r = await fetch('/v1/voice/transcribe', { method: 'POST', headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': blob.type || 'audio/webm' }, body: blob });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+        if (d.text) $('prompt').value = ($('prompt').value ? $('prompt').value + ' ' : '') + d.text;
+      } catch (err) { add('error', 'Transcription : ' + (err.message || String(err))); }
+      $('micBtn').disabled = false; $('micBtn').textContent = '🎤';
+    };
+    mediaRecorder.start();
+    $('micBtn').textContent = '⏹'; $('composer').classList.add('recording');
+  } catch (err) { add('error', 'Micro : ' + (err.message || String(err))); }
+};
+$('speakBtn').onclick = () => {
+  speakOn = !speakOn;
+  $('speakBtn').textContent = speakOn ? '🔊' : '🔈';
+  if (!speakOn && 'speechSynthesis' in window) { try { speechSynthesis.cancel(); } catch (e) {} }
+};
 $('loginBtn').onclick = login;
 $('newBtn').onclick = () => { sessionId = ''; localStorage.removeItem(LS_SESSION); $('log').textContent = ''; };
 const SEEN_KEY = 'wroom_pwa_seen';
@@ -2394,6 +2722,10 @@ mod security_tests {
         assert!(PWA_HTML.contains("/v1/push/subscribe"));
         assert!(PWA_HTML.contains("/v1/push/key"));
         assert!(PWA_HTML.contains("/v1/agent/approvals"));
+        assert!(PWA_HTML.contains("fileInput"));
+        assert!(PWA_HTML.contains("/stream"));
+        assert!(PWA_HTML.contains("/v1/voice/transcribe"));
+        assert!(PWA_HTML.contains("speechSynthesis"));
         assert!(PWA_SW.contains("notificationclick"));
     }
     #[test]

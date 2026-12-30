@@ -34,6 +34,10 @@ pub async fn dispatch(
         || command.starts_with("voice.")
         || command.starts_with("tunnel.")
         || command.starts_with("memory.")
+        || command.starts_with("search.")
+        || command.starts_with("vault.")
+        || command.starts_with("media.")
+        || command.starts_with("usage.")
     {
         if let Some(res) = crate::agent::handle_command(app.clone(), state, command, &input).await {
             return res;
@@ -143,6 +147,9 @@ fn is_known_command(c: &str) -> bool {
             | "library.favorite"
             | "library.rescan"
             | "library.get"
+            | "video.trim"
+            | "video.frame"
+            | "asset.provenance"
             | "settings.set"
             | "settings.pickLibraryDir"
             | "settings.openDataDir"
@@ -209,6 +216,186 @@ fn is_known_command(c: &str) -> bool {
             | "computer.testScreenshot"
             | "computer.preview"
     )
+}
+
+fn derived_asset(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    source: &Asset,
+    kind: &str,
+    path: &Path,
+    prompt: String,
+    duration_ms: Option<i64>,
+) -> Asset {
+    let sha = crate::provenance::sha256_file(path).unwrap_or_default();
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let (width, height) = if kind == "image" {
+        image::image_dimensions(path)
+            .map(|(w, h)| (w as i64, h as i64))
+            .unwrap_or((source.width, source.height))
+    } else {
+        (source.width, source.height)
+    };
+    let id = new_id("ast_", 14);
+    let rev = db.bump();
+    let asset = Asset {
+        id: id.clone(),
+        job_id: source.job_id.clone(),
+        batch_id: source.batch_id.clone(),
+        path: path.to_string_lossy().to_string(),
+        sha256: sha.clone(),
+        kind: kind.to_string(),
+        mime: if kind == "video" {
+            "video/mp4".into()
+        } else {
+            "image/jpeg".into()
+        },
+        width,
+        height,
+        duration_ms,
+        filename: None,
+        bytes: bytes as i64,
+        favorite: false,
+        trashed_at: None,
+        missing: false,
+        account_alias: source.account_alias.clone(),
+        prompt,
+        site: "muse".into(),
+        parent_asset_id: Some(source.id.clone()),
+        chain_id: source.chain_id.clone(),
+        step_index: source.step_index,
+        source_status: None,
+        source_owner_id: None,
+        source_via: None,
+        created_at: now_ms(),
+        rev,
+    };
+    let manifest =
+        crate::provenance::manifest_for(path, &asset.prompt, kind, Some(&source.id), &sha);
+    let _ = crate::provenance::write_sidecar(path, &manifest);
+    db.assets.push(asset.clone());
+    emit(
+        db,
+        events,
+        "asset",
+        serde_json::to_value(&asset).unwrap_or(json!({})),
+    );
+    asset
+}
+
+async fn cmd_video_trim(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "video")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Vidéo introuvable."))?;
+    let start = input
+        .get("startS")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let end = input.get("endS").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if !(end > start) || start < 0.0 {
+        return Err(CmdError::validation(
+            "Intervalle invalide : la fin doit être après le début.",
+        ));
+    }
+    let src_path = std::path::PathBuf::from(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::not_found(
+            "Fichier vidéo introuvable sur le disque.",
+        ));
+    }
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let out = src_path.with_file_name(format!(
+        "{stem}-trim-{}-{}.mp4",
+        start.round() as i64,
+        end.round() as i64
+    ));
+    crate::media::trim_video(&src_path, &out, start, end)
+        .await
+        .map_err(CmdError::validation)?;
+    let duration = crate::media::probe_duration_ms(&out);
+    let prompt = format!("Découpe {:.1}–{:.1} s — {}", start, end, source.prompt);
+    let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
+    Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+async fn cmd_video_frame(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "video")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Vidéo introuvable."))?;
+    let at = input
+        .get("atS")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let src_path = std::path::PathBuf::from(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::not_found(
+            "Fichier vidéo introuvable sur le disque.",
+        ));
+    }
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let out = src_path.with_file_name(format!("{stem}-frame-{:.2}s.jpg", at).replace('.', "_"));
+    crate::media::extract_frame(&src_path, &out, at)
+        .await
+        .map_err(CmdError::validation)?;
+    let prompt = format!("Image clé à {:.2} s — {}", at, source.prompt);
+    let asset = derived_asset(db, events, &source, "image", &out, prompt, None);
+    Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+fn cmd_asset_provenance(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let asset = db
+        .assets
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| CmdError::not_found("Téléversement introuvable."))?;
+    let path = Path::new(&asset.path);
+    let mut manifest = crate::provenance::read_sidecar(path).unwrap_or_else(|| {
+        crate::provenance::manifest_for(
+            path,
+            &asset.prompt,
+            &asset.kind,
+            asset.parent_asset_id.as_deref(),
+            &asset.sha256,
+        )
+    });
+    if crate::provenance::read_sidecar(path).is_none() && path.is_file() {
+        let _ = crate::provenance::write_sidecar(path, &manifest);
+    }
+    let verified = crate::provenance::verify_manifest(path, &manifest).unwrap_or(false);
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.insert("verified".into(), json!(verified));
+    }
+    Ok(json!({
+        "manifest": manifest,
+        "verified": verified,
+        "signed": false,
+        "sidecarPath": crate::provenance::sidecar_path(path).to_string_lossy()
+    }))
 }
 
 pub fn emit_api_event(
@@ -572,6 +759,9 @@ async fn run(
         "library.favorite" => cmd_library_favorite(db, events, input),
         "library.rescan" => cmd_library_rescan(db, events),
         "library.get" => cmd_library_get(db, input),
+        "video.trim" => cmd_video_trim(db, events, input).await,
+        "video.frame" => cmd_video_frame(db, events, input).await,
+        "asset.provenance" => cmd_asset_provenance(db, input),
 
         // ------------------------------------------------------------ api
         "api.status" => {

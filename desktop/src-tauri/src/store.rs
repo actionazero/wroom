@@ -208,6 +208,50 @@ impl AppState {
             }
         }
         let _ = fs::create_dir_all(&db.settings.library_dir);
+        // Headless/VPS/Docker bootstrap through environment variables (optional; local-first default unchanged).
+        let mut env_changed = false;
+        if matches!(
+            std::env::var("WROOM_API_ENABLED").ok().as_deref(),
+            Some("1" | "true" | "TRUE")
+        ) {
+            db.settings.api_enabled = true;
+            db.settings.onboarding_step = 4;
+            db.settings.risk_accepted = true;
+            env_changed = true;
+        }
+        if let Ok(port) = std::env::var("WROOM_API_PORT")
+            .unwrap_or_default()
+            .parse::<u16>()
+        {
+            if (1024..=65535).contains(&port) {
+                db.settings.api_port = port;
+                env_changed = true;
+            }
+        }
+        if std::env::var("WROOM_API_ACCESS").ok().as_deref() == Some("lan") {
+            db.settings.api_access = "lan".into();
+            env_changed = true;
+        }
+        if let Ok(key) = std::env::var("WROOM_BOOTSTRAP_API_KEY") {
+            let key = key.trim();
+            if key.starts_with("wsk_") && !db.api_keys.iter().any(|k| k.name == "bootstrap") {
+                let mut h = Sha256::new();
+                h.update(key.as_bytes());
+                db.api_keys.push(ApiKeyRec {
+                    id: "bootstrap".into(),
+                    name: "bootstrap".into(),
+                    scope: "staff".into(),
+                    token_sha256: hex::encode(h.finalize()),
+                    created_at: now_ms(),
+                    last_used_at: None,
+                    revoked_at: None,
+                });
+                env_changed = true;
+            }
+        }
+        if env_changed {
+            save_db(&paths, &db);
+        }
         let agent = crate::agent_db::AgentStore::new(&paths.data_dir);
         let _ = agent.init();
         AppState {

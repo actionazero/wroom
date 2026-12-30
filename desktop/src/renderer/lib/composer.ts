@@ -42,10 +42,13 @@ export interface Draft {
   /** Build 2.0 — Hỏi đáp: attachments (kept apart from image/video references) and the conversation to continue. */
   chatFiles: RefView[];
   conversation: DraftConversation | null;
+  /** Cohérence personnage/style : ajouté au prompt des générations image/vidéo. */
+  character: string;
+  style: string;
   focusTick: number;
 }
 
-let draft: Draft = { prompt: "", kind: "image", mode: "text", references: [], repeat: 1, videoDuration: 5, videoResolution: "720p", videoAspect: "16:9", accountPref: "auto", site: "muse", chatFiles: [], conversation: null, focusTick: 0 };
+let draft: Draft = { prompt: "", kind: "image", mode: "text", references: [], repeat: 1, videoDuration: 5, videoResolution: "720p", videoAspect: "16:9", accountPref: "auto", site: "muse", chatFiles: [], conversation: null, character: "", style: "", focusTick: 0 };
 const subs = new Set<() => void>();
 
 export function getDraft(): Draft {

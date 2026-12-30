@@ -247,5 +247,27 @@ l'application arrêtent Chromium.
   l'espace (UI et page partagée `/v1/spaces/share/{token}`) ; le CSP de l'interface autorise
   les `<script>` inline pour le cadre isolé (`sandbox` sans `allow-same-origin`) tout en
   bloquant les gestionnaires d'événements inline (`script-src-attr 'none'`).
+- **Audit signé (0.26.0)** : chaque entrée du journal est chaînée par HMAC-SHA256
+  (`prev_hash`/`hash`, clé `auditHmacKey` au trousseau) ; `agent.auditVerify` détecte toute
+  modification/suppression Direct SQL, et les suppressions légitimes re-signent la chaîne.
+- **Anti-injection avancé (0.26.0)** : normalisation des caractères invisibles/bidi, détection
+  FR/EN des tentatives de fuite de prompt, exfiltration de secrets, contournement
+  d'approbation, coercition d'outil, usurpation système et payloads encodés.
+- **Chiffrement au repos (0.26.0)** : coffre AES-256 (openssl, clé au trousseau) qui chiffre
+  `agent.db` et `workspace/` à la fermeture propre et les déverrouille au démarrage ; réglage
+  dans Connecteurs › Runtime, commandes `vault.status/enable/disable`. Un arrêt brutal laisse
+  les fichiers de travail en clair (documenté dans l'UI).
+- **Recherche globale FTS5 (0.26.0)** : index plein texte maintenu par triggers dirty
+  (sessions, messages, souvenirs, espaces, objectifs, automatisations, audit, connecteurs),
+  commande `search.global`, bouton dans la barre latérale.
+- **Projets, tags, usage et rétention fine (0.26.0)** : `sessions.project`/`tags` +
+  `agent.sessionMeta`/`agent.projects`, table `usage` + `usage.summary` (tokens/coût estimé par
+  modèle, affiché dans Activité), rétention par catégorie (`agent.prune` + champs de réglages).
+- **Connecteurs natifs supplémentaires (0.26.0)** : entrant Slack/Discord (lecture + bot),
+  Gmail/Outlook API, Google Drive, Dropbox, Stripe, PayPal et client Poppy (`poppy_manifest`,
+  `poppy_call`) ; lectures autorisées par défaut, écritures/envois soumis à approbation.
+- **Déploiement** : `packaging/docker/` (image Arch headless + compose et variables
+  `WROOM_API_ENABLED/PORT/ACCESS`, `WROOM_BOOTSTRAP_API_KEY`) et `packaging/remote/auto-update.sh`
+  + timer systemd `wroom-update.timer`.
 - Approbations et journal d'audit locaux ; aucune télémétrie.
 - Les clés API externes `staff` sont requises pour déclencher l'agent via REST/MCP.

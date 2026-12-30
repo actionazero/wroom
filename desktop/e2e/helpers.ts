@@ -238,6 +238,7 @@ function buildOptions(opts: MockOptions) {
     },
     tunnelStatus: { running: false, url: "", kind: "", note: "", hasCloudflared: true, hasTailscale: false },
     spacesState: {},
+    vaultEnabled: false,
   };
 }
 
@@ -605,6 +606,65 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({ running: false });
         case "computer.preview":
           return ok({ dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" });
+        case "media.storyboard": {
+          const n = Math.max(2, Math.min(6, Number(inp.scenes) || 3));
+          return ok({
+            idea: inp.prompt ?? "",
+            kind: inp.kind ?? "video",
+            continuity: "Cohérence stricte",
+            summary: `${n} scènes cohérentes`,
+            scenes: Array.from({ length: n }, (_, i) => ({
+              index: i + 1,
+              title: `Scène ${i + 1}`,
+              shot: "plan",
+              prompt: `Scène ${i + 1} : ${inp.prompt ?? ""}`,
+              durationS: 5,
+              transition: "coupe franche",
+            })),
+          });
+        }
+        case "video.trim":
+        case "video.frame": {
+          const derived = {
+            id: `ast_derived_${seq++}`,
+            jobId: "job_e2e_1",
+            kind: command === "video.trim" ? "video" : "image",
+            prompt: "Dérivé",
+            createdAt: Date.now(),
+            bytes: 1234,
+          };
+          return ok({ asset: derived });
+        }
+        case "asset.provenance":
+          return ok({
+            manifest: { spec: "c2pa-compatible-local-provenance/0.1", signed: false, asset: { sha256: "abc123" } },
+            verified: true,
+            signed: false,
+            sidecarPath: "/home/test/Pictures/Wroom/test.png.c2pa.json",
+          });
+        case "usage.summary":
+          return ok({
+            days: Number(inp.days) || 30,
+            total: { count: 2, totalTokens: 450, costUsd: 0.0036 },
+            byModel: [{ providerId: "openrouter", model: "model-a", kind: "run", count: 2, totalTokens: 450, costUsd: 0.0036 }],
+          });
+        case "agent.auditVerify":
+          return ok({ ok: true, checked: state.audit.length, brokenId: null });
+        case "search.global":
+          return ok({ items: [{ kind: "session", ref: state.sessions[0]?.id ?? "ses_e2e", title: state.sessions[0]?.title ?? "Conversation", snippet: "Résultat de recherche" }] });
+        case "agent.sessionMeta": {
+          const s = state.sessions.find((x: Any) => x.id === inp.sessionId);
+          if (s) { s.project = inp.project ?? ""; s.tags = inp.tags ?? ""; }
+          return ok({ session: s ?? null });
+        }
+        case "vault.status":
+          return ok({ enabled: !!state.vaultEnabled, lockedOnDisk: false, note: "Le chiffrement au repos s'applique à la fermeture propre." });
+        case "vault.enable":
+          state.vaultEnabled = true;
+          return ok({ enabled: true, lockedOnDisk: false });
+        case "vault.disable":
+          state.vaultEnabled = false;
+          return ok({ enabled: false, lockedOnDisk: false });
         case "computer.resolveApproval":
         case "agent.resolveApproval":
           return ok({ resolved: true });

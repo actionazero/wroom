@@ -1,0 +1,9 @@
+[Unit]
+Description=Wroom automatic update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=WROOM_UPDATE_MANIFEST_URL=https://api.github.com/repos/actionazero/wroom/releases/latest
+ExecStart=/usr/local/bin/wroom-auto-update.sh

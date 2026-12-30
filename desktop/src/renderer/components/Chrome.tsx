@@ -1,5 +1,5 @@
-import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Search, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
 import { call } from "../lib/api";
@@ -9,10 +9,11 @@ import { accountStatus, cx } from "../lib/ui";
 import { Avatar } from "./Avatar";
 import { LanguageSwitch, LanguageToggle } from "./LanguageSwitch";
 import { SidebarCredit } from "./MakerCredit";
-import { useOverlays } from "./Overlay";
+import { Dialog, useOverlays } from "./Overlay";
 import { Button, IconButton } from "./ui";
 import { useUpdateDot } from "../screens/SettingsUpdate";
 import { t, tc } from "@shared/i18n";
+import { setPendingAgentSession } from "../lib/agentBridge";
 
 /** By route, not by position: an item can be added anywhere in the list without shifting the others' icons. */
 const NAV_ICON: Record<(typeof NAV)[number]["route"], LucideIcon> = {
@@ -31,6 +32,81 @@ const NAV_ICON: Record<(typeof NAV)[number]["route"], LucideIcon> = {
   "/settings/general": SettingsIcon,
   "/guide": BookOpen,
 };
+
+interface GlobalSearchHit { kind: string; ref: string; title: string; snippet: string }
+
+function GlobalSearchDialog({ onClose }: { onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const [items, setItems] = useState<GlobalSearchHit[]>([]);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setItems([]);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(() => {
+      setLoading(true);
+      call<{ items: GlobalSearchHit[] }>("search.global", { query: q, limit: 30 }, { quiet: true })
+        .then((r) => { if (live) setItems(r.items ?? []); }, () => { if (live) setItems([]); })
+        .finally(() => { if (live) setLoading(false); });
+    }, 220);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [query]);
+  const openHit = (hit: GlobalSearchHit) => {
+    onClose();
+    if (hit.kind === "session" || hit.kind === "message") {
+      setPendingAgentSession(hit.kind === "session" ? hit.ref : hit.ref);
+      navigate("/agent");
+    } else if (hit.kind === "space") {
+      navigate(`/spaces/${encodeURIComponent(hit.ref)}`);
+    } else if (hit.kind === "goal") {
+      navigate("/goals");
+    } else if (hit.kind === "workflow") {
+      navigate("/automations");
+    } else if (hit.kind === "connector" || hit.kind === "memory") {
+      navigate("/connectors");
+    } else if (hit.kind === "audit") {
+      navigate("/activity");
+    } else {
+      navigate("/studio");
+    }
+  };
+  return (
+    <Dialog open onClose={onClose} title={t("Recherche globale")} width={620}>
+      <div className="flex flex-col gap-3">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("Rechercher conversations, souvenirs, espaces, audit…")}
+            aria-label={t("Recherche globale")}
+            className="h-10 w-full rounded-[12px] border border-line-strong bg-surface pl-9 pr-3 text-base text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          />
+        </div>
+        {loading && <p className="text-sm text-ink-3">{t("Recherche…")}</p>}
+        {!loading && query.trim().length >= 2 && items.length === 0 && <p className="text-sm text-ink-3">{t("Aucun résultat.")}</p>}
+        <div className="flex max-h-[420px] flex-col gap-1.5 overflow-y-auto">
+          {items.map((hit, i) => (
+            <button key={`${hit.kind}-${hit.ref}-${i}`} type="button" onClick={() => openHit(hit)} className="rounded-[12px] border border-line/60 bg-surface/60 px-3 py-2 text-left hover:bg-surface">
+              <div className="flex items-center gap-2 text-sm">
+                <span className="rounded-full bg-ink/6 px-2 py-0.5 text-[11px] font-medium text-ink-2">{hit.kind}</span>
+                <span className="truncate font-medium text-ink">{hit.title || hit.ref}</span>
+              </div>
+              {hit.snippet && <p className="mt-1 line-clamp-2 text-xs text-ink-2">{hit.snippet}</p>}
+            </button>
+          ))}
+        </div>
+      </div>
+    </Dialog>
+  );
+}
 
 export function TitleBar() {
   const winBtn = "flex w-11 items-center justify-center text-ink-2 transition-colors hover:bg-ink/6 hover:text-ink focus:outline-none";
@@ -61,6 +137,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const updateDot = useUpdateDot();
   // An employee that has work waiting but no account to do it on is the one thing here that needs the person.
   const staffDot = useUi((s) => (s.snap?.employees ?? []).some((e) => e.openTasks > 0 && (e.status === "needs_account" || e.accountTrouble !== null)));
+  const [searchOpen, setSearchOpen] = useState(false);
   const active = (route: string) => r.path === route || (route === "/studio" && r.name === "agent") || r.path.startsWith(route.replace("/general", "") + "/") || (route === "/settings/general" && r.path.startsWith("/settings"));
   return (
     <nav aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col rounded-lg pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
@@ -68,6 +145,20 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
         <img src={logo} alt="" width={30} height={30} className="size-[30px] rounded-[9px]" />
         {!collapsed && <span className="text-md font-semibold tracking-tight text-ink">Wroom</span>}
       </div>
+      <div className={cx("mb-1", collapsed ? "px-2" : "px-3")}>
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          aria-label={t("Recherche globale")}
+          title={t("Recherche globale (Ctrl+K)")}
+          className={cx("flex h-9 w-full items-center gap-2 rounded-[12px] bg-ink/5 text-sm text-ink-2 hover:bg-ink/8 hover:text-ink", collapsed ? "justify-center px-0" : "px-3")}
+        >
+          <Search className="size-4 shrink-0" aria-hidden />
+          {!collapsed && <span className="flex-1 text-left">{t("Recherche globale")}</span>}
+          {!collapsed && <span className="font-mono text-[10px] text-ink-3">Ctrl+K</span>}
+        </button>
+      </div>
+      {searchOpen && <GlobalSearchDialog onClose={() => setSearchOpen(false)} />}
       <ul className={cx("mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto", collapsed ? "items-center px-2" : "px-3")}>
         {NAV.map((n) => {
           const Icon = NAV_ICON[n.route];

@@ -58,6 +58,148 @@ fn parse(text: String) -> Value {
     serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
+fn audit_signing_key() -> Vec<u8> {
+    if cfg!(test) {
+        return b"wroom-test-audit-hmac-key".to_vec();
+    }
+    if let Some(raw) = crate::secrets::get_secret("auditHmacKey").filter(|s| !s.is_empty()) {
+        if let Ok(bytes) = hex::decode(raw.trim()) {
+            if bytes.len() >= 16 {
+                return bytes;
+            }
+        }
+    }
+    let key: [u8; 32] = rand::random();
+    let encoded = hex::encode(key);
+    let _ = crate::secrets::set_secret("auditHmacKey", &encoded);
+    key.to_vec()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_entry_hash(
+    prev: &str,
+    id: i64,
+    ts: i64,
+    run_id: Option<&str>,
+    session_id: Option<&str>,
+    kind: &str,
+    tool: Option<&str>,
+    arguments: Option<&str>,
+    decision: Option<&str>,
+    status: &str,
+    result: Option<&str>,
+    duration_ms: Option<i64>,
+) -> String {
+    let payload = format!(
+        "{prev}|{id}|{ts}|{}|{}|{kind}|{}|{}|{}|{status}|{}|{}",
+        run_id.unwrap_or(""),
+        session_id.unwrap_or(""),
+        tool.unwrap_or(""),
+        arguments.unwrap_or(""),
+        decision.unwrap_or(""),
+        result.unwrap_or(""),
+        duration_ms.map(|v| v.to_string()).unwrap_or_default()
+    );
+    crate::api_server::hmac_sha256_hex(&audit_signing_key(), payload.as_bytes())
+}
+
+fn audit_rechain(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("SELECT id,ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms FROM audit ORDER BY id ASC")
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<i64>,
+    )> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|x| x.ok())
+        .collect();
+    drop(stmt);
+    let mut prev = "GENESIS".to_string();
+    for (id, ts, run_id, session_id, kind, tool, args, decision, status, result, duration_ms) in
+        rows
+    {
+        let hash = audit_entry_hash(
+            &prev,
+            id,
+            ts,
+            run_id.as_deref(),
+            session_id.as_deref(),
+            &kind,
+            tool.as_deref(),
+            args.as_deref(),
+            decision.as_deref(),
+            &status,
+            result.as_deref(),
+            duration_ms,
+        );
+        conn.execute(
+            "UPDATE audit SET prev_hash=?2, hash=?3 WHERE id=?1",
+            params![id, prev, hash],
+        )
+        .map_err(|e| e.to_string())?;
+        prev = hash;
+    }
+    Ok(())
+}
+
+fn rebuild_search_index(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("BEGIN IMMEDIATE; DELETE FROM search_fts;")
+        .map_err(|e| e.to_string())?;
+    let res: Result<(), String> = (|| {
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'session', id, title, COALESCE(project,'') || ' ' || COALESCE(tags,'') FROM sessions", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'message', session_id, role, content FROM messages WHERE content != ''", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'memory', CAST(id AS TEXT), COALESCE(tags,''), text FROM memories", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'space', id, title, description FROM spaces", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'goal', id, title, description FROM goals", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'workflow', id, name, prompt FROM workflows", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'audit', CAST(id AS TEXT), kind || ' ' || COALESCE(tool,''), COALESCE(result,'') || ' ' || COALESCE(decision,'') FROM audit", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("INSERT INTO search_fts(kind,ref,title,body) SELECT 'connector', id, label, kind FROM connectors", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("UPDATE search_dirty SET dirty=0 WHERE k=1", [])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT;").map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(e)
+        }
+    }
+}
+
 impl AgentStore {
     pub fn new(data_dir: &Path) -> Self {
         AgentStore {
@@ -277,6 +419,84 @@ CREATE TABLE IF NOT EXISTS ideas (
             }
             let _ = conn.execute_batch("PRAGMA user_version = 7;");
         }
+        if version < 8 {
+            let audit_cols: Vec<String> = conn
+                .prepare("PRAGMA table_info(audit)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).collect())
+                })
+                .unwrap_or_default();
+            if !audit_cols.iter().any(|c| c == "prev_hash") {
+                let _ = conn.execute("ALTER TABLE audit ADD COLUMN prev_hash TEXT", []);
+            }
+            if !audit_cols.iter().any(|c| c == "hash") {
+                let _ = conn.execute("ALTER TABLE audit ADD COLUMN hash TEXT", []);
+            }
+            let session_cols: Vec<String> = conn
+                .prepare("PRAGMA table_info(sessions)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).collect())
+                })
+                .unwrap_or_default();
+            if !session_cols.iter().any(|c| c == "project") {
+                let _ = conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN project TEXT NOT NULL DEFAULT ''",
+                    [],
+                );
+            }
+            if !session_cols.iter().any(|c| c == "tags") {
+                let _ = conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+                    [],
+                );
+            }
+            let _ = conn.execute_batch(
+                r#"
+CREATE TABLE IF NOT EXISTS usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, run_id TEXT,
+  provider_id TEXT, model TEXT, kind TEXT NOT NULL DEFAULT 'run',
+  prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage(ts DESC);
+CREATE TABLE IF NOT EXISTS search_dirty (k INTEGER PRIMARY KEY CHECK (k = 1), dirty INTEGER NOT NULL DEFAULT 1);
+INSERT OR IGNORE INTO search_dirty(k, dirty) VALUES (1, 1);
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, color TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(kind UNINDEXED, ref UNINDEXED, title, body, tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER IF NOT EXISTS trg_fts_sessions_ai AFTER INSERT ON sessions BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_sessions_au AFTER UPDATE ON sessions BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_sessions_ad AFTER DELETE ON sessions BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_messages_ai AFTER INSERT ON messages BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_messages_au AFTER UPDATE ON messages BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_messages_ad AFTER DELETE ON messages BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_memories_ai AFTER INSERT ON memories BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_memories_au AFTER UPDATE ON memories BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_memories_ad AFTER DELETE ON memories BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_spaces_ai AFTER INSERT ON spaces BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_spaces_au AFTER UPDATE ON spaces BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_spaces_ad AFTER DELETE ON spaces BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_goals_ai AFTER INSERT ON goals BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_goals_au AFTER UPDATE ON goals BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_goals_ad AFTER DELETE ON goals BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_workflows_ai AFTER INSERT ON workflows BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_workflows_au AFTER UPDATE ON workflows BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_workflows_ad AFTER DELETE ON workflows BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ai AFTER INSERT ON audit BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_audit_au AFTER UPDATE ON audit BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE search_dirty SET dirty=1 WHERE k=1; END;
+"#,
+            );
+            // Backfill the HMAC chain over existing audit rows (legacy rows had no hash).
+            let _ = audit_rechain(&conn);
+            let _ = conn.execute_batch("PRAGMA user_version = 8;");
+        }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
             .query_row(
@@ -418,6 +638,10 @@ CREATE TABLE IF NOT EXISTS ideas (
             kind,
         )?;
         let conn = self.conn()?;
+        let _ = conn.execute(
+            "UPDATE sessions SET project=(SELECT project FROM sessions WHERE id=?2), tags=(SELECT tags FROM sessions WHERE id=?2) WHERE id=?1",
+            params![new_id, source_id],
+        );
         if let Some(cutoff) = up_to_message_id {
             conn.execute(
                 "INSERT INTO messages(session_id,run_id,role,content,tool_calls,tool_call_id,tool_name,ok,created_at)
@@ -455,12 +679,14 @@ CREATE TABLE IF NOT EXISTS ideas (
 
     pub fn session_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,title,employee_id,provider_id,model,created_at,updated_at,parent_id,kind FROM sessions WHERE id=?1", params![id], |r| {
+        conn.query_row("SELECT id,title,employee_id,provider_id,model,created_at,updated_at,parent_id,kind,project,tags FROM sessions WHERE id=?1", params![id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
                 "employeeId": r.get::<_, Option<String>>(2)?, "providerId": r.get::<_, Option<String>>(3)?,
                 "model": r.get::<_, Option<String>>(4)?, "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?,
-                "parentId": r.get::<_, Option<String>>(7)?, "kind": r.get::<_, String>(8)?
+                "parentId": r.get::<_, Option<String>>(7)?, "kind": r.get::<_, String>(8)?,
+                "project": r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                "tags": r.get::<_, Option<String>>(10)?.unwrap_or_default()
             }))
         }).ok()
     }
@@ -468,7 +694,7 @@ CREATE TABLE IF NOT EXISTS ideas (
     pub fn sessions_list(&self, limit: i64) -> Result<Vec<Value>, String> {
         let conn = self.conn()?;
         let mut stmt = conn
-            .prepare("SELECT s.id,s.title,s.employee_id,s.created_at,s.updated_at,(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n,s.parent_id,s.kind FROM sessions s ORDER BY s.updated_at DESC LIMIT ?1")
+            .prepare("SELECT s.id,s.title,s.employee_id,s.created_at,s.updated_at,(SELECT COUNT(*) FROM messages m WHERE m.session_id=s.id) AS n,s.parent_id,s.kind,s.project,s.tags FROM sessions s ORDER BY s.updated_at DESC LIMIT ?1")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![limit.clamp(1, 200)], |r| {
@@ -476,11 +702,40 @@ CREATE TABLE IF NOT EXISTS ideas (
                     "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?,
                     "employeeId": r.get::<_, Option<String>>(2)?, "createdAt": r.get::<_, i64>(3)?,
                     "updatedAt": r.get::<_, i64>(4)?, "messageCount": r.get::<_, i64>(5)?,
-                    "parentId": r.get::<_, Option<String>>(6)?, "kind": r.get::<_, String>(7)?
+                    "parentId": r.get::<_, Option<String>>(6)?, "kind": r.get::<_, String>(7)?,
+                    "project": r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                    "tags": r.get::<_, Option<String>>(9)?.unwrap_or_default()
                 }))
             })
             .map_err(|e| e.to_string())?;
         Ok(rows.filter_map(|x| x.ok()).collect())
+    }
+
+    pub fn session_set_meta(&self, id: &str, project: &str, tags: &str) -> Result<(), String> {
+        let conn = self.conn()?;
+        let project = project.trim().chars().take(120).collect::<String>();
+        let tags = tags.trim().chars().take(400).collect::<String>();
+        let n = conn
+            .execute(
+                "UPDATE sessions SET project=?2, tags=?3, updated_at=?4 WHERE id=?1",
+                params![id, project, tags, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("Session introuvable.".into());
+        }
+        Ok(())
+    }
+
+    pub fn session_projects(&self) -> Vec<String> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT DISTINCT project FROM sessions WHERE project != '' ORDER BY project COLLATE NOCASE") else { return Vec::new() };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.filter_map(|x| x.ok()).collect()
     }
 
     pub fn session_delete(&self, id: &str) -> Result<(), String> {
@@ -709,12 +964,119 @@ CREATE TABLE IF NOT EXISTS ideas (
         result: Option<&str>,
         duration_ms: Option<i64>,
     ) {
-        if let Ok(conn) = self.conn() {
+        let Ok(conn) = self.conn() else { return };
+        let ts = now_ms();
+        let args_json = arguments.map(|a| sv(&redact_args(a)));
+        let result_text = result.map(|r| r.chars().take(4000).collect::<String>());
+        let prev: String = conn
+            .query_row(
+                "SELECT COALESCE(hash, 'GENESIS') FROM audit ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .filter(|s: &String| !s.is_empty())
+            .unwrap_or_else(|| "GENESIS".to_string());
+        if conn
+            .execute(
+                "INSERT INTO audit(ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms,prev_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![ts, run_id, session_id, kind, tool, args_json, decision, status, result_text, duration_ms, prev],
+            )
+            .is_ok()
+        {
+            let id = conn.last_insert_rowid();
+            let hash = audit_entry_hash(
+                &prev,
+                id,
+                ts,
+                run_id,
+                session_id,
+                kind,
+                tool,
+                args_json.as_deref(),
+                decision,
+                status,
+                result_text.as_deref(),
+                duration_ms,
+            );
             let _ = conn.execute(
-                "INSERT INTO audit(ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                params![now_ms(), run_id, session_id, kind, tool, arguments.map(|a| sv(&redact_args(a))), decision, status, result.map(|r| r.chars().take(4000).collect::<String>()), duration_ms],
+                "UPDATE audit SET hash=?2 WHERE id=?1",
+                params![id, hash],
             );
         }
+    }
+
+    /// Verifies the HMAC chain of the audit log (detects edits/reordering/forgery without the key).
+    pub fn audit_verify(&self) -> Result<Value, String> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT id,ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms,prev_hash,hash FROM audit ORDER BY id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                    r.get::<_, Option<i64>>(10)?,
+                    r.get::<_, Option<String>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut prev = "GENESIS".to_string();
+        let mut checked = 0i64;
+        for row in rows.flatten() {
+            let (
+                id,
+                ts,
+                run_id,
+                session_id,
+                kind,
+                tool,
+                args,
+                decision,
+                status,
+                result,
+                duration_ms,
+                stored_prev,
+                stored_hash,
+            ) = row;
+            checked += 1;
+            let expected = audit_entry_hash(
+                &prev,
+                id,
+                ts,
+                run_id.as_deref(),
+                session_id.as_deref(),
+                &kind,
+                tool.as_deref(),
+                args.as_deref(),
+                decision.as_deref(),
+                &status,
+                result.as_deref(),
+                duration_ms,
+            );
+            if stored_prev.as_deref() != Some(prev.as_str())
+                || stored_hash.as_deref() != Some(expected.as_str())
+            {
+                return Ok(json!({
+                    "ok": false, "checked": checked, "brokenId": id,
+                    "reason": "Entrée d'audit modifiée, supprimée ou réordonnée (chaîne HMAC invalide)."
+                }));
+            }
+            prev = expected;
+        }
+        Ok(json!({"ok": true, "checked": checked, "brokenId": Value::Null}))
     }
 
     pub fn audit_list(
@@ -746,6 +1108,9 @@ CREATE TABLE IF NOT EXISTS ideas (
         let n = conn
             .execute("DELETE FROM audit WHERE id=?1", params![id])
             .map_err(|e| e.to_string())?;
+        if n > 0 {
+            audit_rechain(&conn)?;
+        }
         Ok(n > 0)
     }
 
@@ -762,6 +1127,9 @@ CREATE TABLE IF NOT EXISTS ideas (
                 .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        if n > 0 {
+            audit_rechain(&conn)?;
+        }
         Ok(n)
     }
 
@@ -1635,12 +2003,173 @@ CREATE TABLE IF NOT EXISTS ideas (
         let audit = conn
             .execute("DELETE FROM audit WHERE ts < ?1", params![cutoff_ms])
             .map_err(|e| e.to_string())?;
+        if audit > 0 {
+            let _ = audit_rechain(&conn);
+        }
         let runs = conn.execute("DELETE FROM runs WHERE COALESCE(ended_at, created_at) < ?1 AND status != 'running'", params![cutoff_ms]).map_err(|e| e.to_string())?;
         let sessions = conn.execute("DELETE FROM sessions WHERE updated_at < ?1 AND id NOT IN (SELECT DISTINCT session_id FROM messages) AND id NOT IN (SELECT DISTINCT session_id FROM runs)", params![cutoff_ms]).map_err(|e| e.to_string())?;
         if vacuum {
             let _ = conn.execute_batch("VACUUM;");
         }
         Ok(json!({"messages": messages, "audit": audit, "runs": runs, "sessions": sessions}))
+    }
+
+    /// Per-category retention (0 = keep forever). Re-signs the audit chain after pruning.
+    pub fn prune_fine(
+        &self,
+        messages_days: i64,
+        audit_days: i64,
+        runs_days: i64,
+    ) -> Result<Value, String> {
+        let conn = self.conn()?;
+        let now = now_ms();
+        let cutoff = |days: i64| now - days.clamp(1, 3650) * 86_400_000;
+        let messages = if messages_days > 0 {
+            conn.execute(
+                "DELETE FROM messages WHERE created_at < ?1",
+                params![cutoff(messages_days)],
+            )
+            .map_err(|e| e.to_string())? as i64
+        } else {
+            0
+        };
+        let audit = if audit_days > 0 {
+            conn.execute(
+                "DELETE FROM audit WHERE ts < ?1",
+                params![cutoff(audit_days)],
+            )
+            .map_err(|e| e.to_string())? as i64
+        } else {
+            0
+        };
+        if audit > 0 {
+            let _ = audit_rechain(&conn);
+        }
+        let runs = if runs_days > 0 {
+            conn.execute(
+                "DELETE FROM runs WHERE COALESCE(ended_at, created_at) < ?1 AND status != 'running'",
+                params![cutoff(runs_days)],
+            )
+            .map_err(|e| e.to_string())? as i64
+        } else {
+            0
+        };
+        let old_days = [messages_days, runs_days]
+            .into_iter()
+            .filter(|d| *d > 0)
+            .min()
+            .unwrap_or(0);
+        let sessions = if old_days > 0 {
+            conn.execute(
+                "DELETE FROM sessions WHERE updated_at < ?1 AND id NOT IN (SELECT DISTINCT session_id FROM messages) AND id NOT IN (SELECT DISTINCT session_id FROM runs)",
+                params![cutoff(old_days)],
+            )
+            .map_err(|e| e.to_string())? as i64
+        } else {
+            0
+        };
+        Ok(json!({
+            "messages": messages, "audit": audit, "runs": runs, "sessions": sessions,
+            "messagesDays": messages_days, "auditDays": audit_days, "runsDays": runs_days
+        }))
+    }
+
+    // ------------------------------------------------------------ usage (observability)
+    pub fn usage_add(
+        &self,
+        run_id: Option<&str>,
+        provider_id: &str,
+        model: &str,
+        kind: &str,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+        cost_usd: f64,
+    ) {
+        let Ok(conn) = self.conn() else { return };
+        let total = (prompt_tokens + completion_tokens).max(0);
+        let _ = conn.execute(
+            "INSERT INTO usage(ts,run_id,provider_id,model,kind,prompt_tokens,completion_tokens,total_tokens,cost_usd) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![now_ms(), run_id, provider_id, model, kind, prompt_tokens.max(0), completion_tokens.max(0), total, cost_usd.max(0.0)],
+        );
+    }
+
+    pub fn usage_summary(&self, days: i64) -> Value {
+        let Ok(conn) = self.conn() else {
+            return json!({"total": {}, "byModel": []});
+        };
+        let cutoff = if days <= 0 {
+            0
+        } else {
+            now_ms() - days.clamp(1, 3650) * 86_400_000
+        };
+        let mut by_model = Vec::new();
+        let mut total_tokens = 0i64;
+        let mut total_cost = 0.0f64;
+        let mut total_runs = 0i64;
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT COALESCE(provider_id,''), COALESCE(model,''), kind, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(cost_usd),0) FROM usage WHERE ts >= ?1 GROUP BY provider_id, model, kind ORDER BY SUM(total_tokens) DESC",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![cutoff], |r| {
+                Ok(json!({
+                    "providerId": r.get::<_, String>(0)?, "model": r.get::<_, String>(1)?,
+                    "kind": r.get::<_, String>(2)?, "count": r.get::<_, i64>(3)?,
+                    "promptTokens": r.get::<_, i64>(4)?, "completionTokens": r.get::<_, i64>(5)?,
+                    "totalTokens": r.get::<_, i64>(6)?, "costUsd": r.get::<_, f64>(7)?
+                }))
+            }) {
+                for v in rows.flatten() {
+                    total_tokens += v["totalTokens"].as_i64().unwrap_or(0);
+                    total_cost += v["costUsd"].as_f64().unwrap_or(0.0);
+                    total_runs += v["count"].as_i64().unwrap_or(0);
+                    by_model.push(v);
+                }
+            }
+        }
+        json!({
+            "days": days,
+            "total": {"count": total_runs, "totalTokens": total_tokens, "costUsd": (total_cost * 1_000_000.0).round() / 1_000_000.0},
+            "byModel": by_model
+        })
+    }
+
+    // ------------------------------------------------------------ global FTS5 search
+    pub fn search_global(&self, query: &str, limit: i64) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let dirty: Option<i64> = conn
+            .query_row("SELECT dirty FROM search_dirty WHERE k=1", [], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if dirty.unwrap_or(1) != 0 {
+            rebuild_search_index(&conn)?;
+        }
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(|w| w.replace(['"', '*', '(', ')', ':', '^'], " "))
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let matcher = terms
+            .iter()
+            .map(|w| format!("\"{}\"*", w))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let mut stmt = conn
+            .prepare("SELECT kind, ref, title, snippet(search_fts, 3, '', '', '…', 18) FROM search_fts WHERE search_fts MATCH ?1 ORDER BY bm25(search_fts) LIMIT ?2")
+            .map_err(|e| format!("Recherche FTS5 : {e}"))?;
+        let rows = stmt
+            .query_map(params![matcher, limit.clamp(1, 100)], |r| {
+                Ok(json!({
+                    "kind": r.get::<_, String>(0)?,
+                    "ref": r.get::<_, String>(1)?,
+                    "title": r.get::<_, String>(2)?,
+                    "snippet": r.get::<_, String>(3)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|x| x.ok()).collect())
     }
 
     pub fn prune(&self, retention_days: i64) -> Result<Value, String> {
@@ -1978,5 +2507,107 @@ mod tests {
         assert_eq!(store.audit_clear_all().unwrap(), 1);
         assert!(store.audit_list(10, None, None).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&store.path.parent().unwrap());
+    }
+    #[test]
+    fn audit_chain_detects_tampering_and_survives_legitimate_delete() {
+        let store = temp_store("audit-chain");
+        store.audit_add(
+            None,
+            None,
+            "tool",
+            Some("a"),
+            Some(&json!({"x": 1})),
+            Some("allowed"),
+            "ok",
+            Some("r1"),
+            Some(12),
+        );
+        store.audit_add(
+            None,
+            None,
+            "tool",
+            Some("b"),
+            None,
+            Some("allowed"),
+            "ok",
+            Some("r2"),
+            None,
+        );
+        let ok = store.audit_verify().unwrap();
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(ok["checked"], 2);
+        // direct tampering without the HMAC key is detected
+        let conn = store.conn().unwrap();
+        conn.execute("UPDATE audit SET result='falsifié' WHERE id=1", [])
+            .unwrap();
+        let bad = store.audit_verify().unwrap();
+        assert_eq!(bad["ok"], false, "{bad}");
+        assert_eq!(bad["brokenId"], 1);
+        // legitimate app deletion re-signs the remaining log
+        let entries = store.audit_list(10, None, None).unwrap();
+        let first_id = entries.last().unwrap()["id"].as_i64().unwrap();
+        assert!(store.audit_delete(first_id).unwrap());
+        assert_eq!(store.audit_verify().unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn global_fts5_search_and_session_meta() {
+        let store = temp_store("fts");
+        let sid = store.session_create("Recherche projet", None).unwrap();
+        store
+            .session_set_meta(&sid, "Alpha", "urgent,facture")
+            .unwrap();
+        let s = store.session_get(&sid).unwrap();
+        assert_eq!(s["project"], "Alpha");
+        assert_eq!(s["tags"], "urgent,facture");
+        assert_eq!(store.session_projects(), vec!["Alpha".to_string()]);
+        store
+            .message_add(
+                &sid,
+                None,
+                "user",
+                "Où est la facture de lumière ?",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let hits = store.search_global("facture", 10).unwrap();
+        assert!(
+            hits.iter()
+                .any(|h| h["kind"] == "message" && h["ref"] == sid.as_str()),
+            "{hits:?}"
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h["kind"] == "session" && h["title"] == "Recherche projet"),
+            "{hits:?}"
+        );
+        assert!(store
+            .search_global("introuvablexyz", 10)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn usage_summary_and_fine_retention() {
+        let store = temp_store("usage-retention");
+        store.usage_add(Some("r1"), "openrouter", "model-a", "run", 100, 50, 0.0012);
+        store.usage_add(Some("r2"), "openrouter", "model-a", "run", 200, 100, 0.0024);
+        let sum = store.usage_summary(30);
+        assert_eq!(sum["total"]["totalTokens"], 450);
+        assert_eq!(sum["total"]["count"], 2);
+        assert_eq!(sum["byModel"][0]["model"], "model-a");
+        let sid = store.session_create("Vieille", None).unwrap();
+        store
+            .message_add(&sid, None, "user", "vieux message", None, None, None)
+            .unwrap();
+        let res = store.prune_fine(1, 0, 0).unwrap();
+        // just created -> not old enough; check config echoed
+        assert_eq!(res["messagesDays"], 1);
+        assert_eq!(res["auditDays"], 0);
+        let res0 = store.prune_fine(0, 0, 0).unwrap();
+        assert_eq!(res0["messages"], 0);
+        assert_eq!(store.audit_verify().unwrap()["ok"], true);
     }
 }

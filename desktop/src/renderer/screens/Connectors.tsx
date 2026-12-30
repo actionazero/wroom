@@ -479,6 +479,9 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [passphrase, setPassphrase] = useState("");
   const [busyBackup, setBusyBackup] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<string | null>(null);
+  const [vault, setVault] = useState<{ enabled: boolean; lockedOnDisk?: boolean; note?: string } | null>(null);
+  const [vaultPass, setVaultPass] = useState("");
+  const [busyVault, setBusyVault] = useState(false);
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -550,7 +553,38 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
     call<ServiceStatus>("agent.serviceStatus", {}, { quiet: true }).then(setService, () => undefined);
     call<{ items: { name: string; bytes: number; modifiedAt: number; encrypted: boolean }[] }>("agent.backupList", {}, { quiet: true })
       .then((r) => setBackups(r.items ?? []), () => undefined);
+    call<{ enabled: boolean; lockedOnDisk?: boolean; note?: string }>("vault.status", {}, { quiet: true })
+      .then(setVault, () => undefined);
   }, []);
+  const enableVault = async () => {
+    if (vaultPass.trim().length < 8) {
+      pushToast({ tone: "danger", title: t("Le mot de passe du coffre doit contenir au moins 8 caractères.") }, 5000);
+      return;
+    }
+    setBusyVault(true);
+    try {
+      const st = await call<{ enabled: boolean }>("vault.enable", { passphrase: vaultPass.trim() });
+      setVault(st);
+      setVaultPass("");
+      pushToast({ tone: "ok", title: t("Chiffrement au repos activé : agent.db et workspace seront chiffrés à la fermeture.") }, 5000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyVault(false);
+    }
+  };
+  const disableVault = async () => {
+    setBusyVault(true);
+    try {
+      const st = await call<{ enabled: boolean }>("vault.disable", {});
+      setVault(st);
+      pushToast({ tone: "ok", title: t("Chiffrement au repos désactivé") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyVault(false);
+    }
+  };
 
   const createBackup = async () => {
     setBusyBackup("create");
@@ -880,6 +914,25 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
       <section className="glass-card rounded-lg p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
+            <h2 className="text-md font-semibold text-ink">{t("Chiffrement au repos (coffre AES-256)")}</h2>
+            <p className="mt-1 text-sm text-ink-2">{t("Chiffre agent.db et workspace avec openssl AES-256 à la fermeture propre de Wroom et les déverrouille au démarrage suivant. La phrase secrète reste dans le trousseau système ; un arrêt brutal laisse les fichiers de travail en clair.")}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Pill tone={vault?.enabled ? "ok" : "neutral"}>{vault?.enabled ? t("Coffre activé") : t("Coffre désactivé")}</Pill>
+            {vault?.lockedOnDisk && <Pill tone="attention">{t("Verrouillé sur disque")}</Pill>}
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <TextInput type="password" value={vaultPass} onChange={(e) => setVaultPass(e.target.value)} placeholder={t("Phrase secrète du coffre (min. 8 caractères)")} aria-label={t("Phrase secrète du coffre")} className="h-9 min-w-[240px] flex-1" />
+          <Button size="sm" variant="secondary" icon={<Save className="size-3.5" />} loading={busyVault} onClick={() => void enableVault()}>{t("Activer le chiffrement au repos")}</Button>
+          {vault?.enabled && <Button size="sm" variant="ghost" disabled={busyVault} onClick={() => void disableVault()}>{t("Désactiver")}</Button>}
+        </div>
+        {vault?.note && <p className="mt-2 text-xs text-ink-3">{t(vault.note)}</p>}
+      </section>
+
+      <section className="glass-card rounded-lg p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
             <h2 className="text-md font-semibold text-ink">{t("Sauvegardes automatiques et restauration")}</h2>
             <p className="mt-1 text-sm text-ink-2">{t("Archive complète (state.json, agent.db et workspace) créée automatiquement selon l'intervalle configuré, avec rétention. Définissez un mot de passe pour chiffrer les archives en AES-256 (openssl). La restauration prépare les fichiers et s'applique au prochain redémarrage de Wroom.")}</p>
           </div>
@@ -962,8 +1015,20 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Modèle Whisper (chemin ggml)")} htmlFor="set-vmodel">
               <TextInput id="set-vmodel" value={draft.voiceModelPath} onChange={(e) => setDraft({ ...draft, voiceModelPath: e.target.value })} placeholder={voice?.defaultModelPath} />
             </Field>
-            <Field label={t("Rétention messages/audit (jours, 0 = illimité)")} htmlFor="set-retention">
+            <Field label={t("Rétention globale (jours, 0 = illimité)")} htmlFor="set-retention">
               <TextInput id="set-retention" type="number" min={0} max={3650} value={draft.retentionDays} onChange={(e) => setDraft({ ...draft, retentionDays: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Rétention des messages (jours)")} htmlFor="set-retention-messages">
+              <TextInput id="set-retention-messages" type="number" min={0} max={3650} value={draft.retentionMessagesDays ?? draft.retentionDays} onChange={(e) => setDraft({ ...draft, retentionMessagesDays: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Rétention de l'audit (jours)")} htmlFor="set-retention-audit">
+              <TextInput id="set-retention-audit" type="number" min={0} max={3650} value={draft.retentionAuditDays ?? draft.retentionDays} onChange={(e) => setDraft({ ...draft, retentionAuditDays: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Rétention des exécutions (jours)")} htmlFor="set-retention-runs">
+              <TextInput id="set-retention-runs" type="number" min={0} max={3650} value={draft.retentionRunsDays ?? draft.retentionDays} onChange={(e) => setDraft({ ...draft, retentionRunsDays: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Rétention des sauvegardes (jours)")} htmlFor="set-retention-backups">
+              <TextInput id="set-retention-backups" type="number" min={1} max={365} value={draft.retentionBackupsDays ?? 14} onChange={(e) => setDraft({ ...draft, retentionBackupsDays: Number(e.target.value) })} />
             </Field>
             <div className="flex items-end gap-3">
               <div className="flex-1">

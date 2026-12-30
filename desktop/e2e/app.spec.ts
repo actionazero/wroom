@@ -19,6 +19,19 @@ test.describe("Studio", () => {
     await expect.poll(async () => (await lastCall(page, "job.create"))?.input.kind).toBe("video");
     await expect.poll(async () => (await lastCall(page, "job.create"))?.input.prompt).toBe("Vague au lever du jour");
     await expect(page.getByText("Vague au lever du jour").first()).toBeVisible();
+
+    // Storyboard automatique multi-scènes (cohérence personnage/style + plan + lancement).
+    await page.getByRole("button", { name: "Storyboard" }).click();
+    const story = page.getByRole("dialog");
+    await expect(story.getByText("Storyboard automatique multi-scènes")).toBeVisible();
+    await story.locator("textarea").fill("Un astronaute explore une planète de glace");
+    await story.locator("select").selectOption("2");
+    await story.getByRole("button", { name: "Planifier les scènes" }).click();
+    await expect.poll(async () => (await lastCall(page, "media.storyboard"))?.input.scenes).toBe(2);
+    await expect(story.getByText(/Scène 1 :/)).toBeVisible();
+    await clearCalls(page);
+    await story.getByRole("button", { name: "Lancer les 2 scènes" }).click();
+    await expect.poll(async () => (await calls(page)).filter((c) => c.command === "job.create").length).toBe(2);
   });
 });
 
@@ -32,6 +45,9 @@ test.describe("Agent", () => {
     await page.getByRole("button", { name: "Envoyer (Entrer)" }).click();
     await expect.poll(async () => (await lastCall(page, "agent.start"))?.input.prompt).toBe("Résume mes objectifs");
     await expect(page.getByText("Réponse de test : Résume mes objectifs")).toBeVisible();
+    await page.getByLabel("Projet de la conversation").fill("Projet Alpha");
+    await page.getByLabel("Projet de la conversation").blur();
+    await expect.poll(async () => (await lastCall(page, "agent.sessionMeta"))?.input.project).toBe("Projet Alpha");
   });
 
   test("approuve un outil agent avec portée 1 heure puis refuse une action Computer Use", async ({ page }) => {
@@ -218,6 +234,20 @@ test.describe("Espaces", () => {
   });
 });
 
+test.describe("Recherche globale", () => {
+  test("ouvre la recherche FTS globale depuis la barre latérale et navigue vers un résultat", async ({ page }) => {
+    await installMock(page, { route: "/studio", sessions: [{ id: "ses_search", title: "Recherche FTS", kind: "main", createdAt: 1, updatedAt: 1 }] });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Recherche globale" }).click();
+    const dlg = page.getByRole("dialog");
+    await dlg.getByLabel("Recherche globale").fill("voix");
+    await expect.poll(async () => (await lastCall(page, "search.global"))?.input.query).toBe("voix");
+    await expect(dlg.getByText("Recherche FTS")).toBeVisible();
+    await dlg.getByText("Recherche FTS").click();
+    await expect(page.getByRole("radio", { name: "Agent" })).toHaveAttribute("aria-checked", "true");
+  });
+});
+
 test.describe("Activité", () => {
   test("filtre, calcule les statistiques, exporte JSON/CSV et supprime", async ({ page }) => {
     const now = Date.now();
@@ -236,6 +266,11 @@ test.describe("Activité", () => {
     await expect(page.getByText("Erreurs : 1")).toBeVisible();
     await expect(page.getByText("Refusés : 1")).toBeVisible();
     await expect(page.getByText("3 / 3")).toBeVisible();
+    await expect(page.getByText("Consommation & coûts (30 jours)")).toBeVisible();
+    await clearCalls(page);
+    await page.getByRole("button", { name: "Vérifier l'intégrité" }).click();
+    await expect.poll(async () => (await calls(page)).some((c) => c.command === "agent.auditVerify")).toBe(true);
+    await expect(page.getByText(/Chaîne HMAC vérifiée/)).toBeVisible();
 
     await page.getByPlaceholder("Rechercher outil, décision, résultat, run…").fill("run_shell");
     await expect(page.locator("article")).toHaveCount(1);

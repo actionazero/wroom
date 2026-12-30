@@ -1,0 +1,27 @@
+services:
+  wroom:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+    image: wroom:local
+    container_name: wroom
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:47821:47821"
+    environment:
+      WROOM_API_ENABLED: "1"
+      WROOM_API_PORT: "47821"
+      WROOM_API_ACCESS: "lan"
+      # Optional bootstrap staff key (wsk_…): stored hashed in state.json, never in logs.
+      # WROOM_BOOTSTRAP_API_KEY: "wsk_..."
+    volumes:
+      - wroom-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:47821/v1/push/key"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  wroom-data:

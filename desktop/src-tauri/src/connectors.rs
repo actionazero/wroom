@@ -3,6 +3,7 @@
 //! Secrets live in the OS keyring; non-secret configuration lives in SQLite.
 use crate::agent_db::AgentStore;
 use crate::sandbox::{binary_available, truncate_chars};
+use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -17,10 +18,16 @@ pub fn secret_fields(kind: &str) -> &'static [&'static str] {
         "whatsapp" => &["token", "verifyToken", "appSecret"],
         "email" => &["password", "oauthClientSecret", "oauthRefreshToken"],
         "calendar" => &["caldavPassword", "oauthClientSecret", "oauthRefreshToken"],
+        "googleDrive" => &["oauthClientSecret", "oauthRefreshToken"],
+        "dropbox" => &["token"],
+        "stripe" => &["apiKey"],
+        "paypal" => &["clientSecret"],
+        "poppy" => &["token"],
         "vm" => &["privateKey"],
         "metaAds" | "hubspot" | "customHttp" => &["token"],
         "xero" => &["clientSecret", "refreshToken"],
-        "discord" | "slack" | "webhook" | "rss" => &[],
+        "discord" | "slack" => &["botToken"],
+        "webhook" | "rss" => &[],
         _ => &["token"],
     }
 }
@@ -40,12 +47,20 @@ pub fn kind_schema() -> Value {
             ]
         },
         {
-            "kind": "discord", "label": "Discord", "description": "Envoi de messages via un webhook Discord.",
-            "fields": [{"name": "webhookUrl", "label": "URL du webhook", "required": true}]
+            "kind": "discord", "label": "Discord", "description": "Envoi et lecture de messages Discord : webhook et/ou bot (jeton + salon).",
+            "fields": [
+                {"name": "webhookUrl", "label": "URL du webhook (optionnelle)", "required": false},
+                {"name": "botToken", "label": "Jeton de bot Discord (entrant/sortant)", "secret": true, "required": false},
+                {"name": "channelId", "label": "Identifiant du salon (lecture / bot)", "required": false}
+            ]
         },
         {
-            "kind": "slack", "label": "Slack", "description": "Envoi de messages via un webhook Slack.",
-            "fields": [{"name": "webhookUrl", "label": "URL du webhook", "required": true}]
+            "kind": "slack", "label": "Slack", "description": "Envoi et lecture de messages Slack : webhook et/ou bot (jeton + canal).",
+            "fields": [
+                {"name": "webhookUrl", "label": "URL du webhook (optionnelle)", "required": false},
+                {"name": "botToken", "label": "Jeton de bot Slack (xoxb-…)", "secret": true, "required": false},
+                {"name": "channel", "label": "Canal par défaut (ex. #general ou C123)", "required": false}
+            ]
         },
         {
             "kind": "webhook", "label": "Webhook générique", "description": "POST JSON vers une URL (n8n, Make, Zapier, service maison…).",
@@ -154,6 +169,41 @@ pub fn kind_schema() -> Value {
             ]
         },
         {
+            "kind": "googleDrive", "label": "Google Drive", "description": "Lister, télécharger et envoyer des fichiers Google Drive via l'API Drive (OAuth2).",
+            "fields": [
+                {"name": "oauthClientId", "label": "OAuth2 Google : client_id", "required": true},
+                {"name": "oauthClientSecret", "label": "OAuth2 Google : client_secret", "secret": true, "required": true},
+                {"name": "oauthRefreshToken", "label": "OAuth2 Google : refresh_token", "secret": true, "required": true},
+                {"name": "folderId", "label": "Dossier Drive par défaut (optionnel)", "required": false}
+            ]
+        },
+        {
+            "kind": "dropbox", "label": "Dropbox", "description": "Lister, télécharger et envoyer des fichiers Dropbox (jeton d'accès).",
+            "fields": [
+                {"name": "token", "label": "Jeton d'accès Dropbox", "secret": true, "required": true},
+                {"name": "folder", "label": "Dossier par défaut (ex. /Wroom)", "required": false}
+            ]
+        },
+        {
+            "kind": "stripe", "label": "Stripe", "description": "Clients et paiements Stripe (lecture seule, clé API).",
+            "fields": [{"name": "apiKey", "label": "Clé secrète Stripe (sk_…)", "secret": true, "required": true}]
+        },
+        {
+            "kind": "paypal", "label": "PayPal", "description": "Transactions PayPal (API Reporting, OAuth2 client credentials).",
+            "fields": [
+                {"name": "clientId", "label": "PayPal : client_id", "required": true},
+                {"name": "clientSecret", "label": "PayPal : client_secret", "secret": true, "required": true},
+                {"name": "mode", "label": "Mode : live ou sandbox (défaut live)", "required": false}
+            ]
+        },
+        {
+            "kind": "poppy", "label": "Poppy (agents marchands)", "description": "Découverte du manifeste poppy.json et appels aux agents marchands compatibles Poppy.",
+            "fields": [
+                {"name": "baseUrl", "label": "URL de base du serveur Poppy", "required": true},
+                {"name": "token", "label": "Jeton d'accès (optionnel)", "secret": true, "required": false}
+            ]
+        },
+        {
             "kind": "vm", "label": "VM / Serveur distant (SSH)", "description": "Machine Linux persistante distante (VPS, Proxmox, cloud) pilotée en SSH : commandes, transfert de fichiers, état. Clé privée stockée dans le trousseau.",
             "fields": [
                 {"name": "host", "label": "Hôte SSH", "required": true},
@@ -183,6 +233,11 @@ pub fn kind_label(kind: &str) -> &'static str {
         "facebook" => "Facebook Page",
         "hubspot" => "HubSpot CRM",
         "xero" => "Xero",
+        "googleDrive" => "Google Drive",
+        "dropbox" => "Dropbox",
+        "stripe" => "Stripe",
+        "paypal" => "PayPal",
+        "poppy" => "Poppy",
         "customHttp" => "Connecteur HTTP personnalisé",
         "vm" => "VM / Serveur distant",
         _ => "Connecteur",
@@ -1193,6 +1248,41 @@ pub fn tool_defs(store: &AgentStore) -> Vec<Value> {
         defs.push(json!({"name": "calendar_add_event", "description": "Ajouter un événement au calendrier (local, CalDAV ou Google Calendar).", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string", "description": "ISO ex. 2026-12-30T14:00"}, "end": {"type": "string"}, "notes": {"type": "string"}, "connector": {"type": "string"}}, "required": ["title", "start"]}}));
         defs.push(json!({"name": "calendar_delete_event", "description": "Supprimer un événement du calendrier par son UID/identifiant (local, CalDAV ou Google Calendar). Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"uid": {"type": "string"}, "connector": {"type": "string"}}, "required": ["uid"]}}));
     }
+    if has("discord") {
+        defs.push(json!({"name": "discord_read_messages", "description": "Lire les derniers messages d'un salon Discord (bot).", "inputSchema": {"type": "object", "properties": {"channel_id": {"type": "string"}, "limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+    }
+    if has("slack") {
+        defs.push(json!({"name": "slack_read_messages", "description": "Lire les derniers messages d'un canal Slack (bot).", "inputSchema": {"type": "object", "properties": {"channel": {"type": "string"}, "limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+    }
+    if has("email") {
+        defs.push(json!({"name": "gmail_list", "description": "Lister les e-mails Gmail via l'API Google (OAuth2 du connecteur e-mail).", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "query": {"type": "string"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "gmail_read", "description": "Lire un e-mail Gmail par son identifiant (API Google).", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
+        defs.push(json!({"name": "gmail_send", "description": "Envoyer un e-mail via l'API Gmail. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
+        defs.push(json!({"name": "outlook_list", "description": "Lister les e-mails Outlook/Microsoft 365 via Microsoft Graph.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "outlook_read", "description": "Lire un e-mail Outlook via Microsoft Graph.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["id"]}}));
+        defs.push(json!({"name": "outlook_send", "description": "Envoyer un e-mail via Microsoft Graph. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}, "connector": {"type": "string"}}, "required": ["to", "subject", "body"]}}));
+    }
+    if has("googleDrive") {
+        defs.push(json!({"name": "drive_list", "description": "Lister les fichiers Google Drive.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "query": {"type": "string"}, "folder_id": {"type": "string"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "drive_download", "description": "Télécharger un fichier Google Drive dans le workspace.", "inputSchema": {"type": "object", "properties": {"file_id": {"type": "string"}, "local_path": {"type": "string"}, "connector": {"type": "string"}}, "required": ["file_id"]}}));
+        defs.push(json!({"name": "drive_upload", "description": "Envoyer un fichier du workspace vers Google Drive. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"local_path": {"type": "string"}, "name": {"type": "string"}, "folder_id": {"type": "string"}, "connector": {"type": "string"}}, "required": ["local_path"]}}));
+    }
+    if has("dropbox") {
+        defs.push(json!({"name": "dropbox_list", "description": "Lister les fichiers Dropbox.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "dropbox_download", "description": "Télécharger un fichier Dropbox dans le workspace.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "local_path": {"type": "string"}, "connector": {"type": "string"}}, "required": ["path"]}}));
+        defs.push(json!({"name": "dropbox_upload", "description": "Envoyer un fichier du workspace vers Dropbox. Action sensible soumise à approbation.", "inputSchema": {"type": "object", "properties": {"local_path": {"type": "string"}, "remote_path": {"type": "string"}, "connector": {"type": "string"}}, "required": ["local_path", "remote_path"]}}));
+    }
+    if has("stripe") {
+        defs.push(json!({"name": "stripe_list_customers", "description": "Lister les clients Stripe.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "email": {"type": "string"}, "connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "stripe_list_payments", "description": "Lister les paiements/charges Stripe.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "connector": {"type": "string"}}}}));
+    }
+    if has("paypal") {
+        defs.push(json!({"name": "paypal_transactions", "description": "Lister les transactions PayPal des 30 derniers jours (ou dates fournies).", "inputSchema": {"type": "object", "properties": {"start_date": {"type": "string"}, "end_date": {"type": "string"}, "connector": {"type": "string"}}}}));
+    }
+    if has("poppy") {
+        defs.push(json!({"name": "poppy_manifest", "description": "Découvrir le manifeste poppy.json d'un serveur d'agents marchands compatible Poppy.", "inputSchema": {"type": "object", "properties": {"connector": {"type": "string"}}}}));
+        defs.push(json!({"name": "poppy_call", "description": "Appeler un agent/tool Poppy via son endpoint JSON (manifeste).", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "payload": {"type": "object"}, "connector": {"type": "string"}}, "required": ["path"]}}));
+    }
     if has("email") {
         defs.push(json!({"name": "email_list", "description": "Lister les derniers e-mails (IMAP), avec recherche texte optionnelle.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "number"}, "unseen": {"type": "boolean"}, "query": {"type": "string"}, "connector": {"type": "string"}}}}));
         defs.push(json!({"name": "email_read", "description": "Lire le contenu d'un e-mail par son identifiant IMAP et enregistrer ses pièces jointes dans le workspace si demandé.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "save_attachments": {"type": "boolean"}, "connector": {"type": "string"}}, "required": ["id"]}}));
@@ -1241,6 +1331,8 @@ pub fn is_connector_tool(name: &str) -> bool {
         "telegram_send_message"
             | "discord_send_message"
             | "slack_send_message"
+            | "discord_read_messages"
+            | "slack_read_messages"
             | "webhook_post"
             | "github_notifications"
             | "github_search_issues"
@@ -1267,6 +1359,23 @@ pub fn is_connector_tool(name: &str) -> bool {
             | "email_list"
             | "email_read"
             | "email_send"
+            | "gmail_list"
+            | "gmail_read"
+            | "gmail_send"
+            | "outlook_list"
+            | "outlook_read"
+            | "outlook_send"
+            | "drive_list"
+            | "drive_download"
+            | "drive_upload"
+            | "dropbox_list"
+            | "dropbox_download"
+            | "dropbox_upload"
+            | "stripe_list_customers"
+            | "stripe_list_payments"
+            | "paypal_transactions"
+            | "poppy_manifest"
+            | "poppy_call"
             | "whatsapp_send_message"
             | "instagram_profile"
             | "instagram_list_media"
@@ -1720,6 +1829,109 @@ fn meta_ad_account(row: &Value) -> String {
     }
 }
 
+fn safe_upload_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(100)
+        .collect();
+    if cleaned.trim().is_empty() || cleaned.starts_with('.') {
+        "fichier".to_string()
+    } else {
+        cleaned
+    }
+}
+
+async fn save_workspace_file(
+    data_dir: &Path,
+    sub: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let ws = crate::sandbox::workspace_dir(data_dir);
+    let dir = ws.join(sub);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Dossier téléchargement : {e}"))?;
+    let path = dir.join(safe_upload_name(name));
+    std::fs::write(&path, bytes).map_err(|e| format!("Écriture fichier : {e}"))?;
+    let rel = path
+        .strip_prefix(&ws)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.to_string_lossy().to_string());
+    Ok(rel)
+}
+
+fn json_text(v: &Value) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| v.to_string())
+}
+
+async fn response_json(resp: reqwest::Response, label: &str) -> Result<Value, String> {
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "{label} HTTP {} : {}",
+            status.as_u16(),
+            truncate_chars(&text, 250)
+        ));
+    }
+    serde_json::from_str(&text).map_err(|_| {
+        format!(
+            "{label} : réponse invalide ({})",
+            truncate_chars(&text, 200)
+        )
+    })
+}
+
+fn gmail_extract_body(payload: &Value) -> String {
+    if let Some(data) = payload.pointer("/body/data").and_then(|v| v.as_str()) {
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        if let Ok(bytes) = engine.decode(data.trim_end_matches('=')) {
+            return String::from_utf8_lossy(&bytes).to_string();
+        }
+    }
+    if let Some(parts) = payload.get("parts").and_then(|v| v.as_array()) {
+        for part in parts {
+            let mime = part.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+            if mime == "text/plain" || mime == "text/html" {
+                let body = gmail_extract_body(part);
+                if !body.trim().is_empty() {
+                    return body;
+                }
+            }
+        }
+        for part in parts {
+            let body = gmail_extract_body(part);
+            if !body.trim().is_empty() {
+                return body;
+            }
+        }
+    }
+    String::new()
+}
+
+fn gmail_header(payload: &Value, name: &str) -> String {
+    payload
+        .get("headers")
+        .and_then(|v| v.as_array())
+        .and_then(|a| {
+            a.iter().find(|h| {
+                h["name"]
+                    .as_str()
+                    .map(|n| n.eq_ignore_ascii_case(name))
+                    .unwrap_or(false)
+            })
+        })
+        .and_then(|h| h["value"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 pub(crate) async fn call_tool_local(
     store: &AgentStore,
     data_dir: &Path,
@@ -1826,12 +2038,43 @@ pub(crate) async fn call_tool_local(
         }
         "discord_send_message" => {
             let row = choose(&rows, "discord", wanted)?;
-            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private)
-                .await?
-                .to_string();
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let webhook = cfg_str(row, "webhookUrl");
+            if !webhook.is_empty() {
+                let url = crate::net_guard::check_url(&webhook, allow_private)
+                    .await?
+                    .to_string();
+                let resp = http
+                    .post(&url)
+                    .json(&json!({"content": content}))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Discord : {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!(
+                        "Discord a refusé le message (HTTP {}).",
+                        resp.status().as_u16()
+                    ));
+                }
+                return Ok(json!({"sent": true}));
+            }
+            let id = row["id"].as_str().unwrap_or("");
+            let token =
+                secret_value_local(id, "botToken").ok_or("Jeton de bot Discord manquant.")?;
+            let channel = args
+                .get("channel_id")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "channelId"));
+            if channel.is_empty() {
+                return Err("Salon Discord (channelId) manquant.".into());
+            }
             let resp = http
-                .post(&url)
+                .post(format!(
+                    "https://discord.com/api/v10/channels/{channel}/messages"
+                ))
+                .header("Authorization", format!("Bot {token}"))
                 .json(&json!({"content": content}))
                 .send()
                 .await
@@ -1844,25 +2087,131 @@ pub(crate) async fn call_tool_local(
             }
             Ok(json!({"sent": true}))
         }
+        "discord_read_messages" => {
+            let row = choose(&rows, "discord", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token =
+                secret_value_local(id, "botToken").ok_or("Jeton de bot Discord manquant.")?;
+            let channel = args
+                .get("channel_id")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "channelId"));
+            if channel.is_empty() {
+                return Err("Salon Discord (channelId) manquant.".into());
+            }
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20)
+                .clamp(1, 100);
+            let resp = http
+                .get(format!(
+                    "https://discord.com/api/v10/channels/{channel}/messages"
+                ))
+                .query(&[("limit", limit.to_string())])
+                .header("Authorization", format!("Bot {token}"))
+                .send()
+                .await
+                .map_err(|e| format!("Discord : {e}"))?;
+            let v = response_json(resp, "Discord").await?;
+            let items: Vec<Value> = v.as_array().map(|a| a.iter().map(|m| json!({
+                "id": m["id"], "author": m["author"]["username"], "content": m["content"], "timestamp": m["timestamp"]
+            })).collect()).unwrap_or_default();
+            Ok(json!({"channelId": channel, "items": items}))
+        }
         "slack_send_message" => {
             let row = choose(&rows, "slack", wanted)?;
-            let url = crate::net_guard::check_url(&cfg_str(row, "webhookUrl"), allow_private)
-                .await?
-                .to_string();
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let webhook = cfg_str(row, "webhookUrl");
+            if !webhook.is_empty() {
+                let url = crate::net_guard::check_url(&webhook, allow_private)
+                    .await?
+                    .to_string();
+                let resp = http
+                    .post(&url)
+                    .json(&json!({"text": text}))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Slack : {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!(
+                        "Slack a refusé le message (HTTP {}).",
+                        resp.status().as_u16()
+                    ));
+                }
+                return Ok(json!({"sent": true}));
+            }
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value_local(id, "botToken").ok_or("Jeton de bot Slack manquant.")?;
+            let channel = args
+                .get("channel")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "channel"));
+            if channel.is_empty() {
+                return Err("Canal Slack manquant.".into());
+            }
             let resp = http
-                .post(&url)
-                .json(&json!({"text": text}))
+                .post("https://slack.com/api/chat.postMessage")
+                .bearer_auth(&token)
+                .json(&json!({"channel": channel, "text": text}))
                 .send()
                 .await
                 .map_err(|e| format!("Slack : {e}"))?;
-            if !resp.status().is_success() {
+            let v = response_json(resp, "Slack").await?;
+            if v["ok"].as_bool() != Some(true) {
                 return Err(format!(
-                    "Slack a refusé le message (HTTP {}).",
-                    resp.status().as_u16()
+                    "Slack a refusé le message : {}",
+                    v["error"].as_str().unwrap_or("erreur")
                 ));
             }
-            Ok(json!({"sent": true}))
+            Ok(json!({"sent": true, "ts": v["ts"]}))
+        }
+        "slack_read_messages" => {
+            let row = choose(&rows, "slack", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value_local(id, "botToken").ok_or("Jeton de bot Slack manquant.")?;
+            let channel = args
+                .get("channel")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "channel"));
+            if channel.is_empty() {
+                return Err("Canal Slack manquant.".into());
+            }
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20)
+                .clamp(1, 100);
+            let resp = http
+                .get("https://slack.com/api/conversations.history")
+                .query(&[("channel", channel.as_str()), ("limit", &limit.to_string())])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Slack : {e}"))?;
+            let v = response_json(resp, "Slack").await?;
+            if v["ok"].as_bool() != Some(true) {
+                return Err(format!(
+                    "Slack : {}",
+                    v["error"].as_str().unwrap_or("erreur")
+                ));
+            }
+            let items: Vec<Value> =
+                v["messages"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter().map(|m| json!({
+                "id": m["ts"], "user": m["user"], "text": m["text"], "ts": m["ts"]
+            })).collect()
+                    })
+                    .unwrap_or_default();
+            Ok(json!({"channel": channel, "items": items}))
         }
         "webhook_post" => {
             let row = choose(&rows, "webhook", wanted)?;
@@ -3132,6 +3481,634 @@ pub(crate) async fn call_tool_local(
             std::fs::write(&path, &bytes).map_err(|e| format!("Écriture locale : {e}"))?;
             Ok(json!({"downloaded": true, "localPath": local, "bytes": bytes.len()}))
         }
+        "gmail_list" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row).await.ok_or(
+                "Jeton Google indisponible (connectez le connecteur e-mail avec Google OAuth2).",
+            )?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 25);
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let mut params = vec![("maxResults", limit.to_string())];
+            if !query.trim().is_empty() {
+                params.push(("q", query.trim().to_string()));
+            }
+            let resp = http
+                .get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
+                .query(&params)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            let mut items = Vec::new();
+            for id in v["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .take(limit as usize)
+            {
+                let mid = id["id"].as_str().unwrap_or("");
+                if mid.is_empty() {
+                    continue;
+                }
+                let r = http
+                    .get(format!(
+                        "https://gmail.googleapis.com/gmail/v1/users/me/messages/{mid}"
+                    ))
+                    .query(&[
+                        ("format", "metadata"),
+                        ("metadataHeaders", "From"),
+                        ("metadataHeaders", "Subject"),
+                        ("metadataHeaders", "Date"),
+                    ])
+                    .bearer_auth(&token)
+                    .send()
+                    .await;
+                if let Ok(r) = r {
+                    if let Ok(m) = response_json(r, "Gmail").await {
+                        items.push(json!({"id": mid, "from": gmail_header(&m["payload"], "From"), "subject": gmail_header(&m["payload"], "Subject"), "date": gmail_header(&m["payload"], "Date"), "snippet": m["snippet"]}));
+                    }
+                }
+            }
+            Ok(json!({"items": items}))
+        }
+        "gmail_read" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google indisponible.")?;
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return Err("Identifiant Gmail manquant.".into());
+            }
+            let resp = http
+                .get(format!(
+                    "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"
+                ))
+                .query(&[("format", "full")])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            let payload = &v["payload"];
+            let body = gmail_extract_body(payload);
+            Ok(
+                json!({"id": id, "from": gmail_header(payload, "From"), "to": gmail_header(payload, "To"), "subject": gmail_header(payload, "Subject"), "date": gmail_header(payload, "Date"), "body": truncate_chars(&body, 20_000), "snippet": v["snippet"]}),
+            )
+        }
+        "gmail_send" => {
+            use base64::Engine as _;
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google indisponible.")?;
+            let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("");
+            let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+            let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            if to.trim().is_empty() {
+                return Err("Destinataire manquant.".into());
+            }
+            let from = cfg_str(row, "address");
+            let raw_msg = format!("From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}");
+            let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_msg.as_bytes());
+            let resp = http
+                .post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
+                .bearer_auth(&token)
+                .json(&json!({"raw": raw}))
+                .send()
+                .await
+                .map_err(|e| format!("Gmail : {e}"))?;
+            let v = response_json(resp, "Gmail").await?;
+            Ok(json!({"sent": true, "id": v["id"]}))
+        }
+        "outlook_list" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row).await.ok_or(
+                "Jeton Microsoft indisponible (connectez le connecteur avec Microsoft OAuth2).",
+            )?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 50);
+            let resp = http
+                .get("https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages")
+                .query(&[
+                    ("$top", limit.to_string()),
+                    (
+                        "$select",
+                        "id,subject,from,receivedDateTime,bodyPreview,isRead".to_string(),
+                    ),
+                    ("$orderby", "receivedDateTime desc".to_string()),
+                ])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Outlook : {e}"))?;
+            let v = response_json(resp, "Outlook").await?;
+            let items: Vec<Value> = v["value"].as_array().map(|a| a.iter().map(|m| json!({
+                "id": m["id"], "subject": m["subject"], "from": m["from"]["emailAddress"]["address"], "date": m["receivedDateTime"], "snippet": m["bodyPreview"], "unread": m["isRead"] == false
+            })).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "outlook_read" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Microsoft indisponible.")?;
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() {
+                return Err("Identifiant Outlook manquant.".into());
+            }
+            let resp = http
+                .get(format!("https://graph.microsoft.com/v1.0/me/messages/{id}"))
+                .query(&[(
+                    "$select",
+                    "id,subject,from,toRecipients,receivedDateTime,body",
+                )])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Outlook : {e}"))?;
+            let v = response_json(resp, "Outlook").await?;
+            let body = v["body"]["content"].as_str().unwrap_or("");
+            Ok(
+                json!({"id": id, "subject": v["subject"], "from": v["from"]["emailAddress"]["address"], "to": v["toRecipients"], "date": v["receivedDateTime"], "body": truncate_chars(body, 20_000)}),
+            )
+        }
+        "outlook_send" => {
+            let row = choose(&rows, "email", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Microsoft indisponible.")?;
+            let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("");
+            let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("");
+            let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            if to.trim().is_empty() {
+                return Err("Destinataire manquant.".into());
+            }
+            let resp = http.post("https://graph.microsoft.com/v1.0/me/sendMail")
+                .bearer_auth(&token)
+                .json(&json!({"message": {"subject": subject, "body": {"contentType": "Text", "content": body}, "toRecipients": [{"emailAddress": {"address": to}}]}}))
+                .send().await.map_err(|e| format!("Outlook : {e}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let txt = resp.text().await.unwrap_or_default();
+                return Err(format!(
+                    "Outlook HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&txt, 200)
+                ));
+            }
+            Ok(json!({"sent": true}))
+        }
+        "drive_list" => {
+            let row = choose(&rows, "googleDrive", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google Drive indisponible.")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20)
+                .clamp(1, 100);
+            let mut q = "trashed=false".to_string();
+            if let Some(folder) = args
+                .get("folder_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                q.push_str(&format!(" and '{folder}' in parents"));
+            } else if !cfg_str(row, "folderId").is_empty() {
+                q.push_str(&format!(" and '{}' in parents", cfg_str(row, "folderId")));
+            }
+            if let Some(term) = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                q.push_str(&format!(" and name contains '{}'", term.replace('\'', "")));
+            }
+            let resp = http
+                .get("https://www.googleapis.com/drive/v3/files")
+                .query(&[
+                    ("pageSize", limit.to_string()),
+                    ("q", q),
+                    (
+                        "fields",
+                        "files(id,name,mimeType,size,modifiedTime)".to_string(),
+                    ),
+                ])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Google Drive : {e}"))?;
+            let v = response_json(resp, "Google Drive").await?;
+            Ok(json!({"items": v["files"].as_array().cloned().unwrap_or_default()}))
+        }
+        "drive_download" => {
+            let row = choose(&rows, "googleDrive", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google Drive indisponible.")?;
+            let file_id = args.get("file_id").and_then(|v| v.as_str()).unwrap_or("");
+            if file_id.is_empty() {
+                return Err("file_id manquant.".into());
+            }
+            let meta = response_json(
+                http.get(format!(
+                    "https://www.googleapis.com/drive/v3/files/{file_id}"
+                ))
+                .query(&[("fields", "name")])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Google Drive : {e}"))?,
+                "Google Drive",
+            )
+            .await?;
+            let name = meta["name"].as_str().unwrap_or("fichier-drive");
+            let resp = http
+                .get(format!(
+                    "https://www.googleapis.com/drive/v3/files/{file_id}"
+                ))
+                .query(&[("alt", "media")])
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|e| format!("Google Drive : {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Google Drive HTTP {}", resp.status().as_u16()));
+            }
+            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+            if bytes.len() > 20 * 1024 * 1024 {
+                return Err("Fichier Drive trop volumineux (> 20 Mo).".into());
+            }
+            let local = if let Some(lp) = args
+                .get("local_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                let ws = crate::sandbox::workspace_dir(data_dir);
+                let path = crate::sandbox::safe_join(&ws, lp)?;
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                lp.trim().to_string()
+            } else {
+                save_workspace_file(data_dir, "drive", name, &bytes).await?
+            };
+            Ok(json!({"downloaded": true, "localPath": local, "bytes": bytes.len()}))
+        }
+        "drive_upload" => {
+            let row = choose(&rows, "googleDrive", wanted)?;
+            let token = google_access_token(row)
+                .await
+                .ok_or("Jeton Google Drive indisponible.")?;
+            let ws = crate::sandbox::workspace_dir(data_dir);
+            let local = args
+                .get("local_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let path = crate::sandbox::safe_join(&ws, local)?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("Fichier à envoyer : {e}"))?;
+            if bytes.len() > 20 * 1024 * 1024 {
+                return Err("Fichier trop volumineux (> 20 Mo).".into());
+            }
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("fichier")
+                        .to_string()
+                });
+            let mut meta = json!({"name": name});
+            let folder = args
+                .get("folder_id")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cfg_str(row, "folderId"));
+            if !folder.is_empty() {
+                meta["parents"] = json!([folder]);
+            }
+            let boundary = format!("wroom{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+            let mut body: Vec<u8> = Vec::new();
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n", json_text(&meta)).as_bytes());
+            body.extend_from_slice(&bytes);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            let resp = http
+                .post("https://www.googleapis.com/upload/drive/v3/files")
+                .query(&[("uploadType", "multipart")])
+                .bearer_auth(&token)
+                .header(
+                    "Content-Type",
+                    format!("multipart/related; boundary={boundary}"),
+                )
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| format!("Google Drive : {e}"))?;
+            let v = response_json(resp, "Google Drive").await?;
+            Ok(json!({"uploaded": true, "id": v["id"], "name": v["name"]}))
+        }
+        "dropbox_list" => {
+            let row = choose(&rows, "dropbox", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value_local(id, "token").ok_or("Jeton Dropbox manquant.")?;
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| cfg_str(row, "folder"));
+            let resp = http
+                .post("https://api.dropboxapi.com/2/files/list_folder")
+                .bearer_auth(&token)
+                .json(&json!({"path": path, "limit": 100}))
+                .send()
+                .await
+                .map_err(|e| format!("Dropbox : {e}"))?;
+            let v = response_json(resp, "Dropbox").await?;
+            let items: Vec<Value> = v["entries"].as_array().map(|a| a.iter().map(|e| json!({
+                "name": e["name"], "tag": e[".tag"], "path": e["path_display"], "size": e["size"], "modified": e["server_modified"], "id": e["id"]
+            })).collect()).unwrap_or_default();
+            Ok(json!({"items": items, "cursor": v["cursor"]}))
+        }
+        "dropbox_download" => {
+            let row = choose(&rows, "dropbox", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value_local(id, "token").ok_or("Jeton Dropbox manquant.")?;
+            let remote = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if remote.is_empty() {
+                return Err("Chemin Dropbox manquant.".into());
+            }
+            let arg = serde_json::to_string(&json!({"path": remote})).map_err(|e| e.to_string())?;
+            let resp = http
+                .post("https://content.dropboxapi.com/2/files/download")
+                .bearer_auth(&token)
+                .header("Dropbox-API-Arg", arg)
+                .send()
+                .await
+                .map_err(|e| format!("Dropbox : {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("Dropbox HTTP {}", resp.status().as_u16()));
+            }
+            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+            if bytes.len() > 20 * 1024 * 1024 {
+                return Err("Fichier Dropbox trop volumineux (> 20 Mo).".into());
+            }
+            let name = remote.rsplit('/').next().unwrap_or("fichier-dropbox");
+            let local = if let Some(lp) = args
+                .get("local_path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                let ws = crate::sandbox::workspace_dir(data_dir);
+                let path = crate::sandbox::safe_join(&ws, lp)?;
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                lp.trim().to_string()
+            } else {
+                save_workspace_file(data_dir, "dropbox", name, &bytes).await?
+            };
+            Ok(json!({"downloaded": true, "localPath": local, "bytes": bytes.len()}))
+        }
+        "dropbox_upload" => {
+            let row = choose(&rows, "dropbox", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let token = secret_value_local(id, "token").ok_or("Jeton Dropbox manquant.")?;
+            let ws = crate::sandbox::workspace_dir(data_dir);
+            let local = args
+                .get("local_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let path = crate::sandbox::safe_join(&ws, local)?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("Fichier à envoyer : {e}"))?;
+            if bytes.len() > 20 * 1024 * 1024 {
+                return Err("Fichier trop volumineux (> 20 Mo).".into());
+            }
+            let mut remote = args
+                .get("remote_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if remote.is_empty() {
+                remote = format!(
+                    "/{}/{}",
+                    cfg_str(row, "folder").trim_matches('/'),
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("fichier")
+                );
+            }
+            if !remote.starts_with('/') {
+                remote.insert(0, '/');
+            }
+            let arg = serde_json::to_string(
+                &json!({"path": remote, "mode": "overwrite", "autorename": true, "mute": false}),
+            )
+            .map_err(|e| e.to_string())?;
+            let resp = http
+                .post("https://content.dropboxapi.com/2/files/upload")
+                .bearer_auth(&token)
+                .header("Dropbox-API-Arg", arg)
+                .header("Content-Type", "application/octet-stream")
+                .body(bytes)
+                .send()
+                .await
+                .map_err(|e| format!("Dropbox : {e}"))?;
+            let v = response_json(resp, "Dropbox").await?;
+            Ok(json!({"uploaded": true, "path": v["path_display"], "id": v["id"]}))
+        }
+        "stripe_list_customers" => {
+            let row = choose(&rows, "stripe", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let key = secret_value_local(id, "apiKey").ok_or("Clé API Stripe manquante.")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 100);
+            let mut params = vec![("limit", limit.to_string())];
+            if let Some(email) = args
+                .get("email")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                params.push(("email", email.to_string()));
+            }
+            let resp = http
+                .get("https://api.stripe.com/v1/customers")
+                .query(&params)
+                .bearer_auth(&key)
+                .send()
+                .await
+                .map_err(|e| format!("Stripe : {e}"))?;
+            let v = response_json(resp, "Stripe").await?;
+            let items: Vec<Value> = v["data"].as_array().map(|a| a.iter().map(|c| json!({"id": c["id"], "name": c["name"], "email": c["email"], "created": c["created"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "stripe_list_payments" => {
+            let row = choose(&rows, "stripe", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let key = secret_value_local(id, "apiKey").ok_or("Clé API Stripe manquante.")?;
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                .clamp(1, 100);
+            let resp = http
+                .get("https://api.stripe.com/v1/charges")
+                .query(&[("limit", limit.to_string())])
+                .bearer_auth(&key)
+                .send()
+                .await
+                .map_err(|e| format!("Stripe : {e}"))?;
+            let v = response_json(resp, "Stripe").await?;
+            let items: Vec<Value> = v["data"].as_array().map(|a| a.iter().map(|c| json!({"id": c["id"], "amount": c["amount"], "currency": c["currency"], "status": c["status"], "paid": c["paid"], "created": c["created"], "description": c["description"], "customer": c["customer"]})).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "paypal_transactions" => {
+            let row = choose(&rows, "paypal", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let client_id = cfg_str(row, "clientId");
+            let secret =
+                secret_value_local(id, "clientSecret").ok_or("Client secret PayPal manquant.")?;
+            let base = if cfg_str(row, "mode").eq_ignore_ascii_case("sandbox") {
+                "https://api-m.sandbox.paypal.com"
+            } else {
+                "https://api-m.paypal.com"
+            };
+            let token_resp = http
+                .post(format!("{base}/v1/oauth2/token"))
+                .basic_auth(&client_id, Some(&secret))
+                .form(&[("grant_type", "client_credentials")])
+                .send()
+                .await
+                .map_err(|e| format!("PayPal : {e}"))?;
+            let tv = response_json(token_resp, "PayPal").await?;
+            let access = tv["access_token"]
+                .as_str()
+                .ok_or("Jeton PayPal absent de la réponse.")?;
+            let end = args
+                .get("end_date")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+            let start = args
+                .get("start_date")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| {
+                    (chrono::Utc::now() - chrono::Duration::days(30))
+                        .format("%Y-%m-%dT%H:%M:%SZ")
+                        .to_string()
+                });
+            let resp = http
+                .get(format!("{base}/v1/reporting/transactions"))
+                .query(&[
+                    ("start_date", start.as_str()),
+                    ("end_date", end.as_str()),
+                    ("fields", "transaction_info"),
+                ])
+                .bearer_auth(access)
+                .send()
+                .await
+                .map_err(|e| format!("PayPal : {e}"))?;
+            let v = response_json(resp, "PayPal").await?;
+            let items: Vec<Value> = v["transaction_details"].as_array().map(|a| a.iter().map(|t| json!({
+                "id": t["transaction_info"]["transaction_id"], "status": t["transaction_info"]["transaction_status"], "amount": t["transaction_info"]["transaction_amount"], "date": t["transaction_info"]["transaction_initiation_date"], "subject": t["transaction_info"]["transaction_subject"]
+            })).collect()).unwrap_or_default();
+            Ok(json!({"items": items}))
+        }
+        "poppy_manifest" => {
+            let row = choose(&rows, "poppy", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let base = cfg_str(row, "baseUrl").trim_end_matches('/').to_string();
+            if base.is_empty() {
+                return Err("URL Poppy manquante.".into());
+            }
+            let token = secret_value_local(id, "token");
+            let mut last_err = String::new();
+            for path in ["/.well-known/poppy.json", "/poppy.json"] {
+                let url = format!("{base}{path}");
+                let safe = match crate::net_guard::check_url(&url, allow_private).await {
+                    Ok(u) => u,
+                    Err(e) => {
+                        last_err = e;
+                        continue;
+                    }
+                };
+                let mut req = http.get(safe);
+                if let Some(tok) = token.as_deref() {
+                    req = req.bearer_auth(tok);
+                }
+                if let Ok(resp) = req.send().await {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    if status.is_success() {
+                        let manifest = serde_json::from_str::<Value>(&text)
+                            .unwrap_or_else(|_| json!({"raw": truncate_chars(&text, 20_000)}));
+                        return Ok(json!({"url": url, "manifest": manifest}));
+                    }
+                    last_err = format!("HTTP {}", status.as_u16());
+                }
+            }
+            Err(format!("Manifeste Poppy introuvable : {last_err}"))
+        }
+        "poppy_call" => {
+            let row = choose(&rows, "poppy", wanted)?;
+            let id = row["id"].as_str().unwrap_or("");
+            let base = cfg_str(row, "baseUrl").trim_end_matches('/').to_string();
+            if base.is_empty() {
+                return Err("URL Poppy manquante.".into());
+            }
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if path.is_empty() {
+                return Err("path Poppy manquant.".into());
+            }
+            let url = format!("{base}/{}", path.trim_start_matches('/'));
+            let safe = crate::net_guard::check_url(&url, allow_private).await?;
+            let token = secret_value_local(id, "token");
+            let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
+            let mut req = http.post(safe).json(&payload);
+            if let Some(tok) = token.as_deref() {
+                req = req.bearer_auth(tok);
+            }
+            let resp = req.send().await.map_err(|e| format!("Poppy : {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "Poppy HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&text, 250)
+                ));
+            }
+            let data = serde_json::from_str::<Value>(&text)
+                .unwrap_or_else(|_| json!(truncate_chars(&text, 20_000)));
+            Ok(json!({"status": status.as_u16(), "data": data}))
+        }
         other => Err(format!("Outil de connecteur inconnu : {other}")),
     }
 }
@@ -3832,9 +4809,38 @@ mod tests {
             "hubspot",
             "xero",
             "customHttp",
+            "googleDrive",
+            "dropbox",
+            "stripe",
+            "paypal",
+            "poppy",
             "vm",
         ] {
             assert!(kinds.iter().any(|x| x == k), "missing {k}");
+        }
+        assert_eq!(secret_fields("discord"), &["botToken"]);
+        assert_eq!(secret_fields("slack"), &["botToken"]);
+        assert_eq!(
+            secret_fields("googleDrive"),
+            &["oauthClientSecret", "oauthRefreshToken"]
+        );
+        assert_eq!(secret_fields("dropbox"), &["token"]);
+        assert_eq!(secret_fields("stripe"), &["apiKey"]);
+        assert_eq!(secret_fields("paypal"), &["clientSecret"]);
+        assert_eq!(secret_fields("poppy"), &["token"]);
+        for tool in [
+            "slack_read_messages",
+            "discord_read_messages",
+            "gmail_list",
+            "outlook_list",
+            "drive_upload",
+            "dropbox_download",
+            "stripe_list_payments",
+            "paypal_transactions",
+            "poppy_manifest",
+            "poppy_call",
+        ] {
+            assert!(is_connector_tool(tool), "missing tool {tool}");
         }
         assert_eq!(
             secret_fields("email"),

@@ -58,6 +58,8 @@ export interface AgentSession {
   createdAt: number;
   updatedAt: number;
   messageCount?: number;
+  project?: string;
+  tags?: string;
 }
 
 export interface AgentTool {
@@ -200,6 +202,10 @@ export interface AgentSettings {
   autoBackup: boolean;
   backupIntervalHours: number;
   backupRetentionDays: number;
+  retentionMessagesDays?: number;
+  retentionAuditDays?: number;
+  retentionRunsDays?: number;
+  retentionBackupsDays?: number;
   backupHasPassphrase: boolean;
   inboundWebhookSecret: string;
 }

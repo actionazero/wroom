@@ -61,6 +61,23 @@ test.describe("PWA mobile", () => {
       if (path === "/v1/agent/runs" && method === "GET") {
         return json({ items: [] });
       }
+      if (path === "/v1/agent/runs/run_pwa_1/stream" && method === "GET") {
+        const sse = [
+          'data: {"type":"status","status":"running"}',
+          "",
+          'data: {"type":"delta","text":"Réponse "}',
+          "",
+          'data: {"type":"delta","text":"PWA prête."}',
+          "",
+          'data: {"type":"done","status":"completed","result":"Réponse PWA prête.","error":null}',
+          "",
+          "",
+        ].join("\n");
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse });
+      }
+      if (path === "/v1/voice/transcribe" && method === "POST") {
+        return json({ text: "bonjour depuis la voix" });
+      }
       if (path === "/v1/agent/runs/run_pwa_1" && method === "GET") {
         runPolls += 1;
         const completed = runPolls >= 2;
@@ -92,14 +109,22 @@ test.describe("PWA mobile", () => {
     await expect.poll(() => allowBody?.allow).toBe(true);
     await expect(page.getByText("Approbation requise — run_shell")).toHaveCount(0);
 
-    // Exécution agent : POST /v1/agent/runs puis polling jusqu'à completed.
+    // Pièce jointe mobile + envoi + streaming SSE en direct.
+    await page.locator("#fileInput").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from("fake-png") });
+    await expect(page.locator(".file-chip")).toContainText("photo.png");
     await page.locator("#prompt").fill("Bonjour PWA");
+    await page.locator("#speakBtn").click();
+    await expect(page.locator("#speakBtn")).toHaveText("🔊");
     await page.locator("#sendBtn").click();
     await expect(page.getByText("Bonjour PWA")).toBeVisible();
     await expect(page.getByText("Réponse PWA prête.")).toBeVisible({ timeout: 15000 });
-    expect(
-      requests.some((r) => r.method === "POST" && r.url === "/v1/agent/runs" && r.body?.includes("Bonjour PWA")),
-    ).toBe(true);
+    const runPost = requests.find((r) => r.method === "POST" && r.url === "/v1/agent/runs" && r.body?.includes("Bonjour PWA"));
+    expect(runPost).toBeTruthy();
+    expect(runPost?.body).toContain("attachments");
+    expect(runPost?.body).toContain("photo.png");
+    expect(requests.some((r) => r.url === "/v1/agent/runs/run_pwa_1/stream")).toBe(true);
+    await expect(page.locator("#micBtn")).toBeVisible();
+    await expect(page.locator("#fileBtn")).toBeVisible();
 
     // Vue navigateur en direct : capture PNG chargée en blob.
     await page.getByRole("button", { name: "📺" }).click();
