@@ -42,6 +42,8 @@ jobs:
           export XDG_CONFIG_HOME="$RUNNER_TEMP/wroom-smoke-config"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/wroom-smoke-runtime"
           export WROOM_API_ENABLED=1
+          export WROOM_API_PORT=47820
+          export WROOM_BOOTSTRAP_API_KEY="wsk_e2e_tauri_0123456789"
           export WROOM_E2E_APP="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/wroom"
           mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
@@ -55,7 +57,9 @@ jobs:
           export XDG_CONFIG_HOME="$RUNNER_TEMP/wroom-int-config"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/wroom-int-runtime"
           export WROOM_API_ENABLED=1
+          export WROOM_API_PORT=47821
           export WROOM_BOOTSTRAP_API_KEY="wsk_e2e_tauri_0123456789"
+          export WROOM_E2E_API="http://127.0.0.1:47821"
           export WROOM_E2E_APP="$GITHUB_WORKSPACE/desktop/src-tauri/target/release/wroom"
           mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
