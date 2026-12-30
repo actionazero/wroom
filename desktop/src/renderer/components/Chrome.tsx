@@ -1,10 +1,10 @@
-import { AlertTriangle, BookOpen, CheckCircle2, Clock3, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Search, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle2, Clock3, Gauge, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Search, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
 import { call } from "../lib/api";
 import { NAV, navigate, useRoute } from "../lib/router";
-import { dismissToast, setState, useUi } from "../lib/store";
+import { dismissToast, pushToast, setState, useUi } from "../lib/store";
 import { accountStatus, cx } from "../lib/ui";
 import { Avatar } from "./Avatar";
 import { LanguageSwitch, LanguageToggle } from "./LanguageSwitch";
@@ -29,38 +29,81 @@ const NAV_ICON: Record<(typeof NAV)[number]["route"], LucideIcon> = {
   "/automations": Workflow,
   "/connectors": PlugZap,
   "/activity": ScrollText,
+  "/diagnostics": Gauge,
   "/settings/general": SettingsIcon,
   "/guide": BookOpen,
 };
 
 interface GlobalSearchHit { kind: string; ref: string; title: string; snippet: string }
+interface PaletteCommand { id: string; label: string; subtitle?: string; run: () => void | Promise<void> }
 
-function GlobalSearchDialog({ onClose }: { onClose: () => void }) {
+export function CommandPalette() {
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [items, setItems] = useState<GlobalSearchHit[]>([]);
+  const [hits, setHits] = useState<GlobalSearchHit[]>([]);
   const [loading, setLoading] = useState(false);
+  const [active, setActive] = useState(0);
+  const connected = useUi((s) => s.connected);
+
   useEffect(() => {
+    const openPalette = () => {
+      setOpen(true);
+      setQuery("");
+      setHits([]);
+      setActive(0);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openPalette();
+      }
+    };
+    window.addEventListener("wroom:command-palette", openPalette);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("wroom:command-palette", openPalette);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
     const q = query.trim();
     if (q.length < 2) {
-      setItems([]);
+      setHits([]);
+      setLoading(false);
       return;
     }
     let live = true;
     const timer = setTimeout(() => {
       setLoading(true);
-      call<{ items: GlobalSearchHit[] }>("search.global", { query: q, limit: 30 }, { quiet: true })
-        .then((r) => { if (live) setItems(r.items ?? []); }, () => { if (live) setItems([]); })
+      call<{ items: GlobalSearchHit[] }>("search.global", { query: q, limit: 25 }, { quiet: true })
+        .then((r) => { if (live) setHits(r.items ?? []); }, () => { if (live) setHits([]); })
         .finally(() => { if (live) setLoading(false); });
-    }, 220);
+    }, 200);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [open, query]);
+
+  const commands: PaletteCommand[] = [
+    { id: "new-chat", label: t("Nouvelle conversation"), subtitle: t("Ouvrir l'agent"), run: () => { navigate("/agent"); } },
+    ...NAV.map((n) => ({ id: `nav:${n.route}`, label: tc("nav", n.label), subtitle: t("Aller à {route}", { route: n.route }), run: () => navigate(n.route) })),
+    { id: "backup", label: t("Créer une sauvegarde"), subtitle: t("Archive complète chiffrée si mot de passe défini"), run: async () => { await call("agent.backupCreate"); pushToast({ tone: "ok", title: t("Sauvegarde complète créée") }, 3500); } },
+    { id: "audit-verify", label: t("Vérifier l'intégrité de l'audit"), run: async () => { const r = await call<{ ok: boolean; checked: number }>("agent.auditVerify"); pushToast({ tone: r.ok ? "ok" : "danger", title: r.ok ? t("Journal d'audit intègre ({count} entrées)", { count: r.checked }) : t("Chaîne d'audit invalide") }, 4000); } },
+    { id: "audit-checkpoint", label: t("Créer un point d'ancrage d'audit"), run: async () => { const r = await call<{ path: string }>("agent.auditCheckpoint"); pushToast({ tone: "ok", title: t("Point d'ancrage d'audit créé"), body: r.path }, 5000); } },
+    { id: "usage-csv", label: t("Exporter l'usage CSV"), run: async () => { const r = await call<{ path: string }>("usage.export", { days: 30, format: "csv" }); pushToast({ tone: "ok", title: t("Usage exporté ({format})", { format: "CSV" }), body: r.path }, 5000); } },
+  ];
+
+  const q = query.trim().toLowerCase();
+  const filteredCommands = commands.filter((c) => !q || `${c.label} ${c.subtitle ?? ""}`.toLowerCase().includes(q));
+  const total = filteredCommands.length + hits.length;
+
   const openHit = (hit: GlobalSearchHit) => {
-    onClose();
+    setOpen(false);
     if (hit.kind === "session" || hit.kind === "message") {
-      setPendingAgentSession(hit.kind === "session" ? hit.ref : hit.ref);
+      setPendingAgentSession(hit.ref);
       navigate("/agent");
     } else if (hit.kind === "space") {
       navigate(`/spaces/${encodeURIComponent(hit.ref)}`);
@@ -76,32 +119,91 @@ function GlobalSearchDialog({ onClose }: { onClose: () => void }) {
       navigate("/studio");
     }
   };
+
+  const execute = (index: number) => {
+    if (index < filteredCommands.length) {
+      const cmd = filteredCommands[index];
+      setOpen(false);
+      void Promise.resolve(cmd.run()).catch(() => undefined);
+    } else {
+      const hit = hits[index - filteredCommands.length];
+      if (hit) openHit(hit);
+    }
+  };
+
+  const onInputKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive((i) => (total ? (i + 1) % total : 0));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((i) => (total ? (i - 1 + total) % total : 0));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (total) execute(active);
+    }
+  };
+
   return (
-    <Dialog open onClose={onClose} title={t("Recherche globale")} width={620}>
+    <Dialog open={open} onClose={() => setOpen(false)} title={t("Recherche globale")} width={640}>
       <div className="flex flex-col gap-3">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
           <input
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+            onKeyDown={onInputKey}
             placeholder={t("Rechercher conversations, souvenirs, espaces, audit…")}
             aria-label={t("Recherche globale")}
+            aria-controls="command-palette-list"
+            aria-activedescendant={total ? `palette-item-${active}` : undefined}
             className="h-10 w-full rounded-[12px] border border-line-strong bg-surface pl-9 pr-3 text-base text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           />
         </div>
+        <p className="text-xs text-ink-3">{t("Tapez pour filtrer les commandes et rechercher dans Wroom. Entrée exécute, Échap ferme.")}</p>
         {loading && <p className="text-sm text-ink-3">{t("Recherche…")}</p>}
-        {!loading && query.trim().length >= 2 && items.length === 0 && <p className="text-sm text-ink-3">{t("Aucun résultat.")}</p>}
-        <div className="flex max-h-[420px] flex-col gap-1.5 overflow-y-auto">
-          {items.map((hit, i) => (
-            <button key={`${hit.kind}-${hit.ref}-${i}`} type="button" onClick={() => openHit(hit)} className="rounded-[12px] border border-line/60 bg-surface/60 px-3 py-2 text-left hover:bg-surface">
-              <div className="flex items-center gap-2 text-sm">
-                <span className="rounded-full bg-ink/6 px-2 py-0.5 text-[11px] font-medium text-ink-2">{hit.kind}</span>
-                <span className="truncate font-medium text-ink">{hit.title || hit.ref}</span>
-              </div>
-              {hit.snippet && <p className="mt-1 line-clamp-2 text-xs text-ink-2">{hit.snippet}</p>}
+        {!loading && query.trim().length >= 2 && hits.length === 0 && filteredCommands.length === 0 && <p className="text-sm text-ink-3">{t("Aucun résultat.")}</p>}
+        <div id="command-palette-list" role="listbox" aria-label={t("Commandes et résultats")} className="flex max-h-[440px] flex-col gap-1.5 overflow-y-auto">
+          {filteredCommands.length > 0 && <div className="px-1 text-[11px] font-semibold uppercase tracking-wide text-ink-3">{t("Commandes")}</div>}
+          {filteredCommands.map((cmd, i) => (
+            <button
+              key={cmd.id}
+              id={`palette-item-${i}`}
+              type="button"
+              role="option"
+              aria-selected={active === i}
+              disabled={!connected && cmd.id !== "usage-csv" && !cmd.id.startsWith("nav:")}
+              onMouseEnter={() => setActive(i)}
+              onClick={() => execute(i)}
+              className={cx("flex items-center justify-between gap-3 rounded-[12px] border px-3 py-2 text-left", active === i ? "border-accent/60 bg-surface" : "border-line/60 bg-surface/60 hover:bg-surface")}
+            >
+              <span className="text-sm font-medium text-ink">{cmd.label}</span>
+              {cmd.subtitle && <span className="truncate text-xs text-ink-3">{cmd.subtitle}</span>}
             </button>
           ))}
+          {hits.length > 0 && <div className="mt-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-ink-3">{t("Résultats")}</div>}
+          {hits.map((hit, j) => {
+            const i = filteredCommands.length + j;
+            return (
+              <button
+                key={`${hit.kind}-${hit.ref}-${j}`}
+                id={`palette-item-${i}`}
+                type="button"
+                role="option"
+                aria-selected={active === i}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => execute(i)}
+                className={cx("rounded-[12px] border px-3 py-2 text-left", active === i ? "border-accent/60 bg-surface" : "border-line/60 bg-surface/60 hover:bg-surface")}
+              >
+                <div className="flex items-center gap-2 text-sm">
+                  <span className="rounded-full bg-ink/6 px-2 py-0.5 text-[11px] font-medium text-ink-2">{hit.kind}</span>
+                  <span className="truncate font-medium text-ink">{hit.title || hit.ref}</span>
+                </div>
+                {hit.snippet && <p className="mt-1 line-clamp-2 text-xs text-ink-2">{hit.snippet}</p>}
+              </button>
+            );
+          })}
         </div>
       </div>
     </Dialog>
@@ -137,7 +239,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const updateDot = useUpdateDot();
   // An employee that has work waiting but no account to do it on is the one thing here that needs the person.
   const staffDot = useUi((s) => (s.snap?.employees ?? []).some((e) => e.openTasks > 0 && (e.status === "needs_account" || e.accountTrouble !== null)));
-  const [searchOpen, setSearchOpen] = useState(false);
   const active = (route: string) => r.path === route || (route === "/studio" && r.name === "agent") || r.path.startsWith(route.replace("/general", "") + "/") || (route === "/settings/general" && r.path.startsWith("/settings"));
   return (
     <nav aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col rounded-lg pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
@@ -148,7 +249,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
       <div className={cx("mb-1", collapsed ? "px-2" : "px-3")}>
         <button
           type="button"
-          onClick={() => setSearchOpen(true)}
+          onClick={() => window.dispatchEvent(new CustomEvent("wroom:command-palette"))}
           aria-label={t("Recherche globale")}
           title={t("Recherche globale (Ctrl+K)")}
           className={cx("flex h-9 w-full items-center gap-2 rounded-[12px] bg-ink/5 text-sm text-ink-2 hover:bg-ink/8 hover:text-ink", collapsed ? "justify-center px-0" : "px-3")}
@@ -158,7 +259,6 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
           {!collapsed && <span className="font-mono text-[10px] text-ink-3">Ctrl+K</span>}
         </button>
       </div>
-      {searchOpen && <GlobalSearchDialog onClose={() => setSearchOpen(false)} />}
       <ul className={cx("mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto", collapsed ? "items-center px-2" : "px-3")}>
         {NAV.map((n) => {
           const Icon = NAV_ICON[n.route];

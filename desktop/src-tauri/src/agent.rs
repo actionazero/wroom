@@ -102,10 +102,19 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "notifyTelegram": kv_bool(store, "notifyTelegram", false),
         "notifyWhatsapp": kv_bool(store, "notifyWhatsapp", false),
         "reasoningEffort": kv_str(store, "reasoningEffort", "auto"),
+        "pricingOverrides": kv_str(store, "pricingOverrides", ""),
         "autoBackup": kv_bool(store, "autoBackup", true),
         "backupIntervalHours": kv_i64(store, "backupIntervalHours", 24).clamp(1, 168),
         "backupRetentionDays": kv_i64(store, "backupRetentionDays", 14).clamp(1, 365),
+        "backupMaxCount": kv_i64(store, "backupMaxCount", 20).clamp(1, 200),
         "backupHasPassphrase": crate::secrets::get_secret("backupPassphrase").map(|s| !s.is_empty()).unwrap_or(false),
+        "autoRepair": kv_bool(store, "autoRepair", true),
+        "sessionMaxTokens": kv_i64(store, "sessionMaxTokens", 0).clamp(0, 100_000_000),
+        "sessionMaxCostUsd": kv_str(store, "sessionMaxCostUsd", "0").parse::<f64>().unwrap_or(0.0).clamp(0.0, 1_000_000.0),
+        "workspaceMaxFileMb": kv_i64(store, "workspaceMaxFileMb", crate::workspace::DEFAULT_MAX_FILE_MB).clamp(1, 4096),
+        "workspaceMaxTotalMb": kv_i64(store, "workspaceMaxTotalMb", crate::workspace::DEFAULT_MAX_TOTAL_MB).clamp(1, 65536),
+        "auditCheckpointEnabled": kv_bool(store, "auditCheckpointEnabled", true),
+        "auditCheckpointIntervalHours": kv_i64(store, "auditCheckpointIntervalHours", 24).clamp(1, 720),
         "inboundWebhookSecret": inbound_secret(store),
     })
 }
@@ -118,6 +127,43 @@ pub fn estimate_tokens(text: &str) -> i64 {
 
 /// Approximate public list price in USD per 1M tokens (input, output). Local models are free.
 pub fn estimate_usage_cost(model: &str, prompt_tokens: i64, completion_tokens: i64) -> f64 {
+    estimate_usage_cost_with_override(model, prompt_tokens, completion_tokens, "")
+}
+
+/// Parses optional per-model pricing overrides: one `pattern=inputUsd,outputUsd` per line
+/// (USD per 1M tokens). The first pattern contained in the lowercase model id wins.
+pub fn pricing_override_for(model: &str, overrides: &str) -> Option<(f64, f64)> {
+    let m = model.to_ascii_lowercase();
+    for line in overrides.lines() {
+        let Some((pat, vals)) = line.split_once('=') else {
+            continue;
+        };
+        let pat = pat.trim().to_ascii_lowercase();
+        if pat.is_empty() || !m.contains(&pat) {
+            continue;
+        }
+        let Some((inp, outp)) = vals.trim().split_once(',') else {
+            continue;
+        };
+        if let (Ok(pin), Ok(pout)) = (inp.trim().parse::<f64>(), outp.trim().parse::<f64>()) {
+            if pin >= 0.0 && pout >= 0.0 {
+                return Some((pin, pout));
+            }
+        }
+    }
+    None
+}
+
+pub fn estimate_usage_cost_with_override(
+    model: &str,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+    overrides: &str,
+) -> f64 {
+    if let Some((pin, pout)) = pricing_override_for(model, overrides) {
+        return ((prompt_tokens.max(0) as f64 * pin) + (completion_tokens.max(0) as f64 * pout))
+            / 1_000_000.0;
+    }
     let m = model.to_ascii_lowercase();
     let (pin, pout) =
         if m.contains("gpt-4o-mini") || m.contains("gpt-4.1-mini") || m.contains("gpt-5-mini") {
@@ -712,6 +758,21 @@ pub async fn request_approval(
     );
     alert_approval(app, tool, arguments);
     emit_agent(app, "agent.approval", payload);
+    {
+        let store = app.state::<AppState>().agent.clone();
+        let tool_owned = tool.to_string();
+        let id_owned = id.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = crate::push::send_with_data(
+                &store,
+                "Wroom — approbation requise",
+                &format!("Autoriser « {tool_owned} » ?"),
+                &id_owned,
+                json!({"approvalId": id_owned, "tool": tool_owned, "url": "/app"}),
+            )
+            .await;
+        });
+    }
     match tokio::time::timeout(Duration::from_secs(120), rx).await {
         Ok(Ok(true)) => {
             app.state::<AppState>()
@@ -1123,14 +1184,72 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     let mut cancelled = false;
     let mut empty_retries = 0u8;
     let max_tokens = kv_i64(&store, "maxTokensPerRun", 120_000).clamp(0, 4_000_000);
+    let session_max_tokens = kv_i64(&store, "sessionMaxTokens", 0).clamp(0, 100_000_000);
+    let session_max_cost = kv_str(&store, "sessionMaxCostUsd", "0")
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        .clamp(0.0, 1_000_000.0);
+    let (session_tokens_before, session_cost_before) = store.session_usage(&session_id);
     let mut tokens_used: i64 = 0;
     let purchase_guard = kv_bool(&store, "purchaseGuard", true);
+    let pricing_overrides = kv_str(&store, "pricingOverrides", "");
 
     for _ in 0..max_steps {
         if max_tokens > 0 && tokens_used >= max_tokens {
             final_error = Some(format!(
                 "Budget de tokens atteint ({tokens_used} / {max_tokens})."
             ));
+            break;
+        }
+        if session_max_tokens > 0 && session_tokens_before + tokens_used >= session_max_tokens {
+            final_error = Some(format!(
+                "Budget de tokens de la session atteint ({session_tokens_before} déjà utilisés + {tokens_used} / {session_max_tokens})."
+            ));
+            let _ = store.audit_add(
+                Some(&run_id),
+                Some(&session_id),
+                "budget",
+                None,
+                None,
+                Some("limit"),
+                "warning",
+                Some(&format!("Budget tokens session atteint : {session_tokens_before}+{tokens_used}/{session_max_tokens}")),
+                None,
+            );
+            emit_agent(
+                &app,
+                "agent.budget",
+                json!({"runId": run_id, "sessionId": session_id, "kind": "tokens", "limit": session_max_tokens, "used": session_tokens_before + tokens_used}),
+            );
+            break;
+        }
+        let run_cost_estimate = estimate_usage_cost_with_override(
+            model.as_deref().unwrap_or_default(),
+            estimate_tokens(&goal),
+            tokens_used,
+            &pricing_overrides,
+        );
+        if session_max_cost > 0.0 && session_cost_before + run_cost_estimate >= session_max_cost {
+            final_error = Some(format!(
+                "Budget de coût de la session atteint ({:.4} $ déjà utilisés + {:.4} $ / {:.4} $).",
+                session_cost_before, run_cost_estimate, session_max_cost
+            ));
+            let _ = store.audit_add(
+                Some(&run_id),
+                Some(&session_id),
+                "budget",
+                None,
+                None,
+                Some("limit"),
+                "warning",
+                Some(&format!("Budget coût session atteint : {session_cost_before:.4}+{run_cost_estimate:.4}/{session_max_cost:.4} USD")),
+                None,
+            );
+            emit_agent(
+                &app,
+                "agent.budget",
+                json!({"runId": run_id, "sessionId": session_id, "kind": "cost", "limit": session_max_cost, "used": session_cost_before + run_cost_estimate}),
+            );
             break;
         }
         if store.run_cancelled(&run_id) {
@@ -1158,7 +1277,37 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             }
         };
         let reply = match reply {
-            Ok((r, _label, used_model)) => {
+            Ok((r, label, used_model)) => {
+                if let Some(pid) = provider_id.as_deref() {
+                    let primary_label = providers
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .map(|p| p.label.clone());
+                    if primary_label.as_deref() != Some(label.as_str()) {
+                        let detail = format!(
+                            "Bascule automatique de {} vers {} (modèle {})",
+                            primary_label.unwrap_or_else(|| pid.to_string()),
+                            label,
+                            used_model
+                        );
+                        let _ = store.audit_add(
+                            Some(&run_id),
+                            Some(&session_id),
+                            "provider_fallback",
+                            None,
+                            None,
+                            Some("automatic"),
+                            "ok",
+                            Some(&detail),
+                            None,
+                        );
+                        emit_agent(
+                            &app,
+                            "agent.providerFallback",
+                            json!({"runId": run_id, "sessionId": session_id, "to": label, "model": used_model}),
+                        );
+                    }
+                }
                 model = Some(used_model);
                 let mut text_for_tokens = r.content.clone();
                 for c in &r.tool_calls {
@@ -1669,7 +1818,12 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         let used_model = model.clone().unwrap_or_default();
         let prompt_tokens = estimate_tokens(&goal);
         let completion_tokens = (tokens_used - prompt_tokens).max(0);
-        let cost = estimate_usage_cost(&used_model, prompt_tokens, completion_tokens);
+        let cost = estimate_usage_cost_with_override(
+            &used_model,
+            prompt_tokens,
+            completion_tokens,
+            &pricing_overrides,
+        );
         store.usage_add(
             Some(&run_id),
             provider_id.as_deref().unwrap_or("auto"),
@@ -2486,7 +2640,8 @@ async fn tick_maintenance(app: &AppHandle) {
                         kv_i64(&store, "backupRetentionDays", 14),
                     )
                     .clamp(1, 365);
-                    prune_backups(&data_dir, days);
+                    let max_count = kv_i64(&store, "backupMaxCount", 20).clamp(1, 200);
+                    prune_backups(&data_dir, days, max_count);
                     store.audit_add(
                         None,
                         None,
@@ -2507,6 +2662,49 @@ async fn tick_maintenance(app: &AppHandle) {
                         None,
                         None,
                         None,
+                        "error",
+                        Some(&e),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    if kv_bool(&store, "auditCheckpointEnabled", true) {
+        let interval_h = kv_i64(&store, "auditCheckpointIntervalHours", 24).clamp(1, 720);
+        let last_cp = kv_i64(&store, "lastAuditCheckpoint", 0);
+        if now - last_cp >= interval_h * 3_600_000
+            && store
+                .audit_head()
+                .map(|h| h["count"].as_i64().unwrap_or(0) > 0)
+                .unwrap_or(false)
+        {
+            match store.audit_checkpoint(&data_dir) {
+                Ok(cp) => {
+                    let _ = store.kv_set("lastAuditCheckpoint", &now.to_string());
+                    store.audit_add(
+                        None,
+                        None,
+                        "maintenance",
+                        Some("auditCheckpoint"),
+                        None,
+                        Some("scheduled"),
+                        "ok",
+                        Some(&format!(
+                            "Point d'ancrage d'audit : {}",
+                            cp["path"].as_str().unwrap_or("")
+                        )),
+                        None,
+                    );
+                }
+                Err(e) => {
+                    store.audit_add(
+                        None,
+                        None,
+                        "maintenance",
+                        Some("auditCheckpoint"),
+                        None,
+                        Some("scheduled"),
                         "error",
                         Some(&e),
                         None,
@@ -3252,9 +3450,10 @@ fn list_backups(data_dir: &std::path::Path) -> Vec<Value> {
     out
 }
 
-fn prune_backups(data_dir: &std::path::Path, retention_days: i64) {
+fn prune_backups(data_dir: &std::path::Path, retention_days: i64, max_count: i64) {
     let cutoff = now_ms() - retention_days.clamp(1, 365) * 86_400_000;
     let dir = backup_dir(data_dir);
+    let mut remaining: Vec<(i64, std::path::PathBuf, String)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
@@ -3272,8 +3471,16 @@ fn prune_backups(data_dir: &std::path::Path, retention_days: i64) {
                 .unwrap_or(0);
             if mtime > 0 && mtime < cutoff {
                 let _ = std::fs::remove_file(e.path());
+                let _ = std::fs::remove_file(e.path().with_file_name(format!("{name}.sha256")));
+            } else {
+                remaining.push((mtime, e.path(), name));
             }
         }
+    }
+    remaining.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path, name) in remaining.into_iter().skip(max_count.clamp(1, 200) as usize) {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_file_name(format!("{name}.sha256")));
     }
 }
 
@@ -3386,6 +3593,135 @@ fn verify_backup_archive(data_dir: &std::path::Path, name: &str) -> Result<Value
     }))
 }
 
+fn extract_agent_db_from_backup(data_dir: &std::path::Path, name: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    verify_backup_archive(data_dir, name)?;
+    let path = backup_dir(data_dir).join(name);
+    let decrypted = name.ends_with(".enc");
+    let zip_path = if decrypted {
+        let pass = crate::secrets::get_secret("backupPassphrase")
+            .filter(|s| !s.is_empty())
+            .ok_or("Mot de passe de sauvegarde manquant.")?;
+        let tmp = std::env::temp_dir().join(format!(
+            "wroom-repair-{}.zip",
+            uuid::Uuid::new_v4().simple()
+        ));
+        use std::io::Write;
+        let mut child = std::process::Command::new("openssl")
+            .args([
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-pass",
+                "stdin",
+                "-in",
+            ])
+            .arg(&path)
+            .arg("-out")
+            .arg(&tmp)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Déchiffrement openssl impossible : {e}"))?;
+        if let Some(mut si) = child.stdin.take() {
+            let _ = si.write_all(pass.as_bytes());
+        }
+        if !child.wait().map(|s| s.success()).unwrap_or(false) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("Mot de passe incorrect ou archive corrompue.".into());
+        }
+        tmp
+    } else {
+        path
+    };
+    let file = std::fs::File::open(&zip_path).map_err(|e| format!("Lecture archive : {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Archive invalide : {e}"))?;
+    let mut entry = archive
+        .by_name("agent.db")
+        .map_err(|_| "Archive invalide : agent.db manquant.".to_string())?;
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Lecture agent.db de sauvegarde : {e}"))?;
+    drop(entry);
+    if decrypted {
+        let _ = std::fs::remove_file(&zip_path);
+    }
+    if bytes.len() < 100 {
+        return Err("Archive invalide : agent.db vide.".into());
+    }
+    Ok(bytes)
+}
+
+/// Startup auto-repair: if agent.db cannot be opened, find the newest backup whose agent.db
+/// is valid with the current key, preserve the unreadable file and swap in a clean encrypted
+/// copy. Never overwrites anything unless a verified backup was found.
+pub fn auto_repair_agent_db(data_dir: &std::path::Path) -> Result<Value, String> {
+    let backups = list_backups(data_dir);
+    if backups.is_empty() {
+        return Err("aucune sauvegarde disponible".into());
+    }
+    for b in backups {
+        let Some(name) = b["name"].as_str() else {
+            continue;
+        };
+        let Ok(bytes) = extract_agent_db_from_backup(data_dir, name) else {
+            continue;
+        };
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "wroom-autorepair-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        if std::fs::create_dir_all(&tmp_dir).is_err() {
+            continue;
+        }
+        if std::fs::write(tmp_dir.join("agent.db"), &bytes).is_err() {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            continue;
+        }
+        let tmp_store = crate::agent_db::AgentStore::new(&tmp_dir);
+        if tmp_store.init().is_err() {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            continue;
+        }
+        let clean = tmp_dir.join("clean.db");
+        if tmp_store.backup_to(&clean).is_err() {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            continue;
+        }
+        let stamp = now_ms();
+        let old = data_dir.join("agent.db");
+        let mut preserved: Option<String> = None;
+        if old.is_file() {
+            let dir = backup_dir(data_dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let dest = dir.join(format!("unreadable-agent-{stamp}.db"));
+            if std::fs::rename(&old, &dest).is_ok() {
+                preserved = Some(dest.to_string_lossy().to_string());
+            } else {
+                let _ = std::fs::remove_file(&old);
+            }
+        }
+        let _ = std::fs::remove_file(data_dir.join("agent.db-wal"));
+        let _ = std::fs::remove_file(data_dir.join("agent.db-shm"));
+        let copied = std::fs::copy(&clean, &old).is_ok();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        if copied {
+            return Ok(
+                json!({"repaired": true, "backup": name, "preserved": preserved, "repairedAt": stamp}),
+            );
+        }
+    }
+    Err("aucune sauvegarde valide et déchiffrable n'a permis la réparation".into())
+}
+
 fn restore_backup_to_pending(data_dir: &std::path::Path, name: &str) -> Result<Value, String> {
     use std::io::Read;
     verify_backup_archive(data_dir, name)?;
@@ -3489,6 +3825,22 @@ fn restore_backup_to_pending(data_dir: &std::path::Path, name: &str) -> Result<V
     Ok(
         json!({"staged": true, "files": count, "restartRequired": true, "message": "Sauvegarde préparée : redémarrez Wroom pour appliquer la restauration."}),
     )
+}
+
+fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+        if rc == 0 {
+            return Some(st.f_bavail as u64 * st.f_frsize as u64);
+        }
+    }
+    let _ = path;
+    None
 }
 
 /// Built-in self-test / red-team checks (heuristics, filters, parser, local capabilities).
@@ -3646,6 +3998,59 @@ pub fn self_test_report(store: &AgentStore, data_dir: &std::path::Path) -> Value
             "openssl disponible (AES-256)"
         } else {
             "openssl absent"
+        },
+        false,
+    );
+    let audit_ok = store
+        .audit_verify()
+        .ok()
+        .and_then(|v| v["ok"].as_bool())
+        .unwrap_or(false);
+    push(
+        "journal_audit_hmac",
+        audit_ok,
+        if audit_ok {
+            "Chaîne HMAC d'audit intègre"
+        } else {
+            "Chaîne d'audit invalide"
+        },
+        true,
+    );
+    let ws_ok = (|| -> bool {
+        let rt = crate::workspace::workspace_dir(data_dir);
+        let probe = rt.join(format!(".wroom-selftest-{}", uuid::Uuid::new_v4().simple()));
+        if std::fs::write(&probe, b"selftest").is_err() {
+            return false;
+        }
+        let synced = crate::workspace::sync(data_dir).is_ok();
+        let _ = std::fs::remove_file(&probe);
+        let cleaned = crate::workspace::sync(data_dir).is_ok();
+        synced && cleaned
+    })();
+    push(
+        "workspace_chiffre",
+        ws_ok,
+        if ws_ok {
+            "Workspace lisible, synchronisé et chiffré"
+        } else {
+            "Workspace inaccessible ou non synchronisé"
+        },
+        true,
+    );
+    let backups = list_backups(data_dir);
+    let backup_ok = match backups.first().and_then(|b| b["name"].as_str()) {
+        Some(name) => verify_backup_archive(data_dir, name).is_ok(),
+        None => true,
+    };
+    push(
+        "sauvegarde_verifiable",
+        backup_ok,
+        if backups.is_empty() {
+            "Aucune sauvegarde (rien à vérifier)"
+        } else if backup_ok {
+            "Dernière sauvegarde vérifiée (SHA-256 + ZIP)"
+        } else {
+            "Dernière sauvegarde corrompue ou invalide"
         },
         false,
     );
@@ -3833,6 +4238,18 @@ pub async fn handle_command(
             let days = input.get("days").and_then(|v| v.as_i64()).unwrap_or(30);
             store.usage_summary(days)
         }))),
+        "usage.export" => Some(ok((|| {
+            let days = input.get("days").and_then(|v| v.as_i64()).unwrap_or(30);
+            let format = input.get("format").and_then(|v| v.as_str()).unwrap_or("json").to_ascii_lowercase();
+            let (ext, content) = if format == "csv" {
+                ("csv", store.usage_csv(days)?)
+            } else {
+                ("json", serde_json::to_string_pretty(&store.usage_summary(days)).unwrap_or_default())
+            };
+            let path = data_dir.join(format!("usage-{}.{ext}", now_ms()));
+            std::fs::write(&path, content).map_err(|e| format!("Export usage : {e}"))?;
+            Ok(json!({"path": path.to_string_lossy(), "format": ext, "days": days}))
+        })())),
         "search.global" => Some(ok((|| {
             let query = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(30);
@@ -3849,6 +4266,97 @@ pub async fn handle_command(
             crate::provenance::certificate_status()
         }))),
         "vault.status" => Some(ok(Ok(crate::vault::status(&data_dir)))),
+        "vault.exportRecovery" => Some(ok((|| {
+            let pass = input.get("passphrase").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if pass.chars().count() < 8 {
+                return Err("Le mot de passe de récupération doit contenir au moins 8 caractères.".into());
+            }
+            let res = crate::recovery::export_recovery(&data_dir, pass)?;
+            store.audit_add(None, None, "maintenance", Some("vault.exportRecovery"), None, None, "ok", Some("Clé de récupération chiffrée exportée"), None);
+            Ok(res)
+        })())),
+        "vault.importRecovery" => Some(ok((|| {
+            let blob = input.get("blob").and_then(|v| v.as_str()).unwrap_or("");
+            let pass = input.get("passphrase").and_then(|v| v.as_str()).unwrap_or("");
+            let res = crate::recovery::import_recovery(&data_dir, blob, pass)?;
+            store.audit_add(None, None, "maintenance", Some("vault.importRecovery"), None, None, "ok", Some("Clés SQLCipher restaurées depuis une clé de récupération"), None);
+            Ok(res)
+        })())),
+        "workspace.status" => Some(ok(Ok(crate::workspace::status(&data_dir)))),
+        "workspace.files" => Some(ok(crate::workspace::list_files(&data_dir).map(|items| json!({"items": items})))),
+        "workspace.history" => Some(ok((|| {
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            crate::workspace::file_history(&data_dir, path).map(|items| json!({"items": items}))
+        })())),
+        "workspace.restoreVersion" => Some(ok((|| {
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let version = input.get("versionId").and_then(|v| v.as_i64()).ok_or("versionId manquant")?;
+            let res = crate::workspace::restore_version(&data_dir, path, version)?;
+            store.audit_add(None, None, "workspace", Some("restoreVersion"), Some(&json!({"path": path, "versionId": version})), None, "ok", Some("Version workspace restaurée"), None);
+            Ok(res)
+        })())),
+        "workspace.diff" => Some(ok((|| {
+            let path = input.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let from_id = input.get("fromId").and_then(|v| v.as_i64());
+            let to_id = input.get("toId").and_then(|v| v.as_i64());
+            crate::workspace::diff_versions(&data_dir, path, from_id, to_id)
+        })())),
+        "diagnostics.status" => Some(ok({
+            let worker = match tokio::time::timeout(
+                Duration::from_secs(3),
+                crate::worker::request("ping", json!({}), 3),
+            )
+            .await
+            {
+                Ok(Ok(v)) => json!({"running": true, "pid": v["pid"], "version": v["version"]}),
+                Ok(Err(e)) => json!({"running": false, "error": e}),
+                Err(_) => json!({"running": false, "error": "Délai dépassé"}),
+            };
+            let backups = list_backups(&data_dir);
+            let latest = backups.first().cloned().unwrap_or(Value::Null);
+            let audit_integrity = store
+                .audit_verify()
+                .unwrap_or_else(|e| json!({"ok": false, "reason": e}));
+            let audit_head = store.audit_head().unwrap_or_else(|_| json!({}));
+            let db_ok = store.conn().is_ok();
+            let db_bytes = std::fs::metadata(data_dir.join("agent.db"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let connectors = store.connectors_list(true).map(|v| v.len()).unwrap_or(0);
+            let providers = state
+                .db
+                .try_lock()
+                .map(|db| db.providers.iter().filter(|p| p.enabled).count())
+                .unwrap_or(0);
+            let api_port = state
+                .api_port_bound
+                .load(std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "pid": std::process::id(),
+                "uptimeSecs": state.started.elapsed().as_secs(),
+                "worker": worker,
+                "egress": crate::egress::status(),
+                "vault": crate::vault::status(&data_dir),
+                "agentDb": {"ok": db_ok, "bytes": db_bytes, "path": data_dir.join("agent.db").to_string_lossy()},
+                "workspace": crate::workspace::status(&data_dir),
+                "backups": {
+                    "count": backups.len(),
+                    "latest": latest,
+                    "lastAutoBackup": kv_i64(&store, "lastAutoBackup", 0),
+                    "hasPassphrase": crate::secrets::get_secret("backupPassphrase").map(|s| !s.is_empty()).unwrap_or(false)
+                },
+                "audit": {"integrity": audit_integrity, "head": audit_head},
+                "connectors": connectors,
+                "providers": providers,
+                "api": {
+                    "enabled": state.api_listening.load(std::sync::atomic::Ordering::Relaxed),
+                    "port": if api_port == 0 { 47821 } else { api_port }
+                },
+                "diskFreeBytes": disk_free_bytes(&data_dir)
+            }))
+        })),
+        "diagnostics.selfTest" => Some(ok(Ok(self_test_report(&store, &data_dir)))),
         "vault.rotateKeys" => Some(ok((|| {
             let old_db = crate::agent_db::current_db_key()?;
             let new_db = hex::encode(rand::random::<[u8; 32]>());
@@ -3942,7 +4450,25 @@ pub async fn handle_command(
             let pass = crate::secrets::get_secret("backupPassphrase");
             let info = create_backup_archive(&data_dir, &store, pass.as_deref())?;
             let _ = store.kv_set("lastAutoBackup", &now_ms().to_string());
+            let days = kv_i64(&store, "retentionBackupsDays", kv_i64(&store, "backupRetentionDays", 14));
+            let max_count = kv_i64(&store, "backupMaxCount", 20);
+            prune_backups(&data_dir, days, max_count);
             Ok(json!({"backup": info}))
+        })())),
+        "agent.backupAutoRepair" => Some(ok((|| {
+            let res = auto_repair_agent_db(&data_dir)?;
+            store.audit_add(None, None, "maintenance", Some("agent.backupAutoRepair"), None, Some("manual"), "ok", Some(&res.to_string()), None);
+            Ok(res)
+        })())),
+        "agent.auditCheckpoint" => Some(ok(store.audit_checkpoint(&data_dir))),
+        "agent.auditCheckpointVerify" => Some(ok((|| {
+            let raw = input.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if raw.trim().is_empty() {
+                return Err("Chemin du point d'ancrage manquant.".into());
+            }
+            let p = std::path::PathBuf::from(raw);
+            let path = if p.is_absolute() { p } else { data_dir.join(p) };
+            store.audit_checkpoint_verify(&path)
         })())),
         "agent.backupList" => Some(ok(Ok(
             json!({"items": list_backups(&data_dir), "hasPassphrase": crate::secrets::get_secret("backupPassphrase").map(|s| !s.is_empty()).unwrap_or(false)}),
@@ -4224,7 +4750,9 @@ pub async fn handle_command(
                 | "notifyTelegram"
                 | "notifyWhatsapp"
                 | "autoBackup"
-                | "contextCompaction" => {
+                | "contextCompaction"
+                | "autoRepair"
+                | "auditCheckpointEnabled" => {
                     let b = value.as_bool().unwrap_or(sval == "true");
                     store.kv_set(key, if b { "true" } else { "false" })?;
                 }
@@ -4266,6 +4794,9 @@ pub async fn handle_command(
                         .unwrap_or(120_000)
                         .clamp(0, 4_000_000);
                     store.kv_set(key, &n.to_string())?;
+                }
+                "pricingOverrides" => {
+                    store.kv_set(key, &crate::sandbox::truncate_chars(sval.trim(), 4000))?;
                 }
                 "blockedDomains" | "egressAllowedDomains" | "egressBlockedMethods" => {
                     store.kv_set(
@@ -4332,6 +4863,54 @@ pub async fn handle_command(
                         .or_else(|| sval.parse().ok())
                         .unwrap_or(14)
                         .clamp(1, 365);
+                    store.kv_set(key, &n.to_string())?;
+                }
+                "backupMaxCount" => {
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(20)
+                        .clamp(1, 200);
+                    store.kv_set(key, &n.to_string())?;
+                }
+                "auditCheckpointIntervalHours" => {
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(24)
+                        .clamp(1, 720);
+                    store.kv_set(key, &n.to_string())?;
+                }
+                "sessionMaxTokens" => {
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(0)
+                        .clamp(0, 100_000_000);
+                    store.kv_set(key, &n.to_string())?;
+                }
+                "sessionMaxCostUsd" => {
+                    let n: f64 = value
+                        .as_f64()
+                        .or_else(|| sval.parse::<f64>().ok())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1_000_000.0);
+                    store.kv_set(key, &format!("{n:.4}"))?;
+                }
+                "workspaceMaxFileMb" => {
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(crate::workspace::DEFAULT_MAX_FILE_MB)
+                        .clamp(1, 4096);
+                    store.kv_set(key, &n.to_string())?;
+                }
+                "workspaceMaxTotalMb" => {
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(crate::workspace::DEFAULT_MAX_TOTAL_MB)
+                        .clamp(1, 65536);
                     store.kv_set(key, &n.to_string())?;
                 }
                 "browserPort" => {
@@ -5444,6 +6023,21 @@ mod safety_tests {
         assert!(estimate_usage_cost("gpt-4o-mini", 1_000_000, 0) > 0.1);
         assert!(estimate_usage_cost("claude-sonnet", 0, 1_000_000) > 10.0);
         assert!(estimate_usage_cost("unknown-model", 1000, 1000) >= 0.0);
+        let custom = "maison=1.5,3\nmini=0.1,0.2";
+        assert!(
+            (estimate_usage_cost_with_override("modele-maison-v2", 1_000_000, 0, custom) - 1.5)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (estimate_usage_cost_with_override("modele-maison-v2", 0, 1_000_000, custom) - 3.0)
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(
+            estimate_usage_cost_with_override("gemma4:e2b", 1000, 2000, custom),
+            0.0
+        );
     }
     #[test]
     fn backup_verify_reports_valid_archive() {
@@ -5461,6 +6055,52 @@ mod safety_tests {
         assert_eq!(verified["ok"], true);
         assert_eq!(verified["stateValid"], true);
         assert_eq!(verified["hasDb"], true);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn auto_repair_restores_unreadable_db_from_latest_backup() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-autorepair-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        store.audit_add(
+            None,
+            None,
+            "test",
+            Some("beforeRepair"),
+            None,
+            None,
+            "ok",
+            Some("sauvegarde"),
+            None,
+        );
+        std::fs::write(base.join("state.json"), "{\"rev\":1}").unwrap();
+        let info = create_backup_archive(&base, &store, None).unwrap();
+        let backup_name = info["name"].as_str().unwrap().to_string();
+        // Corrupt the live encrypted database.
+        let _ = std::fs::remove_file(base.join("agent.db-wal"));
+        let _ = std::fs::remove_file(base.join("agent.db-shm"));
+        std::fs::write(
+            base.join("agent.db"),
+            b"definitely not a sqlcipher database",
+        )
+        .unwrap();
+        assert!(AgentStore::new(&base).init().is_err());
+        let repaired = auto_repair_agent_db(&base).unwrap();
+        assert_eq!(repaired["repaired"], true);
+        assert_eq!(repaired["backup"], backup_name);
+        assert!(repaired["preserved"]
+            .as_str()
+            .map(|p| std::path::Path::new(p).is_file())
+            .unwrap_or(false));
+        let reopened = AgentStore::new(&base);
+        reopened.init().unwrap();
+        let audit = reopened.audit_list(50, None, None).unwrap();
+        assert!(audit.iter().any(|a| a["tool"] == "beforeRepair"));
+        assert_eq!(reopened.audit_verify().unwrap()["ok"], true);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

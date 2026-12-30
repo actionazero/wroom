@@ -53,7 +53,15 @@ fn save_fallback(map: &HashMap<String, String>) {
     }
 }
 
+fn test_store() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    static STORE: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
 pub fn keyring_available() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     // Cache only a successful probe: if the keyring is temporarily locked or the daemon is
     // restarting, later calls retry instead of permanently downgrading to the file fallback.
     static AVAIL: OnceLock<bool> = OnceLock::new();
@@ -75,6 +83,12 @@ pub fn keyring_available() -> bool {
 }
 
 pub fn set_secret(id: &str, value: &str) -> Result<(), String> {
+    if cfg!(test) {
+        if let Ok(mut map) = test_store().lock() {
+            map.insert(id.to_string(), value.to_string());
+        }
+        return Ok(());
+    }
     if keyring_available() {
         match keyring::Entry::new(SERVICE, id).and_then(|e| e.set_password(value)) {
             Ok(()) => {
@@ -97,6 +111,13 @@ pub fn set_secret(id: &str, value: &str) -> Result<(), String> {
 /// (locked collection, crashed daemon, permission error). Encryption-key callers must use this
 /// function so a locked keyring never looks like a missing key and triggers key regeneration.
 pub fn get_secret_checked(id: &str) -> Result<Option<String>, String> {
+    if cfg!(test) {
+        return Ok(test_store()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(id).cloned())
+            .filter(|s| !s.is_empty()));
+    }
     if keyring_available() {
         match keyring::Entry::new(SERVICE, id) {
             Ok(e) => match e.get_password() {
@@ -161,6 +182,12 @@ pub fn has_secret(id: &str) -> bool {
 }
 
 pub fn delete_secret(id: &str) {
+    if cfg!(test) {
+        if let Ok(mut map) = test_store().lock() {
+            map.remove(id);
+        }
+        return;
+    }
     if keyring_available() {
         if let Ok(e) = keyring::Entry::new(SERVICE, id) {
             let _ = e.delete_credential();

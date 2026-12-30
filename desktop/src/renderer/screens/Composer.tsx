@@ -140,7 +140,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyIdea, setStoryIdea] = useState("");
   const [storyScenes, setStoryScenes] = useState(3);
-  const [storyPlan, setStoryPlan] = useState<{ scenes: { index: number; title: string; prompt: string }[]; summary?: string } | null>(null);
+  const [storyPlan, setStoryPlan] = useState<{ scenes: { index: number; title: string; prompt: string; durationS?: number; transition?: string }[]; summary?: string } | null>(null);
   const [storyBusy, setStoryBusy] = useState(false);
   const [storyUseModel, setStoryUseModel] = useState(false);
   const ta = useRef<HTMLTextAreaElement | null>(null);
@@ -214,8 +214,16 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (!storyIdea.trim() || storyBusy) return;
     setStoryBusy(true);
     try {
-      const r = await call<{ scenes: { index: number; title: string; prompt: string }[]; summary?: string }>("media.storyboard", { prompt: storyIdea.trim() + consistencySuffix(), scenes: storyScenes, kind: "video", useModel: storyUseModel });
-      setStoryPlan(r);
+      const r = await call<{ scenes: { index: number; title: string; prompt: string; durationS?: number; transition?: string }[]; summary?: string }>("media.storyboard", { prompt: storyIdea.trim() + consistencySuffix(), scenes: storyScenes, kind: "video", useModel: storyUseModel });
+      setStoryPlan({
+        ...r,
+        scenes: (r.scenes ?? []).map((s, i) => ({
+          ...s,
+          index: i + 1,
+          durationS: s.durationS ?? d.videoDuration ?? 5,
+          transition: s.transition ?? "fondu",
+        })),
+      });
     } catch {
       /* toast */
     } finally {
@@ -236,7 +244,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           repeat: 1,
           clientRequestId: uid(),
           site: "muse",
-          durationS: d.videoDuration,
+          durationS: scene.durationS ?? d.videoDuration,
           resolution: d.videoResolution,
           aspectRatio: d.videoAspect,
         });
@@ -602,12 +610,67 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             {storyPlan && (
               <div className="flex flex-col gap-2">
                 <p className="text-xs text-ink-3">{storyPlan.summary}</p>
-                {storyPlan.scenes.map((s) => (
-                  <div key={s.index} className="rounded-[12px] border border-line/70 bg-surface/70 p-3 text-sm">
-                    <div className="font-medium text-ink">{s.index}. {t(s.title)}</div>
-                    <p className="mt-1 text-xs text-ink-2">{s.prompt}</p>
+                {storyPlan.scenes.map((s, si) => (
+                  <div key={si} className="flex flex-col gap-2 rounded-[12px] border border-line/70 bg-surface/70 p-3 text-sm">
+                    <div className="flex items-center gap-2">
+                      <span className="w-5 shrink-0 text-xs font-semibold text-ink-3">{si + 1}.</span>
+                      <input
+                        value={s.title}
+                        onChange={(e) => setStoryPlan((cur) => cur ? { ...cur, scenes: cur.scenes.map((x, j) => j === si ? { ...x, title: e.target.value } : x).map((x, j) => ({ ...x, index: j + 1 })) } : cur)}
+                        aria-label={t("Titre de la scène {index}", { index: si + 1 })}
+                        className="h-8 min-w-0 flex-1 rounded-[8px] border border-line-strong bg-surface px-2 text-sm font-medium text-ink focus:outline-none"
+                      />
+                      <Button size="sm" variant="ghost" disabled={si === 0} onClick={() => setStoryPlan((cur) => {
+                        if (!cur) return cur;
+                        const next = [...cur.scenes];
+                        [next[si - 1], next[si]] = [next[si], next[si - 1]];
+                        return { ...cur, scenes: next.map((x, j) => ({ ...x, index: j + 1 })) };
+                      })}>{t("Monter")}</Button>
+                      <Button size="sm" variant="ghost" disabled={si === storyPlan.scenes.length - 1} onClick={() => setStoryPlan((cur) => {
+                        if (!cur) return cur;
+                        const next = [...cur.scenes];
+                        [next[si + 1], next[si]] = [next[si], next[si + 1]];
+                        return { ...cur, scenes: next.map((x, j) => ({ ...x, index: j + 1 })) };
+                      })}>{t("Descendre")}</Button>
+                      {storyPlan.scenes.length > 1 && (
+                        <Button size="sm" variant="ghost" onClick={() => setStoryPlan((cur) => cur ? { ...cur, scenes: cur.scenes.filter((_, j) => j !== si).map((x, j) => ({ ...x, index: j + 1 })) } : cur)}>{t("Retirer")}</Button>
+                      )}
+                    </div>
+                    <textarea
+                      value={s.prompt}
+                      onChange={(e) => setStoryPlan((cur) => cur ? { ...cur, scenes: cur.scenes.map((x, j) => j === si ? { ...x, prompt: e.target.value } : x) } : cur)}
+                      rows={2}
+                      aria-label={t("Prompt de la scène {index}", { index: si + 1 })}
+                      className="w-full rounded-[8px] border border-line-strong bg-surface px-2 py-1.5 text-xs text-ink focus:outline-none"
+                    />
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex items-center gap-1.5 text-xs text-ink-2">
+                        {t("Durée (s)")}
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={s.durationS ?? 5}
+                          onChange={(e) => setStoryPlan((cur) => cur ? { ...cur, scenes: cur.scenes.map((x, j) => j === si ? { ...x, durationS: Math.max(1, Math.min(30, Number(e.target.value) || 5)) } : x) } : cur)}
+                          aria-label={t("Durée de la scène {index}", { index: si + 1 })}
+                          className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink"
+                        />
+                      </label>
+                      <label className="flex flex-1 items-center gap-1.5 text-xs text-ink-2">
+                        {t("Transition")}
+                        <input
+                          value={s.transition ?? ""}
+                          onChange={(e) => setStoryPlan((cur) => cur ? { ...cur, scenes: cur.scenes.map((x, j) => j === si ? { ...x, transition: e.target.value } : x) } : cur)}
+                          aria-label={t("Transition de la scène {index}", { index: si + 1 })}
+                          className="h-8 min-w-0 flex-1 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink"
+                        />
+                      </label>
+                    </div>
                   </div>
                 ))}
+                {storyPlan.scenes.length < 6 && (
+                  <Button size="sm" variant="secondary" onClick={() => setStoryPlan((cur) => cur ? { ...cur, scenes: [...cur.scenes, { index: cur.scenes.length + 1, title: t("Scène {index}", { index: cur.scenes.length + 1 }), prompt: storyIdea.trim(), durationS: d.videoDuration ?? 5, transition: "fondu" }] } : cur)}>{t("Ajouter une scène")}</Button>
+                )}
               </div>
             )}
           </div>

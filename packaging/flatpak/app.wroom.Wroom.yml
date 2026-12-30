@@ -1,0 +1,39 @@
+app-id: app.wroom.Wroom
+runtime: org.gnome.Platform
+runtime-version: "48"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node22
+command: wroom
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=network
+  - --filesystem=xdg-pictures/Wroom:create
+  - --filesystem=xdg-config/wroom:create
+  - --filesystem=xdg-data/wroom:create
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Notifications
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
+  env:
+    CARGO_HOME: /run/build/wroom/cargo
+
+modules:
+  - name: wroom
+    buildsystem: simple
+    build-commands:
+      - cd desktop && npm ci && npm run build
+      - cd desktop/src-tauri && cargo build --release --locked --offline
+      - install -Dm755 desktop/src-tauri/target/release/wroom /app/bin/wroom
+      - install -Dm644 packaging/flatpak/app.wroom.Wroom.desktop /app/share/applications/app.wroom.Wroom.desktop
+      - install -Dm644 packaging/flatpak/app.wroom.Wroom.metainfo.xml /app/share/metainfo/app.wroom.Wroom.metainfo.xml
+      - install -Dm644 desktop/src/renderer/assets/logo.png /app/share/icons/hicolor/512x512/apps/app.wroom.Wroom.png
+    sources:
+      - type: dir
+        path: ../..

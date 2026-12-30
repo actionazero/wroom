@@ -21,9 +21,19 @@ Chromium headless, avec le pont Tauri `window.muse` remplacé par un bridge dét
 - **PWA mobile** (`e2e/pwa.spec.ts`) : le HTML PWA réel est extrait de `api_server.rs` et servi via
   le routage Playwright ; les endpoints `/v1/*` sont mockés pour tester la connexion par clé,
   l'approbation distante, l'envoi de pièces jointes, le streaming SSE de l'exécution agent,
-  les boutons voix (micro/synthèse), et la vue navigateur en direct.
+  les boutons voix (micro/synthèse), la vue navigateur en direct, la file d'attente hors ligne,
+  le glisser-déposer et l'approbation depuis une notification push.
 - **Recherche globale** : ouverture depuis la barre latérale, requête `search.global` et
   navigation vers la conversation trouvée.
+- **Palette de commandes & accessibilité** (`e2e/features.spec.ts`) : Ctrl+K, filtrage/navigation
+  clavier, exécution de commandes (sauvegarde), lien d'évitement.
+- **Diagnostics** : santé complète, auto-test, export/import de clé de récupération, historique
+  workspace (diff + restauration), point d'ancrage d'audit, export d'usage, réparation depuis
+  sauvegarde.
+- **Storyboard éditable & Activité** : modification/réordonnancement/ajout de scènes avant
+  lancement, export d'ancrage d'audit et d'usage JSON/CSV.
+- **Timeline vidéo** : ajout/undo/redo/réordonnancement de segments, génération de vignettes de
+  keyframes (`video.frames`) et mixage de plusieurs pistes audio (`video.timeline`).
 
 Les téléchargements Chromium de Wroom (quarantaine des extensions dangereuses) et l'injection du
 pont des espaces partagés sont couverts par les tests Rust (`browser.rs`, `api_server.rs`).
@@ -54,6 +64,12 @@ Tauri ni le serveur API Rust.
 
 `desktop/e2e-tauri/smoke.mjs` pilote la **vraie WebView Tauri** via `tauri-driver` et
 `WebKitWebDriver` (workflow `.github/workflows/tauri-e2e.yml`, Xvfb) : démarrage de
-l'application, vérification du titre Wroom, navigation vers l'écran Connecteurs et contrôle du
-rendu. Le workflow Playwright reste la suite fonctionnelle complète (rapide, déterministe) ; le
-smoke Tauri valide la chaîne WebView/WebDriver réelle.
+l'application, vérification du titre Wroom et parcours des écrans Studio, Connecteurs, Espaces,
+Activité, Diagnostics, Objectifs, Automatisations, Bibliothèque et Studio.
+
+`desktop/e2e-tauri/interactive.mjs` exécute ensuite un parcours interactif complet dans la vraie
+application avec un **serveur LLM local mocké** (`mock-llm.mjs`, API Ollama) : configuration du
+fournisseur, test de connexion, création d'un espace, sauvegarde vérifiée/restauration, run agent
+déclenché par l'API avec **approbation d'outil `run_shell`** dans la WebView, vérification du
+résultat et du journal d'audit, recherche FTS, diagnostics, auto-test, `/v1/health` et page PWA.
+La CI lance les deux scripts contre le binaire release WebKitGTK réel.

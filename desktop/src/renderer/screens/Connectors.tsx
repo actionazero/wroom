@@ -1112,6 +1112,26 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
               <Field label={t("Rétention des sauvegardes (jours)")} htmlFor="set-backup-days">
                 <TextInput id="set-backup-days" type="number" min={1} max={365} value={draft.backupRetentionDays ?? 14} onChange={(e) => setDraft({ ...draft, backupRetentionDays: Number(e.target.value) })} />
               </Field>
+              <Field label={t("Nombre max de sauvegardes conservées")} htmlFor="set-backup-count">
+                <TextInput id="set-backup-count" type="number" min={1} max={200} value={draft.backupMaxCount ?? 20} onChange={(e) => setDraft({ ...draft, backupMaxCount: Number(e.target.value) })} />
+              </Field>
+              <div className="flex items-end gap-3">
+                <div className="flex-1">
+                  <div className="text-sm font-medium text-ink">{t("Réparation automatique de agent.db")}</div>
+                  <div className="text-xs text-ink-2">{t("Tente la dernière sauvegarde vérifiée au démarrage si la base est illisible.")}</div>
+                </div>
+                <Switch label={t("Réparation automatique de agent.db")} checked={draft.autoRepair ?? true} onChange={(v) => setDraft({ ...draft, autoRepair: v })} />
+              </div>
+              <div className="flex items-end gap-3">
+                <div className="flex-1">
+                  <div className="text-sm font-medium text-ink">{t("Points d'ancrage d'audit périodiques")}</div>
+                  <div className="text-xs text-ink-2">{t("Écrit un checkpoint HMAC signé dans audit-checkpoints/.")}</div>
+                </div>
+                <Switch label={t("Points d'ancrage d'audit périodiques")} checked={draft.auditCheckpointEnabled ?? true} onChange={(v) => setDraft({ ...draft, auditCheckpointEnabled: v })} />
+              </div>
+              <Field label={t("Intervalle des points d'ancrage (heures)")} htmlFor="set-checkpoint-hours">
+                <TextInput id="set-checkpoint-hours" type="number" min={1} max={720} value={draft.auditCheckpointIntervalHours ?? 24} onChange={(e) => setDraft({ ...draft, auditCheckpointIntervalHours: Number(e.target.value) })} />
+              </Field>
             </div>
             <Field label={t("Modèle Piper (chemin .onnx, optionnel)")} htmlFor="set-piper">
               <TextInput id="set-piper" value={draft.voicePiperModel} onChange={(e) => setDraft({ ...draft, voicePiperModel: e.target.value })} />
@@ -1132,8 +1152,23 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
               </div>
               <Switch label={t("Autoriser l'exécution sans sandbox")} checked={draft.allowUnsandboxed} onChange={(v) => setDraft({ ...draft, allowUnsandboxed: v })} />
             </div>
+            <Field label={t("Grille tarifaire personnalisée (modèle=entrée,sortie USD/1M, une par ligne)")} htmlFor="set-pricing">
+              <textarea id="set-pricing" value={draft.pricingOverrides ?? ""} onChange={(e) => setDraft({ ...draft, pricingOverrides: e.target.value })} rows={2} placeholder="gpt-4o-mini=0.15,0.60" className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none" />
+            </Field>
             <Field label={t("Budget de tokens par exécution (0 = illimité)")} htmlFor="set-tokens">
               <TextInput id="set-tokens" type="number" min={0} max={4000000} step={1000} value={draft.maxTokensPerRun} onChange={(e) => setDraft({ ...draft, maxTokensPerRun: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Budget de tokens par session (0 = illimité)")} htmlFor="set-session-tokens">
+              <TextInput id="set-session-tokens" type="number" min={0} max={100000000} step={10000} value={draft.sessionMaxTokens ?? 0} onChange={(e) => setDraft({ ...draft, sessionMaxTokens: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Budget de coût par session en USD (0 = illimité)")} htmlFor="set-session-cost">
+              <TextInput id="set-session-cost" type="number" min={0} max={100000} step={0.1} value={draft.sessionMaxCostUsd ?? 0} onChange={(e) => setDraft({ ...draft, sessionMaxCostUsd: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Taille max d'un fichier workspace (Mo)")} htmlFor="set-ws-file">
+              <TextInput id="set-ws-file" type="number" min={1} max={4096} value={draft.workspaceMaxFileMb ?? 64} onChange={(e) => setDraft({ ...draft, workspaceMaxFileMb: Number(e.target.value) })} />
+            </Field>
+            <Field label={t("Taille max totale du workspace (Mo)")} htmlFor="set-ws-total">
+              <TextInput id="set-ws-total" type="number" min={1} max={65536} value={draft.workspaceMaxTotalMb ?? 512} onChange={(e) => setDraft({ ...draft, workspaceMaxTotalMb: Number(e.target.value) })} />
             </Field>
             <div className="flex items-end gap-3">
               <div className="flex-1">

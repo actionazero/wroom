@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Wroom
+Comment=Studio IA local-first et agent personnel
+Exec=wroom
+Icon=app.wroom.Wroom
+Terminal=false
+Type=Application
+Categories=Utility;Development;
+StartupWMClass=wroom

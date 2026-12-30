@@ -199,9 +199,18 @@ export interface AgentSettings {
   notifyTelegram: boolean;
   notifyWhatsapp: boolean;
   reasoningEffort: string;
+  pricingOverrides: string;
   autoBackup: boolean;
   backupIntervalHours: number;
   backupRetentionDays: number;
+  backupMaxCount: number;
+  autoRepair: boolean;
+  sessionMaxTokens: number;
+  sessionMaxCostUsd: number;
+  workspaceMaxFileMb: number;
+  workspaceMaxTotalMb: number;
+  auditCheckpointEnabled: boolean;
+  auditCheckpointIntervalHours: number;
   retentionMessagesDays?: number;
   retentionAuditDays?: number;
   retentionRunsDays?: number;

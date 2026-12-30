@@ -1,6 +1,6 @@
 # Maintainer: Action Azero <actionazero@users.noreply.github.com>
 pkgname=wroom
-pkgver=0.30.1
+pkgver=0.31.0
 pkgrel=1
 pkgdesc="Studio IA local-first : images, vidéos, chat et employés IA (Ollama, OpenRouter, DeepSeek, NVIDIA)"
 arch=('x86_64')

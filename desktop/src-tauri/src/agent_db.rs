@@ -2,7 +2,7 @@
 //! workflows, connectors, MCP servers, custom skills and long-term memories.
 //! One connection is opened per operation (WAL + busy timeout) so every task can access it safely.
 use crate::models::now_ms;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -1089,11 +1089,16 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         result: Option<&str>,
         duration_ms: Option<i64>,
     ) {
-        let Ok(conn) = self.conn() else { return };
+        let Ok(mut conn) = self.conn() else { return };
         let ts = now_ms();
         let args_json = arguments.map(|a| sv(&redact_args(a)));
         let result_text = result.map(|r| r.chars().take(4000).collect::<String>());
-        let prev: String = conn
+        // Serialize chain extension across threads/processes: BEGIN IMMEDIATE guarantees the
+        // previous hash read and the new row insert/update are atomic (no forked audit chain).
+        let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
+            return;
+        };
+        let prev: String = tx
             .query_row(
                 "SELECT COALESCE(hash, 'GENESIS') FROM audit ORDER BY id DESC LIMIT 1",
                 [],
@@ -1104,14 +1109,14 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
             .flatten()
             .filter(|s: &String| !s.is_empty())
             .unwrap_or_else(|| "GENESIS".to_string());
-        if conn
+        if tx
             .execute(
                 "INSERT INTO audit(ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms,prev_hash) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 params![ts, run_id, session_id, kind, tool, args_json, decision, status, result_text, duration_ms, prev],
             )
             .is_ok()
         {
-            let id = conn.last_insert_rowid();
+            let id = tx.last_insert_rowid();
             let hash = audit_entry_hash(
                 &prev,
                 id,
@@ -1126,10 +1131,11 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
                 result_text.as_deref(),
                 duration_ms,
             );
-            let _ = conn.execute(
+            let _ = tx.execute(
                 "UPDATE audit SET hash=?2 WHERE id=?1",
                 params![id, hash],
             );
+            let _ = tx.commit();
         }
     }
 
@@ -1202,6 +1208,122 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
             prev = expected;
         }
         Ok(json!({"ok": true, "checked": checked, "brokenId": Value::Null}))
+    }
+
+    /// Returns the current head of the audit chain (count, last id, timestamp, hash).
+    pub fn audit_head(&self) -> Result<Value, String> {
+        let conn = self.conn()?;
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM audit", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let last: Option<(i64, i64, String)> = conn
+            .query_row(
+                "SELECT id, ts, COALESCE(hash,'') FROM audit ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(match last {
+            Some((id, ts, hash)) => {
+                json!({"count": count, "lastId": id, "lastTs": ts, "lastHash": hash})
+            }
+            None => json!({"count": 0, "lastId": 0, "lastTs": 0, "lastHash": "GENESIS"}),
+        })
+    }
+
+    fn checkpoint_hmac(created_at: i64, count: i64, last_id: i64, last_hash: &str) -> String {
+        let payload =
+            format!("wroom-audit-checkpoint-v1|{created_at}|{count}|{last_id}|{last_hash}");
+        crate::api_server::hmac_sha256_hex(&audit_signing_key(), payload.as_bytes())
+    }
+
+    /// Writes a signed external-anchoring checkpoint of the audit chain to
+    /// `data_dir/audit-checkpoints/`. The file can be copied off-machine and verified later.
+    pub fn audit_checkpoint(&self, data_dir: &std::path::Path) -> Result<Value, String> {
+        let verified = self.audit_verify()?;
+        if verified["ok"].as_bool() != Some(true) {
+            return Err("Chaîne d'audit invalide : impossible de créer un point d'ancrage.".into());
+        }
+        let head = self.audit_head()?;
+        let created_at = now_ms();
+        let count = head["count"].as_i64().unwrap_or(0);
+        let last_id = head["lastId"].as_i64().unwrap_or(0);
+        let last_hash = head["lastHash"].as_str().unwrap_or("GENESIS").to_string();
+        let hmac = Self::checkpoint_hmac(created_at, count, last_id, &last_hash);
+        let dir = data_dir.join("audit-checkpoints");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Dossier points d'ancrage : {e}"))?;
+        let path = dir.join(format!("audit-checkpoint-{created_at}.json"));
+        let body = json!({
+            "version": 1,
+            "createdAt": created_at,
+            "count": count,
+            "lastId": last_id,
+            "lastHash": last_hash,
+            "hmac": hmac
+        });
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&body).unwrap_or_default(),
+        )
+        .map_err(|e| format!("Écriture point d'ancrage : {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(json!({
+            "path": path.to_string_lossy(),
+            "createdAt": created_at,
+            "count": count,
+            "lastId": last_id,
+            "lastHash": last_hash,
+            "hmac": hmac
+        }))
+    }
+
+    /// Verifies an external checkpoint file and, when the referenced entry still exists,
+    /// checks that it matches the current audit chain.
+    pub fn audit_checkpoint_verify(&self, path: &std::path::Path) -> Result<Value, String> {
+        let raw =
+            std::fs::read_to_string(path).map_err(|e| format!("Lecture point d'ancrage : {e}"))?;
+        let v: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("Point d'ancrage invalide : {e}"))?;
+        if v["version"].as_i64() != Some(1) {
+            return Ok(
+                json!({"ok": false, "reason": "Version de point d'ancrage non prise en charge."}),
+            );
+        }
+        let created_at = v["createdAt"].as_i64().unwrap_or(0);
+        let count = v["count"].as_i64().unwrap_or(0);
+        let last_id = v["lastId"].as_i64().unwrap_or(0);
+        let last_hash = v["lastHash"].as_str().unwrap_or("");
+        let stored = v["hmac"].as_str().unwrap_or("");
+        let expected = Self::checkpoint_hmac(created_at, count, last_id, last_hash);
+        if stored != expected {
+            return Ok(
+                json!({"ok": false, "reason": "Signature HMAC du point d'ancrage invalide.", "count": count, "lastId": last_id}),
+            );
+        }
+        if last_id > 0 {
+            let conn = self.conn()?;
+            let chain_hash: Option<String> = conn
+                .query_row(
+                    "SELECT hash FROM audit WHERE id=?1",
+                    params![last_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if chain_hash.as_deref() != Some(last_hash) {
+                return Ok(
+                    json!({"ok": false, "reason": "L'entrée référencée par le point d'ancrage a été supprimée ou modifiée.", "count": count, "lastId": last_id}),
+                );
+            }
+        }
+        Ok(
+            json!({"ok": true, "count": count, "lastId": last_id, "createdAt": created_at, "lastHash": last_hash}),
+        )
     }
 
     pub fn audit_list(
@@ -2218,6 +2340,66 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         );
     }
 
+    /// Returns cumulative usage (tokens, cost USD) for all runs belonging to a session.
+    pub fn session_usage(&self, session_id: &str) -> (i64, f64) {
+        let Ok(conn) = self.conn() else {
+            return (0, 0.0);
+        };
+        conn.query_row(
+            "SELECT COALESCE(SUM(u.total_tokens),0), COALESCE(SUM(u.cost_usd),0) FROM usage u JOIN runs r ON r.id=u.run_id WHERE r.session_id=?1",
+            params![session_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
+        )
+        .unwrap_or((0, 0.0))
+    }
+
+    /// Stable CSV export of usage grouped by provider/model/kind.
+    pub fn usage_csv(&self, days: i64) -> Result<String, String> {
+        let conn = self.conn()?;
+        let cutoff = if days <= 0 {
+            0
+        } else {
+            now_ms() - days.clamp(1, 3650) * 86_400_000
+        };
+        let mut csv = String::from(
+            "provider_id,model,kind,count,prompt_tokens,completion_tokens,total_tokens,cost_usd\n",
+        );
+        let mut stmt = conn
+            .prepare(
+                "SELECT COALESCE(provider_id,''), COALESCE(model,''), kind, COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(cost_usd),0) FROM usage WHERE ts >= ?1 GROUP BY provider_id, model, kind ORDER BY provider_id, model, kind",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![cutoff], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, f64>(7)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows.flatten() {
+            let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace('\n', " "));
+            csv.push_str(&format!(
+                "{},{},{},{},{},{},{},{:.6}\n",
+                esc(&row.0),
+                esc(&row.1),
+                esc(&row.2),
+                row.3,
+                row.4,
+                row.5,
+                row.6,
+                row.7
+            ));
+        }
+        Ok(csv)
+    }
+
     pub fn usage_summary(&self, days: i64) -> Value {
         let Ok(conn) = self.conn() else {
             return json!({"total": {}, "byModel": []});
@@ -2808,5 +2990,102 @@ mod tests {
             .unwrap();
         assert_eq!(title, "Avant rotation");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn audit_checkpoint_anchors_and_verifies_chain() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-audit-checkpoint-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        store.audit_add(
+            None,
+            None,
+            "test",
+            Some("demo"),
+            None,
+            None,
+            "ok",
+            Some("ancrage"),
+            None,
+        );
+        let cp = store.audit_checkpoint(&base).unwrap();
+        let path = std::path::PathBuf::from(cp["path"].as_str().unwrap());
+        assert!(path.is_file());
+        let ok = store.audit_checkpoint_verify(&path).unwrap();
+        assert_eq!(ok["ok"], true);
+        // Tampering with the checkpoint HMAC is detected.
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["hmac"] = json!("0000");
+        let bad = base.join("tampered.json");
+        std::fs::write(&bad, v.to_string()).unwrap();
+        assert_eq!(store.audit_checkpoint_verify(&bad).unwrap()["ok"], false);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn session_usage_sums_runs_of_session() {
+        let store = temp_store("session-usage");
+        let sid = store.session_create("Budget", None).unwrap();
+        let rid = store
+            .run_create(&sid, "goal", "ui", None, None, None, None, None)
+            .unwrap();
+        store.usage_add(Some(&rid), "openrouter", "m1", "run", 100, 50, 0.001);
+        let (tokens, cost) = store.session_usage(&sid);
+        assert_eq!(tokens, 150);
+        assert!(cost > 0.0009);
+    }
+    #[test]
+    fn concurrent_sqlcipher_writes_are_serialized_without_corruption() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-concurrent-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let mut handles = Vec::new();
+        for i in 0..4 {
+            let dir = base.clone();
+            handles.push(std::thread::spawn(move || {
+                let s = AgentStore::new(&dir);
+                for j in 0..5 {
+                    s.session_create(&format!("Session {i}-{j}"), None).unwrap();
+                    s.audit_add(
+                        None,
+                        None,
+                        "test",
+                        Some("concurrent"),
+                        None,
+                        None,
+                        "ok",
+                        Some("ok"),
+                        None,
+                    );
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let sessions = store.sessions_list(100).unwrap();
+        assert_eq!(sessions.len(), 20);
+        assert_eq!(store.audit_verify().unwrap()["ok"], true);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn usage_csv_exports_header_and_rows() {
+        let store = temp_store("usage-csv");
+        store.usage_add(Some("r1"), "openrouter", "model-a", "run", 10, 5, 0.001);
+        let csv = store.usage_csv(30).unwrap();
+        assert!(csv.starts_with(
+            "provider_id,model,kind,count,prompt_tokens,completion_tokens,total_tokens,cost_usd\n"
+        ));
+        assert!(csv.contains("\"openrouter\",\"model-a\",\"run\",1,10,5,15,0.001000"));
     }
 }

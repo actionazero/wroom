@@ -254,7 +254,31 @@ impl AppState {
             save_db(&paths, &db);
         }
         let agent = crate::agent_db::AgentStore::new(&paths.data_dir);
-        let _ = agent.init();
+        if let Err(init_err) = agent.init() {
+            // Auto-repair: if the encrypted DB is unreadable/corrupt, try the newest verified backup.
+            match crate::agent::auto_repair_agent_db(&paths.data_dir) {
+                Ok(info) => {
+                    if agent.init().is_ok() {
+                        agent.audit_add(
+                            None,
+                            None,
+                            "maintenance",
+                            Some("autoRepair"),
+                            None,
+                            Some("automatic"),
+                            "ok",
+                            Some(&format!(
+                                "Base agent.db réparée depuis une sauvegarde : {info}"
+                            )),
+                            None,
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Base agent.db illisible ({init_err}) ; réparation automatique impossible : {e}");
+                }
+            }
+        }
         AppState {
             db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
             paths,

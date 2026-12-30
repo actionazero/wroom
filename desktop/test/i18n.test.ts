@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { DEFAULT_LOCALE, LOCALES, setLocale, tl, t } from "@shared/i18n";
 import { CATALOG, CATALOG_FR } from "../src/shared/i18n/catalog";
 import { formatDate, formatNumber } from "@shared/format";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 
 describe("i18n", () => {
   it("defaults to French and only offers FR/EN", () => {
@@ -24,6 +26,32 @@ describe("i18n", () => {
     for (const key of Object.keys(CATALOG)) {
       expect(CATALOG_FR[key], key).toBeDefined();
     }
+  });
+
+  it("translates every static UI string used in renderer screens and components", () => {
+    const root = join(process.cwd(), "src/renderer");
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (full.endsWith(".tsx") || full.endsWith(".ts")) files.push(full);
+      }
+    };
+    walk(root);
+    const missing = new Set<string>();
+    for (const file of files) {
+      const src = readFileSync(file, "utf8");
+      for (const m of src.matchAll(/(?<![A-Za-z0-9_])t\("((?:[^"\\]|\\.)*)"/g)) {
+        try {
+          const key = JSON.parse(`"${m[1]}"`);
+          if (!(key in CATALOG)) missing.add(key);
+        } catch {
+          /* not a plain string literal */
+        }
+      }
+    }
+    expect([...missing]).toEqual([]);
   });
 
   it("shows no Muse/Vibes mention in French UI strings", () => {

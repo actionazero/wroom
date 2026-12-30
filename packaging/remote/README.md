@@ -48,3 +48,22 @@ VPS_HOST=mon-vps.example VPS_USER=root VPS_SSH_KEY=~/.ssh/id_ed25519 \
 ```
 Le script copie le dernier paquet Arch + `setup-vps.sh` + `auto-update.sh` + unités systemd,
 installe le paquet, active `wroom-vps.service` et le timer `wroom-update.timer` à distance.
+
+## Rollback
+Avant chaque mise à jour (déploiement ou `auto-update.sh`), le paquet précédemment installé est
+conservé dans `/var/lib/wroom/previous.pkg.tar.zst`. Pour revenir à cette version :
+```bash
+sudo /usr/local/bin/wroom-rollback.sh
+# ou avec un paquet explicite :
+sudo /usr/local/bin/wroom-rollback.sh --package /chemin/wroom-0.30.1-1-x86_64.pkg.tar.zst
+```
+`rollback-vps.sh` vérifie le SHA-256 s'il existe un fichier `.sha256`, réinstalle le paquet,
+redémarre `wroom-vps.service` (ou `wroom.service`) et conserve la version remplacée comme nouveau
+point de retour. Les scripts `packaging/remote/*.sh` sont validés par `shellcheck` en CI.
+
+## Flatpak
+Un manifest Flatpak est fourni dans `packaging/flatpak/app.wroom.Wroom.yml` (runtime GNOME 48,
+extensions Rust et Node 22). Construction locale :
+```bash
+flatpak-builder --force-clean --install-deps-from=flathub build-dir packaging/flatpak/app.wroom.Wroom.yml
+```

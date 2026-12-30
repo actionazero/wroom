@@ -324,15 +324,18 @@ export function Lightbox() {
   const [segments, setSegments] = useState<{ startS: number; endS: number }[]>([{ startS: 0, endS: 5 }]);
   const [transition, setTransition] = useState("fade");
   const [transitionS, setTransitionS] = useState(0.5);
-  const [audioPath, setAudioPath] = useState("");
+  const [audioPaths, setAudioPaths] = useState("");
   const [keyTimes, setKeyTimes] = useState("0.5, 1, 2");
   const [busyTimeline, setBusyTimeline] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [wavePeaks, setWavePeaks] = useState<number[]>([]);
+  const [undoStack, setUndoStack] = useState<{ startS: number; endS: number }[][]>([]);
+  const [redoStack, setRedoStack] = useState<{ startS: number; endS: number }[][]>([]);
+  const [keyframeAssets, setKeyframeAssets] = useState<Record<number, string>>({});
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (!timelineOpen) return;
-    const path = audioPath.trim();
+    const path = audioPaths.split(/[\n,]/).map((x) => x.trim()).find(Boolean) ?? "";
     if (!path) {
       setWavePeaks([]);
       return;
@@ -346,7 +349,7 @@ export function Lightbox() {
       live = false;
       clearTimeout(timer);
     };
-  }, [timelineOpen, audioPath]);
+  }, [timelineOpen, audioPaths]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const ref = useFocusTrap(!!lb);
   const isTop = useLayer(!!lb);
@@ -411,17 +414,21 @@ export function Lightbox() {
   const openTimeline = () => {
     if (!asset) return;
     setSegments([{ startS: 0, endS: Math.max(1, Math.round(((asset.durationMs ?? 5000) / 1000) * 10) / 10) }]);
+    setUndoStack([]);
+    setRedoStack([]);
+    setKeyframeAssets({});
     setTimelineOpen(true);
   };
   const runTimeline = async () => {
     if (!asset || busyTimeline) return;
     setBusyTimeline(true);
     try {
+      const paths = audioPaths.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
       const r = await call<{ asset: Asset }>("video.timeline", {
         segments: segments.map((s) => ({ assetId: asset.id, startS: s.startS, endS: s.endS })),
         transition,
         transitionS,
-        audioPath: audioPath.trim() || undefined,
+        audioPaths: paths.length ? paths : undefined,
       });
       setTimelineOpen(false);
       followDerived(r.asset);
@@ -434,7 +441,7 @@ export function Lightbox() {
   };
   const runFrames = async () => {
     if (!asset || busyTimeline) return;
-    const times = keyTimes.split(/[;\s]+/).map((x) => Number(x.replace(",", "."))).filter((x) => Number.isFinite(x) && x >= 0).slice(0, 12);
+    const times = keyTimes.split(/[,;\s]+/).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x >= 0).slice(0, 12);
     if (!times.length) return;
     setBusyTimeline(true);
     try {
@@ -448,6 +455,45 @@ export function Lightbox() {
       setBusyTimeline(false);
     }
   };
+  const updateSegments = (updater: (cur: { startS: number; endS: number }[]) => { startS: number; endS: number }[]) => {
+    setSegments((cur) => {
+      const next = updater(cur);
+      setUndoStack((stack) => [...stack.slice(-19), cur]);
+      setRedoStack([]);
+      return next;
+    });
+  };
+  const undoSegments = () => {
+    setUndoStack((stack) => {
+      if (!stack.length) return stack;
+      const prev = stack[stack.length - 1];
+      setRedoStack((r) => [...r, segments]);
+      setSegments(prev);
+      return stack.slice(0, -1);
+    });
+  };
+  const redoSegments = () => {
+    setRedoStack((stack) => {
+      if (!stack.length) return stack;
+      const next = stack[stack.length - 1];
+      setUndoStack((u) => [...u, segments]);
+      setSegments(next);
+      return stack.slice(0, -1);
+    });
+  };
+  const snapTimelineTime = (time: number, dur: number, marks: number[], free: boolean) => {
+    if (free) return Math.round(time * 10) / 10;
+    let best = Math.round(time * 2) / 2;
+    let bestDist = Math.abs(best - time);
+    for (const m of marks) {
+      const d = Math.abs(m - time);
+      if (d < bestDist && d <= 0.35) {
+        best = m;
+        bestDist = d;
+      }
+    }
+    return Math.max(0, Math.min(dur, Math.round(best * 10) / 10));
+  };
   const dragSegment = (index: number, side: "startS" | "endS", event: React.PointerEvent<HTMLElement>) => {
     if (!asset) return;
     const track = (event.currentTarget as HTMLElement).closest("[data-timeline-track]") as HTMLElement | null;
@@ -456,12 +502,15 @@ export function Lightbox() {
     event.stopPropagation();
     const rect = track.getBoundingClientRect();
     const dur = Math.max(1, (asset.durationMs ?? 5000) / 1000);
+    const marks = keyTimes.split(/[,;\s]+/).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x >= 0 && x <= dur);
+    updateSegments((cur) => cur);
     const move = (ev: PointerEvent) => {
-      const time = Math.max(0, Math.min(dur, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * dur));
+      const raw = Math.max(0, Math.min(dur, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * dur));
+      const time = snapTimelineTime(raw, dur, marks, ev.shiftKey);
       setSegments((cur) => cur.map((seg, j) => {
         if (j !== index) return seg;
-        if (side === "startS") return { ...seg, startS: Math.min(Math.round(time * 10) / 10, Math.max(0, seg.endS - 0.1)) };
-        return { ...seg, endS: Math.max(Math.round(time * 10) / 10, seg.startS + 0.1) };
+        if (side === "startS") return { ...seg, startS: Math.min(time, Math.max(0, seg.endS - 0.1)) };
+        return { ...seg, endS: Math.max(time, seg.startS + 0.1) };
       }));
     };
     const up = () => {
@@ -470,6 +519,21 @@ export function Lightbox() {
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+  };
+  const loadKeyframeThumbnails = async () => {
+    if (!asset) return;
+    const dur = Math.max(1, (asset.durationMs ?? 5000) / 1000);
+    const marks = keyTimes.split(/[,;\s]+/).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x >= 0 && x <= dur).slice(0, 8);
+    if (!marks.length) return;
+    try {
+      const r = await call<{ assets: Asset[] }>("video.frames", { assetId: asset.id, times: marks });
+      const map: Record<number, string> = {};
+      (r.assets ?? []).forEach((a, i) => { if (marks[i] !== undefined) map[i] = a.id; });
+      setKeyframeAssets(map);
+      pushToast({ tone: "ok", title: t("{count} vignette(s) de keyframes générée(s)", { count: r.assets?.length ?? 0 }) }, 3000);
+    } catch {
+      /* toast */
+    }
   };
   const seekPreview = (event: React.MouseEvent<HTMLElement>) => {
     if (!asset || !previewVideoRef.current) return;
@@ -688,14 +752,18 @@ export function Lightbox() {
             {/* Graphical timeline: zoomable ruler, draggable segment handles, waveform, keyframe markers and preview. */}
             {(() => {
               const dur = Math.max(1, (asset.durationMs ?? 5000) / 1000);
-              const marks = keyTimes.split(/[;\s]+/).map((x) => Number(x.replace(",", "."))).filter((x) => Number.isFinite(x) && x >= 0 && x <= dur);
+              const marks = keyTimes.split(/[,;\s]+/).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x >= 0 && x <= dur);
               const ticks = Math.max(2, Math.min(24, Math.round(dur)));
               return (
                 <div className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-3">
                     <label className="flex items-center gap-2 text-xs text-ink-2">{t("Zoom")}<input type="range" min={1} max={6} step={1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} aria-label={t("Zoom timeline")} /></label>
                     <span className="text-xs text-ink-3">{t("Durée source :")} {dur.toFixed(1)} s</span>
+                    <Button size="sm" variant="ghost" disabled={!undoStack.length} onClick={undoSegments}>{t("Annuler")}</Button>
+                    <Button size="sm" variant="ghost" disabled={!redoStack.length} onClick={redoSegments}>{t("Rétablir")}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => void loadKeyframeThumbnails()}>{t("Générer les vignettes")}</Button>
                     <Button size="sm" variant="ghost" onClick={() => asset && previewVideoRef.current && previewVideoRef.current.play().catch(() => undefined)}>{t("Lire l'aperçu")}</Button>
+                    <span className="text-[11px] text-ink-3">{t("Magnétisme activé (Maj pour libre)")}</span>
                   </div>
                   <div className="overflow-x-auto rounded-[12px] border border-line bg-ink/5 p-2">
                     <div data-timeline-track onClick={seekPreview} className="relative h-32 select-none" style={{ width: `${zoom * 100}%`, minWidth: "100%" }}>
@@ -724,7 +792,10 @@ export function Lightbox() {
                         );
                       })}
                       {marks.map((tmark, i) => (
-                        <span key={i} style={{ left: `${Math.min(100, (tmark / dur) * 100)}%` }} className="pointer-events-none absolute top-1 -translate-x-1/2 text-[11px] text-attention-ink" title={`${tmark}s`}>◆</span>
+                        <span key={i} style={{ left: `${Math.min(100, (tmark / dur) * 100)}%` }} className="pointer-events-none absolute top-1 flex -translate-x-1/2 flex-col items-center gap-0.5 text-[11px] text-attention-ink" title={`${tmark}s`}>
+                          {keyframeAssets[i] ? <img src={assetUrl(keyframeAssets[i])} alt="" className="h-8 w-12 rounded border border-white/70 object-cover shadow" /> : <span>◆</span>}
+                          <span>{tmark}s</span>
+                        </span>
                       ))}
                     </div>
                   </div>
@@ -736,14 +807,16 @@ export function Lightbox() {
               {segments.map((s, i) => (
                 <div key={i} className="flex flex-wrap items-end gap-2 rounded-[10px] bg-ink/5 p-2">
                   <span className="text-xs font-medium text-ink-2">{t("Segment {index}", { index: i + 1 })}</span>
-                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Début (s)")}<input type="number" min={0} step={0.1} value={s.startS} onChange={(e) => setSegments((cur) => cur.map((x, j) => j === i ? { ...x, startS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={s.endS} onChange={(e) => setSegments((cur) => cur.map((x, j) => j === i ? { ...x, endS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-                  {segments.length > 1 && <Button size="sm" variant="ghost" onClick={() => setSegments((cur) => cur.filter((_, j) => j !== i))}>{t("Retirer")}</Button>}
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Début (s)")}<input type="number" min={0} step={0.1} value={s.startS} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, startS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={s.endS} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, endS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <Button size="sm" variant="ghost" disabled={i === 0} aria-label={t("Segment précédent")} onClick={() => updateSegments((cur) => { const next = [...cur]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; return next; })}>←</Button>
+                  <Button size="sm" variant="ghost" disabled={i === segments.length - 1} aria-label={t("Segment suivant")} onClick={() => updateSegments((cur) => { const next = [...cur]; [next[i + 1], next[i]] = [next[i], next[i + 1]]; return next; })}>→</Button>
+                  {segments.length > 1 && <Button size="sm" variant="ghost" onClick={() => updateSegments((cur) => cur.filter((_, j) => j !== i))}>{t("Retirer")}</Button>}
                 </div>
               ))}
             </div>
             <div className="flex flex-wrap items-end gap-2">
-              <Button size="sm" variant="secondary" onClick={() => setSegments((cur) => [...cur, { startS: 0, endS: cur[0]?.endS ?? 5 }])} disabled={segments.length >= 12}>{t("Ajouter un segment")}</Button>
+              <Button size="sm" variant="secondary" onClick={() => updateSegments((cur) => [...cur, { startS: 0, endS: cur[0]?.endS ?? 5 }])} disabled={segments.length >= 12}>{t("Ajouter un segment")}</Button>
               <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Transition")}
                 <select value={transition} onChange={(e) => setTransition(e.target.value)} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink">
                   <option value="fade">{t("Fondu")}</option>
@@ -754,7 +827,7 @@ export function Lightbox() {
                 </select>
               </label>
               <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Durée transition (s)")}<input type="number" min={0.1} max={2} step={0.1} value={transitionS} onChange={(e) => setTransitionS(Number(e.target.value))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-              <label className="flex min-w-[180px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Audio du workspace (optionnel)")}<input value={audioPath} onChange={(e) => setAudioPath(e.target.value)} placeholder="uploads/musique.mp3" className="h-8 w-full rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex min-w-[220px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Pistes audio du workspace (une par ligne, mixées)")}<textarea value={audioPaths} onChange={(e) => setAudioPaths(e.target.value)} rows={2} placeholder="uploads/musique.mp3\nuploads/voix.mp3" className="w-full rounded-[8px] border border-line-strong bg-surface px-2 py-1 text-sm text-ink" /></label>
             </div>
             <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Timestamps des images clés (séparés par des virgules)")}
               <input value={keyTimes} onChange={(e) => setKeyTimes(e.target.value)} placeholder="0.5, 1, 2" className="h-8 w-full rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" />

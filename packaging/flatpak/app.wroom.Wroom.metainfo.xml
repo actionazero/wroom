@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.wroom.Wroom</id>
+  <name>Wroom</name>
+  <summary>Studio IA local-first et agent personnel</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Wroom est un studio et agent IA local-first : images, vidéos, chat, espaces interactifs, connecteurs et automatisations, avec stockage chiffré SQLCipher.</p>
+  </description>
+  <launchable type="desktop-id">app.wroom.Wroom.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+</component>

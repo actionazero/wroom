@@ -22,7 +22,8 @@ export type RouteMatch =
   | { name: "ideas" }
   | { name: "automations" }
   | { name: "connectors" }
-  | { name: "activity" };
+  | { name: "activity" }
+  | { name: "diagnostics" };
 
 export const NAV = [
   { route: "/studio", label: "Studio", key: "1" },
@@ -38,6 +39,7 @@ export const NAV = [
   { route: "/automations", label: "Automatisations", key: "" },
   { route: "/connectors", label: "Connecteurs", key: "" },
   { route: "/activity", label: "Activité", key: "" },
+  { route: "/diagnostics", label: "Chẩn đoán", key: "" },
   { route: "/settings/general", label: "Cài đặt", key: "6" },
   // Build 3.0 R3-APP.1: the Guide is the 7th item, below Settings, so Ctrl+1…6 keep their places.
   { route: "/guide", label: "Hướng dẫn", key: "7" },
@@ -80,6 +82,8 @@ export function match(route: string): RouteMatch {
       return { name: "connectors" };
     case "activity":
       return { name: "activity" };
+    case "diagnostics":
+      return { name: "diagnostics" };
     case "employees":
       // An employee id starts with `em_`, so "tasks" in its place can only be the list of every task.
       if (b === "tasks") return { name: "employees", tab: "tasks", taskCode: c };

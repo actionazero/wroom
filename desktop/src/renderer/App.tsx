@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { getLocale, localeTag, setLocale, type Locale } from "@shared/i18n";
 import type { Snapshot } from "@shared/types";
-import { Sidebar, SystemBanners, TitleBar, Toasts } from "./components/Chrome";
+import { CommandPalette, Sidebar, SystemBanners, TitleBar, Toasts } from "./components/Chrome";
 import { Confirm } from "./components/Overlay";
 import { ComputerApprovalDialog } from "./components/ComputerApproval";
 import { Button, Spinner } from "./components/ui";
@@ -29,6 +29,7 @@ import { Ideas } from "./screens/Ideas";
 import { Automations } from "./screens/Automations";
 import { Connectors } from "./screens/Connectors";
 import { Activity } from "./screens/Activity";
+import { Diagnostics } from "./screens/Diagnostics";
 import { Employees } from "./screens/Employees";
 import { t } from "@shared/i18n";
 
@@ -218,6 +219,9 @@ export function App() {
     case "activity":
       view = <Activity />;
       break;
+    case "diagnostics":
+      view = <Diagnostics />;
+      break;
     default:
       view = <Studio />;
   }
@@ -225,8 +229,10 @@ export function App() {
   return (
     <Fragment key={lang}>
     <div className="relative flex h-full">
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-[10px] focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-ink focus:shadow-lg">{t("Aller au contenu principal")}</a>
       <div className="canvas-glow" aria-hidden />
       <TitleBar />
+      <CommandPalette />
       {!onboarding && <Sidebar collapsed={width < 1280} />}
       <main className="relative z-10 flex min-w-0 flex-1 flex-col pt-11" id="main">
         <SystemBanners />

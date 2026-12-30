@@ -898,4 +898,82 @@ mod tests {
         apply_reasoning_effort("openai", &mut body, None);
         assert!(body.get("reasoning_effort").is_none());
     }
+    #[tokio::test]
+    async fn streaming_falls_back_to_second_provider_after_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn spawn_http(
+            status: &'static str,
+            body: &'static str,
+        ) -> (u16, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut s, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = [0u8; 8192];
+                    let _ = s.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    let _ = s.shutdown().await;
+                }
+            });
+            (port, handle)
+        }
+        let (fail_port, fail_handle) =
+            spawn_http("500 Internal Server Error", r#"{"error":"boom"}"#).await;
+        let (ok_port, ok_handle) = spawn_http(
+            "200 OK",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Secours OK\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .await;
+        let mut failing = Provider::new(
+            "p_fail",
+            "openai",
+            "Failing",
+            &format!("http://127.0.0.1:{fail_port}/v1"),
+            "m1",
+            "",
+            "",
+        );
+        failing.enabled = true;
+        let mut backup = Provider::new(
+            "p_ok",
+            "openai",
+            "Backup",
+            &format!("http://127.0.0.1:{ok_port}/v1"),
+            "m2",
+            "",
+            "",
+        );
+        backup.enabled = true;
+        backup.api_key = "test".into();
+        failing.api_key = "test".into();
+        let providers = vec![failing, backup];
+        let messages = vec![json!({"role":"user","content":"bonjour"})];
+        let reply = chat_with_tools_stream(
+            &providers,
+            Some("p_fail"),
+            Some("m1"),
+            None,
+            &messages,
+            &[],
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        assert!(
+            reply.0.content.contains("Secours OK"),
+            "content={:?}",
+            reply.0.content
+        );
+        assert_eq!(reply.1, "Backup");
+        assert_eq!(reply.2, "m2");
+        fail_handle.abort();
+        ok_handle.abort();
+    }
 }

@@ -39,6 +39,8 @@ pub async fn dispatch(
         || command.starts_with("media.")
         || command.starts_with("usage.")
         || command.starts_with("provenance.")
+        || command.starts_with("workspace.")
+        || command.starts_with("diagnostics.")
     {
         if let Some(res) = crate::agent::handle_command(app.clone(), state, command, &input).await {
             return res;
@@ -475,29 +477,35 @@ async fn cmd_video_timeline(
         .get("transitionS")
         .and_then(|v| v.as_f64())
         .unwrap_or(0.5);
-    let audio_path = input
-        .get("audioPath")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|rel| crate::sandbox::safe_join(&crate::sandbox::workspace_dir(data_dir), rel))
-        .transpose()
-        .map_err(CmdError::validation)?;
+    let mut audio_paths: Vec<std::path::PathBuf> = Vec::new();
+    let ws = crate::sandbox::workspace_dir(data_dir);
+    if let Some(arr) = input.get("audioPaths").and_then(|v| v.as_array()) {
+        for a in arr {
+            if let Some(rel) = a.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                audio_paths
+                    .push(crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?);
+            }
+        }
+    }
+    if audio_paths.is_empty() {
+        if let Some(rel) = input
+            .get("audioPath")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            audio_paths.push(crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?);
+        }
+    }
     let src_path = std::path::PathBuf::from(&source.path);
     let stem = src_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("video");
     let out = src_path.with_file_name(format!("{stem}-timeline-{}.mp4", now_ms()));
-    crate::media::compose_timeline(
-        &clips,
-        transition,
-        transition_s,
-        audio_path.as_deref(),
-        &out,
-    )
-    .await
-    .map_err(CmdError::validation)?;
+    crate::media::compose_timeline(&clips, transition, transition_s, &audio_paths, &out)
+        .await
+        .map_err(CmdError::validation)?;
     let duration = crate::media::probe_duration_ms(&out);
     let prompt = format!(
         "Montage timeline ({} segments, transition {}) — {}",

@@ -19,6 +19,7 @@ mod models;
 mod net_guard;
 mod provenance;
 mod push;
+mod recovery;
 mod sandbox;
 mod secrets;
 mod staff;

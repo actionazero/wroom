@@ -311,7 +311,7 @@ pub async fn compose_timeline(
     clips: &[(std::path::PathBuf, f64, f64)],
     transition: &str,
     transition_s: f64,
-    audio: Option<&Path>,
+    audios: &[std::path::PathBuf],
     output: &Path,
 ) -> Result<(), String> {
     if clips.is_empty() {
@@ -352,16 +352,21 @@ pub async fn compose_timeline(
             path.to_string_lossy().to_string(),
         ]);
     }
-    let audio_idx = if let Some(a) = audio {
+    if audios.len() > 8 {
+        return Err("Maximum 8 pistes audio dans la timeline.".into());
+    }
+    let mut audio_indices = Vec::new();
+    for (j, a) in audios.iter().enumerate() {
         if !a.is_file() {
-            return Err("Piste audio introuvable dans le workspace.".into());
+            return Err(format!(
+                "Piste audio {} introuvable dans le workspace.",
+                j + 1
+            ));
         }
-        let idx = clips.len();
+        let idx = clips.len() + j;
         args.extend(["-i".into(), a.to_string_lossy().to_string()]);
-        Some(idx)
-    } else {
-        None
-    };
+        audio_indices.push(idx);
+    }
     let mut filter = String::new();
     for i in 0..clips.len() {
         filter.push_str(&format!(
@@ -389,16 +394,37 @@ pub async fn compose_timeline(
         }
         filter.push_str(&format!("[{cur}]null[vout]"));
     }
+    let has_audio = !audio_indices.is_empty();
+    if has_audio {
+        if !filter.ends_with(';') {
+            filter.push(';');
+        }
+        let mut ins = String::new();
+        for (j, idx) in audio_indices.iter().enumerate() {
+            filter.push_str(&format!(
+                "[{idx}:a]aresample=async=1,asetpts=PTS-STARTPTS[a{j}];"
+            ));
+            ins.push_str(&format!("[a{j}]"));
+        }
+        if audio_indices.len() == 1 {
+            filter.push_str(&format!("{ins}anull[aout]"));
+        } else {
+            filter.push_str(&format!(
+                "{ins}amix=inputs={}:duration=longest:normalize=0[aout]",
+                audio_indices.len()
+            ));
+        }
+    }
     args.extend([
         "-filter_complex".into(),
         filter,
         "-map".into(),
         "[vout]".into(),
     ]);
-    if let Some(idx) = audio_idx {
+    if has_audio {
         args.extend([
             "-map".into(),
-            format!("{idx}:a"),
+            "[aout]".into(),
             "-c:a".into(),
             "aac".into(),
             "-b:a".into(),
@@ -589,19 +615,14 @@ mod tests {
         let audio_ok = matches!(agen, Ok(s) if s.success()) && audio.is_file();
         let out = base.join("timeline.mp4");
         let clips = vec![(src.clone(), 0.0, 0.5), (src.clone(), 0.0, 0.5)];
-        compose_timeline(
-            &clips,
-            "fade",
-            0.2,
-            if audio_ok {
-                Some(audio.as_path())
-            } else {
-                None
-            },
-            &out,
-        )
-        .await
-        .unwrap();
+        let audios = if audio_ok {
+            vec![audio.clone()]
+        } else {
+            Vec::new()
+        };
+        compose_timeline(&clips, "fade", 0.2, &audios, &out)
+            .await
+            .unwrap();
         assert!(out.is_file());
         assert!(std::fs::metadata(&out)
             .map(|m| m.len() > 1000)

@@ -282,6 +282,16 @@ l'application arrêtent Chromium.
 - **C2PA signé (0.27.0)** : `provenance.setCertificate` stocke certificat X.509 + clé PEM au
   trousseau ; `sign_manifest_in_place` signe les manifestes (openssl SHA-256) et
   `verify_manifest` vérifie signature + empreinte. `provenance.status/clearCertificate`.
+- **Lot complet (0.31.0)** : workspace différentiel avec historique de versions (`workspace.*`),
+  conflits préservés, quotas fichier/total (`workspaceMaxFileMb`, `workspaceMaxTotalMb`) ;
+  récupération de clés chiffrée (`vault.exportRecovery`/`vault.importRecovery`), réparation
+  automatique d'`agent.db` depuis la dernière sauvegarde valide (`agent.backupAutoRepair`),
+  `backupMaxCount`, points d'ancrage d'audit HMAC (`agent.auditCheckpoint`/`Verify`) planifiés ;
+  écran Diagnostics + auto-test, `/v1/health`, `/v1/usage/export`, `usage.export`, grille tarifaire
+  `pricingOverrides`, budgets de session tokens/coût, audit `agent.providerFallback` ;
+  audit_add sérialisé (`BEGIN IMMEDIATE`), PWA hors ligne/drag-drop/actions push/audio progressif,
+  palette Ctrl+K, storyboard éditable, timeline multi-pistes audio/undo/redo/vignettes, Docker
+  multi-arch, AppImage, rollback VPS, shellcheck et E2E Tauri interactif.
 - **Robustesse clés (0.30.1)** : cache mémoire des clés SQLCipher (agent.db/workspace),
   `get_secret_checked` + `resolve_key_material` (jamais de nouvelle clé sur erreur trousseau ou
   base existante), rotation avec clés old/new explicites et rollback, `sync_periodic` par

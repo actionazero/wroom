@@ -819,6 +819,14 @@ pub fn execute<'a>(
                     .and_then(|v| v.as_str())
                     .ok_or("content manquant")?;
                 let path = sandbox::safe_join(&ws, rel)?;
+                let max = crate::workspace::max_file_bytes(ctx.data_dir);
+                if content.len() as u64 > max {
+                    return Err(format!(
+                        "Fichier trop volumineux : {} octets (limite workspace {} Mo).",
+                        content.len(),
+                        max / (1024 * 1024)
+                    ));
+                }
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }

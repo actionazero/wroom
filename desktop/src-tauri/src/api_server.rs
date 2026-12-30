@@ -129,7 +129,9 @@ pub async fn sync_api_server(
 fn build_router(ctx: Arc<ApiCtx>) -> Router {
     Router::new()
         .route("/v1/openapi.json", get(openapi))
+        .route("/v1/health", get(health))
         .route("/v1/status", get(status))
+        .route("/v1/usage/export", get(usage_export))
         .route("/v1/jobs", get(list_jobs).post(create_job))
         .route("/v1/jobs/{id}", get(get_job))
         .route("/v1/jobs/{id}/cancel", post(cancel_job))
@@ -305,6 +307,8 @@ async fn openapi() -> Json<Value> {
         "servers": [{"url": "http://127.0.0.1:47821"}],
         "paths": {
             "/v1/status": {"get": {"summary": "Status of accounts, queue and employees"}},
+            "/v1/health": {"get": {"summary": "Detailed public health of the local service (no secrets)"}},
+            "/v1/usage/export": {"get": {"summary": "Export token usage and costs (format=csv|json, days=30)"}},
             "/v1/jobs": {"get": {"summary": "List jobs"}, "post": {"summary": "Create an image or video job"}},
             "/v1/jobs/{id}": {"get": {"summary": "Read one job"}},
             "/v1/jobs/{id}/cancel": {"post": {"summary": "Cancel a job"}},
@@ -340,6 +344,92 @@ async fn openapi() -> Json<Value> {
         },
         "components": {"securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}}
     }))
+}
+
+async fn health(State(ctx): State<Arc<ApiCtx>>) -> Response {
+    let st = ctx.app.state::<crate::store::AppState>();
+    let db_ok = st.agent.conn().is_ok();
+    let ws = crate::workspace::status(&st.paths.data_dir);
+    let worker = match tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::worker::request("ping", json!({}), 2),
+    )
+    .await
+    {
+        Ok(Ok(v)) => json!({"running": true, "pid": v["pid"], "version": v["version"]}),
+        Ok(Err(e)) => json!({"running": false, "error": e}),
+        Err(_) => json!({"running": false, "error": "timeout"}),
+    };
+    let audit_ok = st
+        .agent
+        .audit_verify()
+        .ok()
+        .and_then(|v| v["ok"].as_bool())
+        .unwrap_or(false);
+    let healthy = db_ok && audit_ok;
+    (
+        if healthy {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        Json(json!({
+            "status": if healthy { "ok" } else { "degraded" },
+            "service": BRAND_ID,
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptimeSecs": st.started.elapsed().as_secs(),
+            "pid": std::process::id(),
+            "database": {"ok": db_ok},
+            "workspace": ws,
+            "worker": worker,
+            "egress": crate::egress::status(),
+            "audit": {"integrity": audit_ok},
+            "vault": crate::vault::status(&st.paths.data_dir),
+            "lastAutoBackup": st.agent.kv_get("lastAutoBackup").and_then(|v| v.parse::<i64>().ok()),
+            "api": {"listening": true, "port": st.api_port_bound.load(Ordering::Relaxed)}
+        })),
+    )
+        .into_response()
+}
+
+async fn usage_export(
+    State(ctx): State<Arc<ApiCtx>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let key = match auth(&ctx, &headers, "GET", "/v1/usage/export", "read").await {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let days = q
+        .get("days")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(30)
+        .clamp(0, 3650);
+    let format = q
+        .get("format")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "json".into());
+    let st = ctx.app.state::<crate::store::AppState>();
+    log_request(&ctx, Some(key), "GET", "/v1/usage/export", 200).await;
+    if format == "csv" {
+        match st.agent.usage_csv(days) {
+            Ok(csv) => Response::builder()
+                .status(StatusCode::OK)
+                .header("Content-Type", "text/csv; charset=utf-8")
+                .header(
+                    "Content-Disposition",
+                    format!("attachment; filename=\"wroom-usage-{days}d.csv\""),
+                )
+                .body(axum::body::Body::from(csv))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(e) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response()
+            }
+        }
+    } else {
+        (StatusCode::OK, Json(st.agent.usage_summary(days))).into_response()
+    }
 }
 
 async fn status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {
@@ -1863,8 +1953,8 @@ async fn pwa_icon() -> Response {
 
 const PWA_MANIFEST: &str = r##"{"name":"Wroom","short_name":"Wroom","description":"Agent personnel local-first Wroom","start_url":"/app","scope":"/app","display":"standalone","background_color":"#0f172a","theme_color":"#2563eb","icons":[{"src":"/app/icon.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}"##;
 
-const PWA_SW: &str = r##"const CACHE = 'wroom-pwa-v1';
-self.addEventListener('install', () => self.skipWaiting());
+const PWA_SW: &str = r##"const CACHE = 'wroom-pwa-v2';
+self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.add('/app')).catch(() => undefined)); self.skipWaiting(); });
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
@@ -1873,13 +1963,27 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_) { if (e.data) d = { body: e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Wroom', {
-    body: d.body || '', icon: d.icon || '/app/icon.png', badge: '/app/icon.png', tag: d.tag || 'wroom', data: { url: d.url || '/app' }
-  }));
+  const opts = {
+    body: d.body || '', icon: d.icon || '/app/icon.png', badge: '/app/icon.png', tag: d.tag || 'wroom',
+    data: { url: d.url || '/app', approvalId: d.approvalId || null, tool: d.tool || null }
+  };
+  if (d.approvalId) opts.actions = [{ action: 'approve', title: 'Autoriser' }, { action: 'deny', title: 'Refuser' }];
+  e.waitUntil(self.registration.showNotification(d.title || 'Wroom', opts));
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const target = (e.notification.data && e.notification.data.url) || '/app';
+  const data = e.notification.data || {};
+  const target = data.url || '/app';
+  if (data.approvalId && (e.action === 'approve' || e.action === 'deny')) {
+    const allow = e.action === 'approve';
+    e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+      if (!cs.length) return self.clients.openWindow(target + '?approval=' + encodeURIComponent(data.approvalId) + '&allow=' + (allow ? '1' : '0'));
+      for (const c of cs) c.postMessage({ type: 'approval', id: data.approvalId, allow });
+      for (const c of cs) { if (c.url.includes('/app') && 'focus' in c) return c.focus(); }
+      return self.clients.openWindow(target);
+    }));
+    return;
+  }
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
     for (const c of cs) { if (c.url.includes('/app') && 'focus' in c) return c.focus(); }
     return self.clients.openWindow(target);
@@ -1928,6 +2032,8 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 .file-chip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .file-chip button { background:transparent; color:var(--muted); padding:0 2px; font-size:14px; }
 #composer.recording { box-shadow: inset 0 0 0 2px #ef4444; }
+#composer.dragging { box-shadow: inset 0 0 0 2px var(--accent); }
+#queueBadge { font-size:11px; color:#b45309; }
 .approval { background:var(--card); border:1px solid #f59e0b; border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:8px; }
 .approval .tool { font-weight:700; font-size:14px; }
 .approval pre { margin:0; white-space:pre-wrap; word-break:break-word; font-size:12px; color:var(--muted); max-height:120px; overflow:auto; }
@@ -1936,7 +2042,7 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
 </style>
 </head>
 <body>
-<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><button class="ghost" id="browserBtn" title="Voir le navigateur piloté">📺</button><button class="ghost" id="notifBtn" title="Activer les notifications">🔕</button><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
+<header><img src="/app/icon.png" alt=""><h1>Wroom</h1><span id="queueBadge"></span><button class="ghost" id="browserBtn" title="Voir le navigateur piloté">📺</button><button class="ghost" id="notifBtn" title="Activer les notifications">🔕</button><button class="ghost" id="newBtn" style="display:none">Nouvelle</button></header>
 <div id="auth">
   <strong>Connexion à Wroom</strong>
   <p class="hint">Entrez une clé API Wroom de portée <b>staff</b> (Réglages › API &amp; agent). Elle reste sur cet appareil.</p>
@@ -1962,9 +2068,13 @@ input, textarea { font:inherit; width:100%; padding:11px 12px; border-radius:12p
   <input id="fileInput" type="file" multiple style="display:none">
 </div>
 <script>
-const LS_KEY = 'wroom_pwa_key', LS_SESSION = 'wroom_pwa_session';
+const LS_KEY = 'wroom_pwa_key', LS_SESSION = 'wroom_pwa_session', LS_QUEUE = 'wroom_pwa_queue';
 let key = localStorage.getItem(LS_KEY) || '';
 let sessionId = localStorage.getItem(LS_SESSION) || '';
+let offlineQueue = [];
+try { offlineQueue = JSON.parse(localStorage.getItem(LS_QUEUE) || '[]') || []; } catch (e) { offlineQueue = []; }
+function saveQueue() { try { localStorage.setItem(LS_QUEUE, JSON.stringify(offlineQueue)); } catch (e) {} renderQueue(); }
+function renderQueue() { const b = $('queueBadge'); if (b) b.textContent = offlineQueue.length ? ('⏳ ' + offlineQueue.length + ' hors ligne') : ''; }
 const $ = (id) => document.getElementById(id);
 function add(cls, text) { const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text; $('log').appendChild(d); $('log').scrollTop = $('log').scrollHeight; return d; }
 function showMain(on) { $('main').style.display = on ? 'flex' : 'none'; $('auth').style.display = on ? 'none' : 'flex'; $('newBtn').style.display = on ? 'inline-block' : 'none'; }
@@ -2026,7 +2136,7 @@ async function streamRun(rid, status, assistantEl) {
   }
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
-  let buf = '', live = '', final = null;
+  let buf = '', live = '', final = null, spokenUntil = 0;
   for (;;) {
     const chunk = await reader.read();
     if (chunk.done) break;
@@ -2043,6 +2153,16 @@ async function streamRun(rid, status, assistantEl) {
         if (ev.type === 'delta') {
           live += ev.text || '';
           if (live) { assistantEl.style.display = 'block'; assistantEl.textContent = live; status.textContent = 'Réponse en cours…'; }
+          if (speakOn) {
+            for (;;) {
+              const rest = live.slice(spokenUntil);
+              const m = rest.match(/^[\s\S]*?[.!?…](\s|$)/);
+              if (!m) break;
+              const sentence = m[0].trim();
+              if (sentence) addSpeak(sentence);
+              spokenUntil += m[0].length;
+            }
+          }
         } else if (ev.type === 'status') {
           status.textContent = 'Wroom réfléchit…';
         } else if (ev.type === 'done') {
@@ -2056,8 +2176,12 @@ async function streamRun(rid, status, assistantEl) {
   status.remove();
   if (final.status === 'completed') {
     assistantEl.style.display = 'block';
-    assistantEl.textContent = final.result || live || 'Terminé.';
-    addSpeak(assistantEl.textContent);
+    const full = final.result || live || 'Terminé.';
+    assistantEl.textContent = full;
+    if (speakOn) {
+      const rest = full.slice(spokenUntil);
+      if (rest.trim()) addSpeak(rest);
+    }
   } else {
     assistantEl.remove();
     add('error', final.error || ('Exécution ' + final.status));
@@ -2073,29 +2197,64 @@ async function send() {
   const assistantEl = document.createElement('div');
   assistantEl.className = 'msg assistant'; assistantEl.style.display = 'none';
   $('log').appendChild(assistantEl);
+  const body = { prompt: text || 'Analyse les pièces jointes.', source: 'pwa' };
+  if (sessionId) body.session_id = sessionId;
+  if (pendingFiles.length) body.attachments = pendingFiles.map((f) => ({ name: f.name, mime: f.mime, data: f.data }));
+  pendingFiles = []; renderFiles();
   try {
-    const body = { prompt: text || 'Analyse les pièces jointes.', source: 'pwa' };
-    if (sessionId) body.session_id = sessionId;
-    if (pendingFiles.length) body.attachments = pendingFiles.map((f) => ({ name: f.name, mime: f.mime, data: f.data }));
-    pendingFiles = []; renderFiles();
     const started = await api('/v1/agent/runs', { method: 'POST', body: JSON.stringify(body) });
     if (started.sessionId) { sessionId = started.sessionId; localStorage.setItem(LS_SESSION, sessionId); }
     await streamRun(started.runId, status, assistantEl);
   } catch (e) {
-    status.remove(); assistantEl.remove(); add('error', e.message || String(e));
+    const msg = String(e && e.message ? e.message : e);
+    const offline = !navigator.onLine || /failed to fetch|network|load failed|fetch/i.test(msg);
+    if (offline) {
+      offlineQueue.push({ body, ts: Date.now() });
+      saveQueue();
+      status.textContent = 'Hors ligne — message conservé et envoyé dès le retour du réseau.';
+      assistantEl.remove();
+    } else {
+      status.remove(); assistantEl.remove(); add('error', msg);
+    }
   }
   $('sendBtn').disabled = false;
 }
+async function flushQueue() {
+  if (!navigator.onLine || !key || !offlineQueue.length || $('main').style.display === 'none') return;
+  const item = offlineQueue[0];
+  const status = add('status', 'Envoi du message en attente…');
+  const assistantEl = document.createElement('div');
+  assistantEl.className = 'msg assistant'; assistantEl.style.display = 'none';
+  $('log').appendChild(assistantEl);
+  try {
+    const started = await api('/v1/agent/runs', { method: 'POST', body: JSON.stringify(item.body) });
+    if (started.sessionId) { sessionId = started.sessionId; localStorage.setItem(LS_SESSION, sessionId); }
+    offlineQueue.shift(); saveQueue();
+    await streamRun(started.runId, status, assistantEl);
+  } catch (e) {
+    status.remove(); assistantEl.remove();
+    return;
+  }
+  setTimeout(flushQueue, 700);
+}
+window.addEventListener('online', () => { renderQueue(); flushQueue(); });
+setInterval(flushQueue, 12000);
 $('fileBtn').onclick = () => $('fileInput').click();
-$('fileInput').addEventListener('change', async (e) => {
-  const files = Array.from(e.target.files || []).slice(0, Math.max(0, 5 - pendingFiles.length));
+async function addFiles(fileList) {
+  const files = Array.from(fileList || []).slice(0, Math.max(0, 5 - pendingFiles.length));
   for (const f of files) {
     if (f.size > 10 * 1024 * 1024) { add('error', 'Fichier trop volumineux (10 Mo max) : ' + f.name); continue; }
     try { pendingFiles.push({ name: f.name || 'piece-jointe', mime: f.type || 'application/octet-stream', data: await readFileData(f) }); } catch (err) { add('error', 'Lecture impossible : ' + f.name); }
   }
-  e.target.value = '';
   renderFiles();
+}
+$('fileInput').addEventListener('change', async (e) => {
+  await addFiles(e.target.files);
+  e.target.value = '';
 });
+['dragenter', 'dragover'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if ($('main').style.display !== 'none') $('composer').classList.add('dragging'); }));
+document.addEventListener('dragleave', (e) => { if (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight) $('composer').classList.remove('dragging'); });
+document.addEventListener('drop', async (e) => { e.preventDefault(); $('composer').classList.remove('dragging'); if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) await addFiles(e.dataTransfer.files); });
 let mediaRecorder = null, mediaChunks = [];
 $('micBtn').onclick = async () => {
   if (mediaRecorder && mediaRecorder.state === 'recording') { mediaRecorder.stop(); return; }
@@ -2198,6 +2357,12 @@ async function pollRuns() {
   } catch (e) {}
 }
 updateBell();
+renderQueue();
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'approval') {
+    resolveApproval(e.data.id, !!e.data.allow, e.data.tool || 'action', { remove() {} });
+  }
+});
 let browserOpen = false, browserUrl = null, browserBusy = false;
 async function pollBrowser() {
   if (!browserOpen || !key || browserBusy) return;
@@ -2255,6 +2420,12 @@ $('sendBtn').onclick = send;
 $('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('prompt').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(140, e.target.scrollHeight) + 'px'; });
 if (key) showMain(true);
+const urlParams = new URLSearchParams(location.search);
+if (key && urlParams.get('approval') && urlParams.get('allow') !== null) {
+  resolveApproval(urlParams.get('approval'), urlParams.get('allow') === '1', 'action', { remove() {} });
+  history.replaceState(null, '', '/app');
+}
+if (key && navigator.onLine) setTimeout(flushQueue, 1500);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/app/sw.js').catch(() => {});
 </script>
 </body>

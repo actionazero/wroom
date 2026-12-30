@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, RefreshCw, ScrollText, Search, ShieldCheck, Trash2 } from "lucide-react";
+import { Anchor, Download, RefreshCw, ScrollText, Search, ShieldCheck, Trash2 } from "lucide-react";
 import type { AuditEntry } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { formatDateTime, formatNumber } from "@shared/format";
@@ -26,6 +26,7 @@ export function Activity() {
   const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [busyExport, setBusyExport] = useState("");
   const [integrity, setIntegrity] = useState<{ ok: boolean; checked: number; reason?: string } | null>(null);
   const [usage, setUsage] = useState<{ total?: { count?: number; totalTokens?: number; costUsd?: number }; byModel?: { providerId?: string; model?: string; kind?: string; count?: number; totalTokens?: number; costUsd?: number }[] } | null>(null);
 
@@ -124,6 +125,29 @@ export function Activity() {
     }
   };
 
+  const createCheckpoint = async () => {
+    setBusyExport("checkpoint");
+    try {
+      const r = await call<{ path: string; count: number }>("agent.auditCheckpoint");
+      pushToast({ tone: "ok", title: t("Point d'ancrage d'audit créé"), body: `${r.path} (${r.count})` }, 7000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyExport("");
+    }
+  };
+  const exportUsage = async (format: "json" | "csv") => {
+    setBusyExport(`usage-${format}`);
+    try {
+      const r = await call<{ path: string }>("usage.export", { days: 30, format });
+      pushToast({ tone: "ok", title: t("Usage exporté ({format})", { format: format.toUpperCase() }), body: r.path }, 7000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyExport("");
+    }
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
@@ -165,6 +189,9 @@ export function Activity() {
           <>
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
             <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-4" />} loading={verifying} onClick={() => void verifyAudit()}>{t("Vérifier l'intégrité")}</Button>
+            <Button size="sm" variant="ghost" icon={<Anchor className="size-4" />} loading={busyExport === "checkpoint"} onClick={() => void createCheckpoint()}>{t("Point d'ancrage")}</Button>
+            <Button size="sm" variant="ghost" icon={<Download className="size-4" />} loading={busyExport === "usage-json"} onClick={() => void exportUsage("json")}>{t("Usage JSON")}</Button>
+            <Button size="sm" variant="ghost" icon={<Download className="size-4" />} loading={busyExport === "usage-csv"} onClick={() => void exportUsage("csv")}>{t("Usage CSV")}</Button>
             <Button size="sm" variant="ghost" icon={<Download className="size-4" />} onClick={exportJson} disabled={filtered.length === 0}>{t("Exporter JSON")}</Button>
             <Button size="sm" icon={<Download className="size-4" />} loading={exporting} onClick={() => void exportCsv()}>{t("Exporter CSV")}</Button>
             <Button size="sm" variant="ghost" icon={<Trash2 className="size-4" />} disabled={filtered.length === 0 || deleting} onClick={() => setDeleteTarget({ mode: "filtered" })}>{t("Supprimer le filtré")}</Button>

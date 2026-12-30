@@ -646,7 +646,7 @@ export default {
   "Chạy việc": "Exécution du travail",
   "Thông báo": "Notifications",
   "Bảo mật": "Sécurité",
-  "Chẩn đoán": "Diagnostic",
+  "Chẩn đoán": "Diagnostics",
   "Giới thiệu": "À propos",
   "Mục cài đặt": "Sections de paramètres",
   "Kính đầy đủ": "Verre plein",

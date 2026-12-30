@@ -5,6 +5,14 @@ pkg="${1:-}"
 if [[ "$(id -u)" -ne 0 ]]; then echo "Lancez ce script avec sudo." >&2; exit 1; fi
 if [[ -z "$pkg" || ! -f "$pkg" ]]; then echo "Usage: sudo $0 /chemin/wroom-<version>-1-x86_64.pkg.tar.zst" >&2; exit 1; fi
 pacman -Syu --needed --noconfirm xorg-server-xvfb chromium bubblewrap python tesseract tesseract-data-fra espeak-ng ffmpeg
+if pacman -Q wroom >/dev/null 2>&1; then
+  old_ver="$(pacman -Q wroom | awk '{print $2}')"
+  old_pkg="/var/cache/pacman/pkg/wroom-${old_ver}-x86_64.pkg.tar.zst"
+  if [[ -f "$old_pkg" ]]; then
+    install -d -m 0750 /var/lib/wroom
+    install -m 0640 "$old_pkg" /var/lib/wroom/previous.pkg.tar.zst
+  fi
+fi
 pacman -U --noconfirm "$pkg"
 cat >/etc/systemd/system/wroom-vps.service <<'UNIT'
 [Unit]

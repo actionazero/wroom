@@ -74,6 +74,7 @@ async function main() {
     ["Connecteurs", "Connecteurs & outils"],
     ["Espaces", "Espaces interactifs"],
     ["Activité", "Journal d'audit complet"],
+    ["Diagnostics", "Service et composants"],
     ["Objectifs", "Objectifs"],
     ["Automatisations", "Automatisations"],
     ["Bibliothèque", "Bibliothèque"],

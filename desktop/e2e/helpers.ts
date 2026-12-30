@@ -13,6 +13,7 @@ export interface MockOptions {
   audit?: Record<string, unknown>[];
   backups?: Record<string, unknown>[];
   sessions?: Record<string, unknown>[];
+  assets?: Record<string, unknown>[];
   messages?: Record<string, Record<string, unknown>[]>;
   runs?: Record<string, Record<string, unknown>[]>;
   browserStatus?: Record<string, unknown>;
@@ -103,9 +104,18 @@ const AGENT_SETTINGS = {
   notifyTelegram: false,
   notifyWhatsapp: false,
   reasoningEffort: "auto",
+  pricingOverrides: "",
   autoBackup: true,
   backupIntervalHours: 24,
   backupRetentionDays: 14,
+  backupMaxCount: 20,
+  autoRepair: true,
+  sessionMaxTokens: 0,
+  sessionMaxCostUsd: 0,
+  workspaceMaxFileMb: 64,
+  workspaceMaxTotalMb: 512,
+  auditCheckpointEnabled: true,
+  auditCheckpointIntervalHours: 24,
   backupHasPassphrase: false,
   inboundWebhookSecret: "whsec_e2e_test",
 };
@@ -190,6 +200,7 @@ function buildOptions(opts: MockOptions) {
     audit: opts.audit ?? [],
     backups: opts.backups ?? [],
     sessions: opts.sessions ?? [],
+    assets: opts.assets ?? [],
     messages: opts.messages ?? {},
     runs: opts.runs ?? {},
     jobs: [] as Record<string, unknown>[],
@@ -238,6 +249,16 @@ function buildOptions(opts: MockOptions) {
     },
     tunnelStatus: { running: false, url: "", kind: "", note: "", hasCloudflared: true, hasTailscale: false },
     spacesState: {},
+    workspaceFiles: [
+      { path: "docs/note.txt", bytes: 42, updatedAt: now, versions: 2 },
+      { path: "rapport.md", bytes: 84, updatedAt: now, versions: 1 },
+    ],
+    workspaceHistory: {
+      "docs/note.txt": [
+        { id: 2, bytes: 42, sha256: "abcdef1234567890abcdef", createdAt: now },
+        { id: 1, bytes: 30, sha256: "123456abcdef7890abcdef", createdAt: now - 60000 },
+      ],
+    },
     vaultEnabled: false,
   };
 }
@@ -319,6 +340,14 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({});
         case "job.query":
           return ok({ items: clone(state.jobs), nextCursor: null, total: state.jobs.length });
+        case "library.query":
+          return ok({ items: clone(state.assets), nextCursor: null, total: state.assets.length });
+        case "library.facets":
+          return ok({ batches: [], accounts: [] });
+        case "library.get":
+          return ok(clone(state.assets.find((a: Any) => a.id === inp.assetId) ?? null));
+        case "library.reveal":
+          return ok({});
         case "job.create": {
           const job = newJob(inp);
           state.jobs.push(job);
@@ -638,6 +667,10 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         }
         case "video.timeline":
         case "video.frames": {
+          if (command === "video.frames" && Array.isArray(inp.times)) {
+            const assets = inp.times.map(() => ({ id: `ast_kf_${seq++}`, jobId: "job_e2e_1", kind: "image", prompt: "Keyframe", createdAt: Date.now(), bytes: 1024 }));
+            return ok({ assets });
+          }
           const derived = { id: `ast_tl_${seq++}`, jobId: "job_e2e_1", kind: command === "video.timeline" ? "video" : "image", prompt: "Timeline", createdAt: Date.now(), bytes: 2048 };
           return ok(command === "video.timeline" ? { asset: derived } : { assets: [derived] });
         }
@@ -688,6 +721,52 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         case "computer.resolveApproval":
         case "agent.resolveApproval":
           return ok({ resolved: true });
+        case "agent.auditCheckpoint":
+          return ok({ path: "/home/test/.local/share/wroom/audit-checkpoints/audit-checkpoint-e2e.json", count: state.audit.length, lastId: state.audit.length, lastHash: "abc123", hmac: "deadbeef" });
+        case "agent.auditCheckpointVerify":
+          return ok({ ok: true, count: state.audit.length, lastId: state.audit.length, lastHash: "abc123" });
+        case "agent.backupAutoRepair":
+          return ok({ repaired: true, backup: state.backups[0]?.name ?? "wroom-backup-e2e.zip" });
+        case "usage.export":
+          return ok({ path: `/home/test/.local/share/wroom/usage-e2e.${inp.format === "csv" ? "csv" : "json"}`, format: inp.format ?? "json", days: inp.days ?? 30 });
+        case "vault.exportRecovery":
+          return ok({ path: "/home/test/.config/wroom/recovery/wroom-recovery-e2e.wroom", blob: "WROOM-RECOVERY-1:mockblob", createdAt: Date.now() });
+        case "vault.importRecovery":
+          return ok({ restored: true, agentDb: true, workspaceDb: true, restoredAt: Date.now() });
+        case "workspace.files":
+          return ok({ items: clone(state.workspaceFiles) });
+        case "workspace.history":
+          return ok({ items: clone(state.workspaceHistory[inp.path] ?? state.workspaceHistory["docs/note.txt"] ?? []) });
+        case "workspace.diff":
+          return ok({ path: inp.path, fromId: 1, toId: inp.toId ?? 2, added: 2, removed: 1, lines: [" ligne 1", "-ancienne ligne", "+nouvelle ligne", "+ligne 3"], truncated: false });
+        case "workspace.restoreVersion":
+          return ok({ restored: true, path: inp.path, versionId: inp.versionId, bytes: 42 });
+        case "diagnostics.status":
+          return ok({
+            version: "0.31.0",
+            pid: 1234,
+            uptimeSecs: 120,
+            worker: { running: true, pid: 1235, version: "0.31.0" },
+            egress: { running: true, url: "http://127.0.0.1:39833" },
+            vault: { enabled: true, continuous: true, lockedOnDisk: false },
+            agentDb: { ok: true, bytes: 4096, path: "/home/test/.local/share/wroom/agent.db" },
+            workspace: { encrypted: true, files: state.workspaceFiles.length, bytes: 84, versions: 3, skipped: 0, conflicts: 0, maxFileBytes: 67108864, maxTotalBytes: 536870912 },
+            backups: { count: state.backups.length, latest: state.backups[0] ?? null, lastAutoBackup: Date.now(), hasPassphrase: false },
+            audit: { integrity: { ok: true, checked: state.audit.length }, head: { count: state.audit.length, lastId: state.audit.length, lastHash: "abc123" } },
+            connectors: state.connectors.length,
+            providers: 1,
+            api: { enabled: true, port: 47821 },
+            diskFreeBytes: 100 * 1024 * 1024 * 1024,
+          });
+        case "diagnostics.selfTest":
+          return ok({
+            ok: true,
+            items: [
+              { name: "base_de_donnees", ok: true, detail: "SQLite accessible", critical: true },
+              { name: "journal_audit_hmac", ok: true, detail: "Chaîne HMAC d'audit intègre", critical: true },
+              { name: "workspace_chiffre", ok: true, detail: "Workspace lisible, synchronisé et chiffré", critical: true },
+            ],
+          });
         case "settings.set":
           return ok(clone(state.snapshot));
         default:

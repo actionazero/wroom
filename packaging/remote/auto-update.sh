@@ -50,6 +50,16 @@ actual="$(sha256sum "$pkg" | awk '{print $1}')"
 echo "Mise à jour prête : $name ($actual)"
 if [[ "$check_only" -eq 1 ]]; then exit 0; fi
 
+# Save the currently installed package as a rollback point before upgrading.
+if pacman -Q wroom >/dev/null 2>&1; then
+  old_ver="$(pacman -Q wroom | awk '{print $2}')"
+  old_pkg="/var/cache/pacman/pkg/wroom-${old_ver}-x86_64.pkg.tar.zst"
+  if [[ -f "$old_pkg" ]]; then
+    install -d -m 0750 /var/lib/wroom
+    install -m 0640 "$old_pkg" /var/lib/wroom/previous.pkg.tar.zst
+  fi
+fi
+
 # Install (packaging/remote/systemd/wroom-update.service runs as root, so no pkexec needed there).
 if [[ "$(id -u)" -eq 0 ]]; then
   pacman -U --noconfirm "$pkg"

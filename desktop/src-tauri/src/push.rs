@@ -91,6 +91,18 @@ pub fn unsubscribe(store: &AgentStore, endpoint: &str) -> Result<usize, String> 
 
 /// Sends a notification to every subscribed PWA device. Returns counts (sent, removed, failed).
 pub async fn send(store: &AgentStore, title: &str, body: &str, tag: &str) -> Value {
+    send_with_data(store, title, body, tag, Value::Null).await
+}
+
+/// Like `send`, with extra JSON fields merged into the notification payload (e.g. approvalId
+/// for actionable approval notifications handled by the PWA service worker).
+pub async fn send_with_data(
+    store: &AgentStore,
+    title: &str,
+    body: &str,
+    tag: &str,
+    extra: Value,
+) -> Value {
     let subs = subscriptions(store);
     if subs.is_empty() {
         return json!({"sent": 0, "failed": 0, "removed": 0, "subscriptions": 0});
@@ -98,14 +110,19 @@ pub async fn send(store: &AgentStore, title: &str, body: &str, tag: &str) -> Val
     let Ok((private, _public)) = ensure_keys(store) else {
         return json!({"sent": 0, "failed": subs.len(), "removed": 0, "subscriptions": subs.len(), "error": "Clés VAPID indisponibles"});
     };
-    let payload = json!({
+    let mut payload_value = json!({
         "title": title,
         "body": crate::sandbox::truncate_chars(body, 600),
         "tag": tag,
         "icon": "/app/icon.png",
         "url": "/app",
-    })
-    .to_string();
+    });
+    if let (Some(dst), Some(src)) = (payload_value.as_object_mut(), extra.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    let payload = payload_value.to_string();
     let payload_bytes = payload.as_bytes();
     let client = HyperWebPushClient::new();
     let mut sent = 0usize;
