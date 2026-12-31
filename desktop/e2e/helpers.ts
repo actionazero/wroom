@@ -1045,6 +1045,31 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           if (snap?.settings) emit("settings", clone(snap.settings));
           return ok(clone(state.snapshot));
         }
+        case "api.status": {
+          const api = (state.snapshot as Any).api;
+          return ok(clone(api));
+        }
+        case "api.setEnabled": {
+          const api = (state.snapshot as Any).api;
+          api.enabled = !!inp.enabled;
+          api.listening = !!inp.enabled;
+          return ok(clone(api));
+        }
+        case "library.publish": {
+          const target = String(inp.target ?? "instagram");
+          const label = (state.connectors as Any[]).find((c) => c.id === inp.connectorId)?.label ?? (target === "instagram" ? "IG @wroomia" : "Page Wroom Studio");
+          return ok({
+            published: true,
+            network: target,
+            connectorId: inp.connectorId,
+            connectorLabel: label,
+            assetId: inp.assetId,
+            mediaId: target === "instagram" ? "ig_mock_1" : "fb_mock_1",
+            postId: target === "facebook" ? "page_fb_post_1" : null,
+            permalink: target === "facebook" ? "https://www.facebook.com/page_fb_post_1" : null,
+            at: Date.now(),
+          });
+        }
         default:
           return ok({});
       }

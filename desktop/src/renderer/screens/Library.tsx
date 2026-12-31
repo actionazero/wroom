@@ -1,6 +1,6 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, Archive, ArrowRightToLine, AudioLines, Captions, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Music, Play, Plus, RefreshCw, RotateCw, Scissors, Search, ShieldCheck, SlidersHorizontal, Tag, Trash2, Volume2, Wand2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRightToLine, AudioLines, Captions, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Music, Play, Plus, RefreshCw, RotateCw, Scissors, Search, Share2, ShieldCheck, SlidersHorizontal, Tag, Trash2, Volume2, Wand2, X } from "lucide-react";
 import type { SrtCue } from "@shared/srt";
 import { activeCueAt, formatSrtTime, makeCue, parseSrt, parseSrtTime, serializeSrt, splitCue } from "@shared/srt";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,6 +17,7 @@ import { onEntity, pushToast, setState, useUi } from "../lib/store";
 import { assetUrl, cx, thumbUrl } from "../lib/ui";
 import { useAsReference } from "./JobCard";
 import { Lineage, openExtend } from "./Extend";
+import { PublishDialog } from "./PublishDialog";
 import { t } from "@shared/i18n";
 
 // S06 library grid (virtualized rows) + S06b lightbox. Files live on disk; the app only indexes them (R13).
@@ -781,6 +782,7 @@ export function Lightbox() {
   const [asset, setAsset] = useState<Asset | null>(null);
   const [broken, setBroken] = useState(false);
   const [confirmTrash, setConfirmTrash] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [startS, setStartS] = useState(0);
   const [endS, setEndS] = useState(5);
@@ -1651,6 +1653,9 @@ export function Lightbox() {
                   )}
                 </>
               )}
+              <Button icon={<Share2 className="size-4" />} disabled={asset.missing || (asset.kind !== "image" && asset.kind !== "video")} onClick={() => setPublishOpen(true)}>
+                {t("Publier (Instagram / Facebook)")}
+              </Button>
               <Button icon={<ExternalLink className="size-4" />} onClick={() => void act("library.open", { assetId: asset.id })}>
                 {t("Mở file")}
               </Button>
@@ -2187,6 +2192,9 @@ export function Lightbox() {
             )}
           </div>
         </Dialog>
+      )}
+      {publishOpen && asset && (
+        <PublishDialog asset={asset} onClose={() => setPublishOpen(false)} />
       )}
       {provOpen && (
         <Dialog open onClose={() => setProvOpen(false)} title={t("Provenance C2PA (manifeste local)")} width={620} footer={<Button onClick={() => setProvOpen(false)}>{t("Fermer")}</Button>}>

@@ -191,6 +191,7 @@ fn build_router(ctx: Arc<ApiCtx>) -> Router {
         .route("/v1/browser/status", get(browser_status))
         .route("/v1/browser/screenshot", get(browser_screenshot))
         .route("/v1/spaces/share/{token}", get(space_share_page))
+        .route("/v1/public/media/{token}", get(public_media))
         .route("/v1/push/key", get(push_key))
         .route("/v1/push/subscribe", post(push_subscribe))
         .route("/v1/push/unsubscribe", post(push_unsubscribe))
@@ -335,6 +336,7 @@ async fn openapi() -> Json<Value> {
             "/v1/connectors/whatsapp/webhook": {"get": {"summary": "Meta WhatsApp webhook verification"}, "post": {"summary": "Incoming WhatsApp messages -> agent runs"}},
             "/app": {"get": {"summary": "Installable mobile PWA interface for the agent"}},
             "/v1/spaces/share/{token}": {"get": {"summary": "Public read-only shared Space (HTML)"}},
+            "/v1/public/media/{token}": {"get": {"summary": "Temporary public media for a running Instagram publication"}},
             "/v1/browser/status": {"get": {"summary": "Status of the driven Chromium browser"}},
             "/v1/browser/screenshot": {"get": {"summary": "Live PNG screenshot of the driven browser (staff)"}},
             "/v1/push/key": {"get": {"summary": "VAPID public key for Web Push subscriptions"}},
@@ -2647,6 +2649,61 @@ fn xml_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// Public media fetch used by Meta servers during an Instagram publication.
+/// The unguessable token is registered by `library.publish` for at most one hour.
+async fn public_media(
+    State(_ctx): State<Arc<ApiCtx>>,
+    AxPath(token): AxPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(entry) = crate::publish::resolve_public_media(&token) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(&entry.path).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response();
+    };
+    let range = headers.get("range").and_then(|v| v.to_str().ok());
+    let total = bytes.len();
+    if let Some(rest) = range.and_then(|r| r.strip_prefix("bytes=")) {
+        let (s, e) = rest.split_once('-').unwrap_or((rest, ""));
+        if let Ok(start) = s.trim().parse::<usize>() {
+            let end = if e.trim().is_empty() {
+                total.saturating_sub(1)
+            } else {
+                e.trim()
+                    .parse::<usize>()
+                    .unwrap_or(total.saturating_sub(1))
+                    .min(total.saturating_sub(1))
+            };
+            if start < total && start <= end {
+                let slice = bytes[start..=end].to_vec();
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header("Content-Type", entry.mime.as_str())
+                    .header("Accept-Ranges", "bytes")
+                    .header(
+                        "Content-Range",
+                        format!("bytes {}-{}/{}", start, end, total),
+                    )
+                    .header("Content-Length", slice.len().to_string())
+                    .header("Cache-Control", "no-store")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .body(axum::body::Body::from(slice))
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
+        }
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", entry.mime.as_str())
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", total.to_string())
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn push_key(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response {

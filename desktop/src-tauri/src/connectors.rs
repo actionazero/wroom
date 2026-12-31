@@ -1768,6 +1768,15 @@ fn facebook_base(row: &Value) -> String {
     }
 }
 
+fn graph_base(row: &Value) -> String {
+    let custom = cfg_str(row, "apiBase");
+    if custom.is_empty() {
+        "https://graph.facebook.com".to_string()
+    } else {
+        custom.trim_end_matches('/').to_string()
+    }
+}
+
 fn custom_auth_header(row: &Value) -> Option<(String, String)> {
     let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let token = secret_value_local(id, "token").filter(|s| !s.is_empty())?;
@@ -3045,60 +3054,9 @@ pub(crate) async fn call_tool_local(
         }
         "instagram_publish_image" => {
             let row = choose(&rows, "instagram", wanted)?;
-            let id = row["id"].as_str().unwrap_or("");
-            let token = secret_value_local(id, "token").ok_or("Jeton Instagram manquant.")?;
-            let ig_user = cfg_str(row, "igUserId");
             let image_url = args.get("image_url").and_then(|v| v.as_str()).unwrap_or("");
             let caption = args.get("caption").and_then(|v| v.as_str()).unwrap_or("");
-            if !image_url.starts_with("http://") && !image_url.starts_with("https://") {
-                return Err(
-                    "URL d'image publique http(s) requise pour publier sur Instagram.".into(),
-                );
-            }
-            let resp = http
-                .post(format!("https://graph.facebook.com/v20.0/{ig_user}/media"))
-                .form(&[
-                    ("image_url", image_url),
-                    ("caption", caption),
-                    ("access_token", token.as_str()),
-                ])
-                .send()
-                .await
-                .map_err(|e| format!("Instagram : {e}"))?;
-            let status = resp.status();
-            let v: Value = resp.json().await.unwrap_or(Value::Null);
-            if !status.is_success() {
-                return Err(format!(
-                    "Instagram HTTP {} : {}",
-                    status.as_u16(),
-                    truncate_chars(&v.to_string(), 200)
-                ));
-            }
-            let creation_id = v["id"].as_str().unwrap_or("").to_string();
-            if creation_id.is_empty() {
-                return Err("Instagram n'a pas renvoyé d'identifiant de conteneur.".into());
-            }
-            let resp2 = http
-                .post(format!(
-                    "https://graph.facebook.com/v20.0/{ig_user}/media_publish"
-                ))
-                .form(&[
-                    ("creation_id", creation_id.as_str()),
-                    ("access_token", token.as_str()),
-                ])
-                .send()
-                .await
-                .map_err(|e| format!("Instagram : {e}"))?;
-            let status2 = resp2.status();
-            let v2: Value = resp2.json().await.unwrap_or(Value::Null);
-            if !status2.is_success() {
-                return Err(format!(
-                    "Instagram HTTP {} : {}",
-                    status2.as_u16(),
-                    truncate_chars(&v2.to_string(), 200)
-                ));
-            }
-            Ok(json!({"published": true, "mediaId": v2["id"]}))
+            instagram_publish_media_local(&http, row, "image", image_url, caption).await
         }
         "meta_ads_insights" => {
             let row = choose(&rows, "metaAds", wanted)?;
@@ -4505,6 +4463,304 @@ pub fn parse_whatsapp_webhook(body: &Value) -> Vec<(String, String, String)> {
     out
 }
 
+/// Builds a multipart/form-data body with text fields and one binary file part.
+pub(crate) fn build_multipart_body(
+    fields: &[(&str, &str)],
+    file_field: &str,
+    filename: &str,
+    mime: &str,
+    file_bytes: &[u8],
+) -> (String, Vec<u8>) {
+    let mut boundary = format!("----WroomBoundary{}", uuid::Uuid::new_v4().simple());
+    while file_bytes
+        .windows(boundary.len())
+        .any(|w| w == boundary.as_bytes())
+    {
+        boundary = format!("----WroomBoundary{}", uuid::Uuid::new_v4().simple());
+    }
+    let clean_name: String = filename
+        .chars()
+        .map(|c| {
+            if c == '"' || c == '\r' || c == '\n' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut body: Vec<u8> = Vec::with_capacity(file_bytes.len() + 512);
+    for (name, value) in fields {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(value.as_bytes());
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"{file_field}\"; filename=\"{clean_name}\"\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(format!("Content-Type: {mime}\r\n\r\n").as_bytes());
+    body.extend_from_slice(file_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (boundary, body)
+}
+
+/// Instagram Graph API: image post or Reels video (container + status polling + publish).
+async fn instagram_publish_media_local(
+    http: &reqwest::Client,
+    row: &Value,
+    media_kind: &str,
+    media_url: &str,
+    caption: &str,
+) -> Result<Value, String> {
+    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let token = secret_value_local(id, "token").ok_or("Jeton Instagram manquant.")?;
+    let ig_user = cfg_str(row, "igUserId");
+    if !media_url.starts_with("http://") && !media_url.starts_with("https://") {
+        return Err(if media_kind == "video" {
+            "URL de vidéo publique http(s) requise pour publier sur Instagram.".into()
+        } else {
+            "URL d'image publique http(s) requise pour publier sur Instagram.".into()
+        });
+    }
+    let ver = facebook_base(row);
+    let base = graph_base(row);
+    let mut form: Vec<(&str, &str)> = Vec::new();
+    if media_kind == "video" {
+        form.push(("media_type", "REELS"));
+        form.push(("video_url", media_url));
+    } else {
+        form.push(("image_url", media_url));
+    }
+    form.push(("caption", caption));
+    form.push(("access_token", token.as_str()));
+    let resp = http
+        .post(format!("{base}/{ver}/{ig_user}/media"))
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| format!("Instagram : {e}"))?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() || v.get("error").is_some() {
+        return Err(format!(
+            "Instagram HTTP {} : {}",
+            status.as_u16(),
+            truncate_chars(&v.to_string(), 250)
+        ));
+    }
+    let creation_id = v["id"].as_str().unwrap_or("").to_string();
+    if creation_id.is_empty() {
+        return Err("Instagram n'a pas renvoyé d'identifiant de conteneur.".into());
+    }
+    if media_kind == "video" {
+        let mut ready = false;
+        for attempt in 0..60 {
+            let resp = http
+                .get(format!("{base}/{ver}/{creation_id}"))
+                .query(&[
+                    ("fields", "status_code,status"),
+                    ("access_token", token.as_str()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("Instagram : {e}"))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() || v.get("error").is_some() {
+                return Err(format!(
+                    "Instagram HTTP {} : {}",
+                    status.as_u16(),
+                    truncate_chars(&v.to_string(), 200)
+                ));
+            }
+            match v["status_code"].as_str().unwrap_or("") {
+                "FINISHED" => {
+                    ready = true;
+                    break;
+                }
+                "ERROR" | "EXPIRED" => {
+                    let detail = v["status"].as_str().unwrap_or("");
+                    return Err(format!(
+                        "Instagram : traitement de la vidéo impossible ({detail})."
+                    ));
+                }
+                _ => {
+                    if attempt < 59 {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                }
+            }
+        }
+        if !ready {
+            return Err("Instagram : délai dépassé pendant le traitement de la vidéo.".into());
+        }
+    }
+    let resp2 = http
+        .post(format!("{base}/{ver}/{ig_user}/media_publish"))
+        .form(&[
+            ("creation_id", creation_id.as_str()),
+            ("access_token", token.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Instagram : {e}"))?;
+    let status2 = resp2.status();
+    let v2: Value = resp2.json().await.unwrap_or(Value::Null);
+    if !status2.is_success() || v2.get("error").is_some() {
+        return Err(format!(
+            "Instagram HTTP {} : {}",
+            status2.as_u16(),
+            truncate_chars(&v2.to_string(), 250)
+        ));
+    }
+    Ok(json!({"published": true, "mediaId": v2["id"], "creationId": creation_id}))
+}
+
+/// Facebook Page: uploads the local photo (`/photos`) or video (`/videos`) as multipart.
+async fn facebook_publish_media_local(
+    http: &reqwest::Client,
+    row: &Value,
+    media_kind: &str,
+    path: &Path,
+    filename: &str,
+    mime: &str,
+    caption: &str,
+) -> Result<Value, String> {
+    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let token = secret_value_local(id, "token").ok_or("Jeton Facebook manquant.")?;
+    let page = cfg_str(row, "pageId");
+    if page.is_empty() {
+        return Err("pageId manquant pour le connecteur Facebook.".into());
+    }
+    let ver = facebook_base(row);
+    let base = graph_base(row);
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|e| format!("Lecture du média impossible : {e}"))?;
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    let caption_field = if media_kind == "video" {
+        "description"
+    } else {
+        "message"
+    };
+    if !caption.is_empty() {
+        fields.push((caption_field, caption));
+    }
+    fields.push(("access_token", token.as_str()));
+    let (boundary, body) = build_multipart_body(&fields, "source", filename, mime, &bytes);
+    let edge = if media_kind == "video" {
+        "videos"
+    } else {
+        "photos"
+    };
+    let resp = http
+        .post(format!("{base}/{ver}/{page}/{edge}"))
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("Facebook : {e}"))?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() || v.get("error").is_some() {
+        return Err(format!(
+            "Facebook HTTP {} : {}",
+            status.as_u16(),
+            truncate_chars(&v.to_string(), 250)
+        ));
+    }
+    let media_id = v["id"].as_str().unwrap_or("").to_string();
+    if media_id.is_empty() {
+        return Err("Facebook n'a pas renvoyé d'identifiant de média.".into());
+    }
+    let post_id = v["post_id"].as_str().unwrap_or("").to_string();
+    let permalink = if media_kind == "video" {
+        format!("https://www.facebook.com/{page}/videos/{media_id}")
+    } else if !post_id.is_empty() {
+        format!("https://www.facebook.com/{post_id}")
+    } else {
+        String::new()
+    };
+    Ok(json!({
+        "published": true,
+        "mediaId": media_id,
+        "postId": if post_id.is_empty() { Value::Null } else { json!(post_id) },
+        "permalink": if permalink.is_empty() { Value::Null } else { json!(permalink) }
+    }))
+}
+
+/// Worker RPC entry: publishes a Library asset (`network` = instagram | facebook).
+pub(crate) async fn publish_asset_local(store: &AgentStore, req: &Value) -> Result<Value, String> {
+    if !crate::worker::is_worker_context() {
+        return Err("Publication réservée au worker isolé.".into());
+    }
+    let network = req.get("network").and_then(|v| v.as_str()).unwrap_or("");
+    let connector_id = req
+        .get("connectorId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let media_kind = req
+        .get("mediaKind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("image");
+    let caption = req.get("caption").and_then(|v| v.as_str()).unwrap_or("");
+    let rows = store.connectors_list(true)?;
+    let allow_private = crate::net_guard::allow_private(store);
+    let http = crate::net_guard::client(180, allow_private);
+    match network {
+        "instagram" => {
+            let row = choose(
+                &rows,
+                "instagram",
+                Some(connector_id).filter(|s| !s.is_empty()),
+            )?;
+            let media_url = req.get("mediaUrl").and_then(|v| v.as_str()).unwrap_or("");
+            instagram_publish_media_local(&http, row, media_kind, media_url, caption).await
+        }
+        "facebook" => {
+            let row = choose(
+                &rows,
+                "facebook",
+                Some(connector_id).filter(|s| !s.is_empty()),
+            )?;
+            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if path.is_empty() {
+                return Err("Chemin du média manquant.".into());
+            }
+            let file_name = req
+                .get("fileName")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("media");
+            let mime = req
+                .get("mime")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("application/octet-stream");
+            facebook_publish_media_local(
+                &http,
+                row,
+                media_kind,
+                Path::new(path),
+                file_name,
+                mime,
+                caption,
+            )
+            .await
+        }
+        other => Err(format!("Réseau de publication inconnu : {other}")),
+    }
+}
+
 /// Executes a connector tool in the isolated worker process.
 pub async fn call_tool(
     store: &AgentStore,
@@ -5479,6 +5735,269 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(called["data"]["echo"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multipart_body_has_fields_and_binary_part() {
+        let (boundary, body) = build_multipart_body(
+            &[("message", "Bonjour"), ("access_token", "tok")],
+            "source",
+            "photo été.png",
+            "image/png",
+            &[0, 1, 2, 255],
+        );
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with(&format!("--{boundary}\r\n")));
+        assert!(text.contains("name=\"message\"\r\n\r\nBonjour\r\n"));
+        assert!(text.contains("name=\"access_token\"\r\n\r\ntok\r\n"));
+        assert!(text.contains("name=\"source\"; filename=\"photo été.png\""));
+        assert!(text.contains("Content-Type: image/png\r\n\r\n"));
+        assert!(text.ends_with(&format!("\r\n--{boundary}--\r\n")));
+    }
+
+    #[tokio::test]
+    async fn publishes_media_to_instagram_and_facebook_mock() {
+        use std::sync::{Arc, Mutex as StdMutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let captured: Arc<StdMutex<Vec<(String, String, String, Vec<u8>)>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let cap = captured.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    break;
+                };
+                let cap = cap.clone();
+                tokio::spawn(async move {
+                    let mut buf: Vec<u8> = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end;
+                    loop {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = pos + 4;
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let content_len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_len {
+                        let n = s.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = buf[header_end..buf.len().min(header_end + content_len)].to_vec();
+                    let first = head.lines().next().unwrap_or("").to_string();
+                    let method = first.split_whitespace().next().unwrap_or("").to_string();
+                    let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+                    cap.lock().unwrap().push((
+                        method.clone(),
+                        path.clone(),
+                        head.to_lowercase(),
+                        body.clone(),
+                    ));
+                    let (status, resp) = if path.contains("/media_publish") {
+                        ("200 OK", r#"{"id":"ig_media_1"}"#.to_string())
+                    } else if path.contains("/media") && method == "POST" {
+                        let text = String::from_utf8_lossy(&body);
+                        if text.contains("media_type=REELS") {
+                            ("200 OK", r#"{"id":"creation_video"}"#.to_string())
+                        } else {
+                            ("200 OK", r#"{"id":"creation_image"}"#.to_string())
+                        }
+                    } else if method == "GET" && path.contains("/creation_video") {
+                        (
+                            "200 OK",
+                            r#"{"status_code":"FINISHED","status":"Ready"}"#.to_string(),
+                        )
+                    } else if path.contains("/photos") {
+                        (
+                            "200 OK",
+                            r#"{"id":"fb_photo_1","post_id":"page123_fb_photo_1"}"#.to_string(),
+                        )
+                    } else if path.contains("/videos") {
+                        ("200 OK", r#"{"id":"fb_video_1"}"#.to_string())
+                    } else {
+                        (
+                            "404 Not Found",
+                            r#"{"error":{"message":"not found"}}"#.to_string(),
+                        )
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                        resp.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "wroom-publish-mock-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let store = AgentStore::new(&dir);
+        store.init().unwrap();
+        store.kv_set("allowPrivateNetwork", "true").unwrap();
+        store
+            .connector_save(
+                Some("con_pub_ig_45"),
+                "instagram",
+                "IG mock",
+                &json!({"igUserId": "ig_user_1", "apiBase": base, "apiVersion": "v20.0"}),
+                true,
+            )
+            .unwrap();
+        set_test_secret("con_pub_ig_45", "token", "ig-token");
+        store
+            .connector_save(
+                Some("con_pub_fb_45"),
+                "facebook",
+                "FB mock",
+                &json!({"pageId": "page123", "apiBase": base, "apiVersion": "v20.0"}),
+                true,
+            )
+            .unwrap();
+        set_test_secret("con_pub_fb_45", "token", "fb-token");
+        let media_file = dir.join("photo.png");
+        std::fs::write(&media_file, b"PNGDATA-publish").unwrap();
+        let video_file = dir.join("clip.mp4");
+        std::fs::write(&video_file, b"MP4DATA-publish").unwrap();
+
+        let ig_image = crate::worker::publish_asset(
+            &dir,
+            json!({
+                "network": "instagram",
+                "connectorId": "con_pub_ig_45",
+                "mediaKind": "image",
+                "mediaUrl": "https://example.test/a.jpg",
+                "caption": "Bonjour IG"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ig_image["published"], true);
+        assert_eq!(ig_image["mediaId"], "ig_media_1");
+
+        let ig_video = crate::worker::publish_asset(
+            &dir,
+            json!({
+                "network": "instagram",
+                "connectorId": "con_pub_ig_45",
+                "mediaKind": "video",
+                "mediaUrl": "https://example.test/a.mp4",
+                "caption": "Reel test"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ig_video["mediaId"], "ig_media_1");
+
+        let fb_photo = crate::worker::publish_asset(
+            &dir,
+            json!({
+                "network": "facebook",
+                "connectorId": "con_pub_fb_45",
+                "mediaKind": "image",
+                "path": media_file.to_string_lossy(),
+                "fileName": "photo.png",
+                "mime": "image/png",
+                "caption": "Bonjour FB"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fb_photo["published"], true);
+        assert_eq!(fb_photo["mediaId"], "fb_photo_1");
+        assert_eq!(fb_photo["postId"], "page123_fb_photo_1");
+        assert_eq!(
+            fb_photo["permalink"],
+            "https://www.facebook.com/page123_fb_photo_1"
+        );
+
+        let fb_video = crate::worker::publish_asset(
+            &dir,
+            json!({
+                "network": "facebook",
+                "connectorId": "con_pub_fb_45",
+                "mediaKind": "video",
+                "path": video_file.to_string_lossy(),
+                "fileName": "clip.mp4",
+                "mime": "video/mp4",
+                "caption": "Clip FB"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fb_video["mediaId"], "fb_video_1");
+        assert_eq!(
+            fb_video["permalink"],
+            "https://www.facebook.com/page123/videos/fb_video_1"
+        );
+
+        let reqs = captured.lock().unwrap().clone();
+        let ig_posts: Vec<_> = reqs
+            .iter()
+            .filter(|(m, p, _, _)| m == "POST" && p == "/v20.0/ig_user_1/media")
+            .collect();
+        assert_eq!(ig_posts.len(), 2);
+        let ig_texts: Vec<String> = ig_posts
+            .iter()
+            .map(|(_, _, _, b)| String::from_utf8_lossy(b).to_string())
+            .collect();
+        assert!(ig_texts.iter().any(|t| t
+            .contains("image_url=https%3A%2F%2Fexample.test%2Fa.jpg")
+            && t.contains("Bonjour+IG")));
+        assert!(ig_texts.iter().any(|t| t.contains("media_type=REELS")
+            && t.contains("video_url=https%3A%2F%2Fexample.test%2Fa.mp4")));
+        assert!(reqs
+            .iter()
+            .any(|(m, p, _, _)| m == "GET" && p.starts_with("/v20.0/creation_video")));
+        assert_eq!(
+            reqs.iter()
+                .filter(|(m, p, _, _)| m == "POST" && p == "/v20.0/ig_user_1/media_publish")
+                .count(),
+            2
+        );
+        let photo = reqs
+            .iter()
+            .find(|(m, p, _, _)| m == "POST" && p == "/v20.0/page123/photos")
+            .unwrap();
+        assert!(photo
+            .2
+            .contains("multipart/form-data; boundary=----wroomboundary"));
+        let photo_body = String::from_utf8_lossy(&photo.3).to_string();
+        assert!(photo_body.contains("name=\"source\"; filename=\"photo.png\""));
+        assert!(photo_body.contains("name=\"message\"\r\n\r\nBonjour FB\r\n"));
+        assert!(photo_body.contains("name=\"access_token\"\r\n\r\nfb-token\r\n"));
+        assert!(photo_body.contains("PNGDATA-publish"));
+        let video = reqs
+            .iter()
+            .find(|(m, p, _, _)| m == "POST" && p == "/v20.0/page123/videos")
+            .unwrap();
+        let video_body = String::from_utf8_lossy(&video.3).to_string();
+        assert!(video_body.contains("name=\"description\"\r\n\r\nClip FB\r\n"));
+        assert!(video_body.contains("MP4DATA-publish"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

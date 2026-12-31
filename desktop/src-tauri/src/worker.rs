@@ -351,6 +351,22 @@ pub async fn request(op: &str, mut payload: Value, timeout_s: u64) -> Result<Val
     }
 }
 
+/// Like `request`, without automatic retry: used for side-effecting operations such as
+/// publishing a post, where a lost response must not risk a duplicate publication.
+async fn request_once(op: &str, mut payload: Value, timeout_s: u64) -> Result<Value, String> {
+    payload["op"] = json!(op);
+    if let Some(proxy) = crate::egress::proxy_url() {
+        payload["proxyUrl"] = json!(proxy);
+    }
+    if cfg!(test) {
+        return handle_request(payload).await;
+    }
+    match send_once(&payload, timeout_s).await {
+        Ok(v) => Ok(v),
+        Err(e) => Err(display_worker_error(e)),
+    }
+}
+
 // ---------------------------------------------------------------- client API
 
 pub async fn call_tool(data_dir: &Path, name: &str, args: &Value) -> Result<Value, String> {
@@ -373,6 +389,12 @@ pub async fn test_connector(data_dir: &Path, id: &str) -> Result<Value, String> 
         60,
     )
     .await
+}
+
+/// Publishes a Library asset to Instagram / Facebook inside the isolated worker.
+pub async fn publish_asset(data_dir: &Path, mut payload: Value) -> Result<Value, String> {
+    payload["dataDir"] = json!(data_dir.to_string_lossy());
+    request_once("publish_asset", payload, 300).await
 }
 
 pub async fn telegram_poll(data_dir: &Path) -> Result<Vec<(String, String, String)>, String> {
@@ -585,6 +607,11 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
             let id = req_str(&req, "id")?;
             let store = AgentStore::new(Path::new(data_dir));
             crate::connectors::test_local(id, &store).await
+        }
+        "publish_asset" => {
+            let data_dir = req_str(&req, "dataDir")?;
+            let store = AgentStore::new(Path::new(data_dir));
+            crate::connectors::publish_asset_local(&store, &req).await
         }
         "telegram_poll" => {
             let data_dir = req_str(&req, "dataDir")?;

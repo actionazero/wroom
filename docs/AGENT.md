@@ -66,6 +66,7 @@ globale (120 s max ; timeout → refus + fermeture automatique de la modale).
 - **PWA mobile** : `GET /app` sert une interface web installable (manifest + service worker + icône Wroom) pour discuter avec l'agent depuis un téléphone sur le même réseau/VPN ; authentification par clé API `staff` stockée localement sur l'appareil.
 - **WhatsApp entrant** : connecteur WhatsApp Business avec `verifyToken` et `appSecret` optionnels ; webhook `GET/POST /v1/connectors/whatsapp/webhook` (vérification Meta, signature `X-Hub-Signature-256`, puis exécution agent et réponse automatique via `whatsapp_send_message`).
 - **Instagram** : connecteur Meta Graph API (`instagram_profile`, `instagram_list_media`, `instagram_publish_image` — publication soumise à approbation, URL d'image publique requise).
+- **Publication depuis la Bibliothèque** (`library.publish`) : la visionneuse de la Bibliothèque propose « Publier (Instagram / Facebook) » avec légende éditable et choix du connecteur. Instagram reçoit une URL publique temporaire signée (`GET /v1/public/media/{token}`, 1 h, servie par l'API locale et le tunnel public cloudflared ou une URL publique de base) pour une photo (convertie en JPEG au besoin, redimensionnée à 2048 px max) ou un Reels MP4/MOV (converti via ffmpeg si nécessaire, statut du conteneur suivi avant publication) ; Facebook Page envoie le fichier local en multipart vers `/{page}/photos` ou `/{page}/videos`. Les appels Graph API et les jetons restent dans le worker isolé, chaque publication est inscrite au journal d'audit (`kind=publish`).
 
 ## E-mail, MCP persistant, mises à jour et rétention
 - **E-mail** : mode mot de passe ou **OAuth2/XOAUTH2** (client_id, client_secret, refresh_token, endpoint configurable), recherche IMAP (`query`), pièces jointes à l'envoi (fichiers du workspace) et enregistrement des pièces jointes reçues.
@@ -118,7 +119,7 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 ## Connecteurs étendus
 - **Microsoft 365 / Outlook** : bouton « Se connecter avec Microsoft » (Azure app, redirect `http://localhost`) pour l'e-mail (IMAP/SMTP XOAUTH2 sur `outlook.office365.com` / `smtp.office365.com`) et le calendrier (`authMode=microsoft`, Microsoft Graph `calendarView`/`events`).
 - **Meta Ads** : `meta_ads_insights` (dépenses, impressions, clics, CTR, CPC, CPM, reach, actions) et `meta_ads_campaigns`.
-- **Facebook Page** : `facebook_page_info`, `facebook_page_post` (approbation).
+- **Facebook Page** : `facebook_page_info`, `facebook_page_post` (approbation) et publication de photos/vidéos de la Bibliothèque (`library.publish`, upload multipart local).
 - **HubSpot CRM** : `hubspot_contacts_search`, `hubspot_deals_list`, `hubspot_create_contact` (approbation).
 - **Xero** : OAuth2 refresh token (rotation automatique du refresh token), `xero_invoices_list`, `xero_contacts_list`.
 

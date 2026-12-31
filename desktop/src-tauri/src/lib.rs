@@ -18,6 +18,7 @@ mod media;
 mod models;
 mod net_guard;
 mod provenance;
+mod publish;
 mod push;
 mod rag;
 mod recovery;

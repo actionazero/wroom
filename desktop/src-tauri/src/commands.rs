@@ -71,6 +71,12 @@ pub async fn dispatch(
             Err(e) => CommandResult::err(e, "computer"),
         };
     }
+    if command == "library.publish" {
+        return match crate::publish::cmd_publish(state, &input).await {
+            Ok(v) => CommandResult::ok(v),
+            Err(e) => CommandResult::err(e.message, e.code),
+        };
+    }
     let mut db = state.db.lock().await;
     let mut events: Vec<EventItem> = Vec::new();
     let res = run(&app, state, &mut db, &mut events, command, &input).await;
@@ -159,6 +165,7 @@ fn is_known_command(c: &str) -> bool {
             | "library.duplicates"
             | "library.metadata"
             | "library.exportZip"
+            | "library.publish"
             | "image.edit"
             | "image.batchEdit"
             | "video.trim"
