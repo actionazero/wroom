@@ -48,6 +48,8 @@ export interface UiState {
   /** Live assistant text streamed during the current agent run. */
   streamText: string;
   streamRunId: string | null;
+  /** Live text streamed for running chat jobs, keyed by job id. */
+  jobStreams: Record<string, string>;
   live: string; // polite screen-reader announcement
 }
 
@@ -89,6 +91,7 @@ let state: UiState = {
   approval: null,
   streamText: "",
   streamRunId: null,
+  jobStreams: {},
   live: "",
 };
 
@@ -245,11 +248,38 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
         setState({ streamText: "", streamRunId: null });
         break;
       }
+      case "job.delta": {
+        const d = p as { jobId?: string; delta?: string };
+        if (d?.jobId && d.delta) {
+          setState((s) => ({ jobStreams: { ...s.jobStreams, [d.jobId!]: (s.jobStreams[d.jobId!] ?? "") + d.delta } }));
+        }
+        break;
+      }
+      case "job": {
+        const j = p as Job;
+        if (j?.id && ["completed", "failed", "cancelled", "needs_review"].includes(j.state) && state.jobStreams[j.id]) {
+          setState((s) => {
+            const next = { ...s.jobStreams };
+            delete next[j.id];
+            return { jobStreams: next };
+          });
+        }
+        break;
+      }
       case "job.deleted": {
         const d = p as { id?: string; cleared?: boolean; ids?: string[]; jobIds?: string[] };
         const ids = new Set<string>([...(d.ids ?? []), ...(d.jobIds ?? []), ...(d.id ? [d.id] : [])]);
         if (state.detailJobId && (ids.has(state.detailJobId) || d.cleared)) setState({ detailJobId: null });
         if (state.lightbox && ids.has(state.lightbox.assetId)) setState({ lightbox: null });
+        if (d.cleared) setState({ jobStreams: {} });
+        else if (ids.size) {
+          setState((s) => {
+            if (!Object.keys(s.jobStreams).some((k) => ids.has(k))) return {};
+            const next = { ...s.jobStreams };
+            for (const id of ids) delete next[id];
+            return { jobStreams: next };
+          });
+        }
         break;
       }
       case "approval.resolved": {

@@ -329,6 +329,8 @@ export interface Job {
   /** Fournisseur / modèle choisis pour une question « Discuter » (absents = automatique local-first). */
   providerId?: string | null;
   model?: string | null;
+  /** Modèle qui a réellement répondu (chat). */
+  remoteModel?: string | null;
   createdAt: number;
   updatedAt: number;
   startedAt: number | null;

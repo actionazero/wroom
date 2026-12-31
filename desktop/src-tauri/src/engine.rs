@@ -322,6 +322,59 @@ fn append_media_catalog(data: &mut Vec<Value>, payload: &Value, kind: &str) {
     }
 }
 
+/// Vérifie que le fournisseur répond réellement sur l'endpoint de chat (et pas seulement sur
+/// `/models`, qui peut lister des modèles alors que l'inférence est en panne).
+async fn probe_chat(p: &Provider) -> Result<(), String> {
+    if !provider_can_chat(p) {
+        return Ok(());
+    }
+    let messages = json!([{"role": "user", "content": "Réponds exactement: pong"}]);
+    if p.kind == "ollama" {
+        let url = format!("{}/api/chat", norm_base(&p.base_url));
+        let body = json!({
+            "model": p.chat_model,
+            "messages": messages,
+            "stream": false,
+            "options": {"num_ctx": 2048, "num_predict": 8}
+        });
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            http_timeout(60).post(&url).json(&body).send(),
+        )
+        .await
+        .map_err(|_| "délai dépassé (60 s)".to_string())?
+        .map_err(|e| short(&e.to_string(), 140))?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let msg = serde_json::from_str::<Value>(&text)
+                .map(|v| err_text(&v))
+                .unwrap_or_else(|_| short(&text, 160));
+            return Err(format!("HTTP {} : {}", status.as_u16(), msg));
+        }
+        return Ok(());
+    }
+    let url = format!("{}/chat/completions", norm_base(&p.base_url));
+    let body = json!({"model": p.chat_model, "messages": messages, "stream": false});
+    let mut rb = http_timeout(25).post(&url).json(&body);
+    if !p.api_key.is_empty() {
+        rb = rb.bearer_auth(&p.api_key);
+    }
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(25), rb.send())
+        .await
+        .map_err(|_| "délai dépassé (25 s)".to_string())?
+        .map_err(|e| short(&e.to_string(), 140))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 160));
+        return Err(format!("HTTP {} : {}", status.as_u16(), msg));
+    }
+    Ok(())
+}
+
 fn model_available(kind: &str, names: &[String], wanted: &str) -> bool {
     if kind == "ollama" {
         names.iter().any(|n| {
@@ -405,9 +458,18 @@ pub async fn test_provider(p: &Provider) -> ProviderCheck {
             models_error: None,
         };
     }
+    if let Err(e) = probe_chat(p).await {
+        return ProviderCheck {
+            ok: false,
+            latency_ms: Some(started.elapsed().as_millis() as i64),
+            error: Some(format!("Test de chat échoué : {e}")),
+            models: Some(names),
+            models_error: None,
+        };
+    }
     ProviderCheck {
         ok: true,
-        latency_ms: latency,
+        latency_ms: Some(started.elapsed().as_millis() as i64),
         error: None,
         models: Some(names),
         models_error: None,
@@ -416,72 +478,181 @@ pub async fn test_provider(p: &Provider) -> ProviderCheck {
 
 // ---------------------------------------------------------------- chat
 
-async fn chat_ollama(p: &Provider, model: &str, messages: &[Value]) -> Result<String, String> {
-    let url = format!("{}/api/chat", norm_base(&p.base_url));
-    let body = json!({
-        "model": model,
-        "messages": messages,
-        "stream": false,
-        "options": {"num_ctx": 16_384}
-    });
-    let resp = http_timeout(300)
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 140)))?;
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&text)
-            .map(|v| err_text(&v))
-            .unwrap_or_else(|_| short(&text, 200));
-        return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
-    }
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
-    v.pointer("/message/content")
-        .and_then(|c| c.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("{} : réponse vide", p.label))
+pub struct ChatReply {
+    pub text: String,
+    pub provider_label: String,
+    pub model: String,
 }
 
-async fn chat_openai(p: &Provider, model: &str, messages: &[Value]) -> Result<String, String> {
-    let url = format!("{}/chat/completions", norm_base(&p.base_url));
-    let body = json!({"model": model, "messages": messages, "stream": false});
-    let mut rb = http_timeout(90).post(&url).json(&body);
-    if !p.api_key.is_empty() {
-        rb = rb.bearer_auth(&p.api_key);
-    }
-    let resp = rb
-        .send()
-        .await
-        .map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 140)))?;
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&text)
-            .map(|v| err_text(&v))
-            .unwrap_or_else(|_| short(&text, 200));
-        return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
-    }
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+fn openai_content_text(v: &Value) -> String {
     let content = v
         .pointer("/choices/0/message/content")
         .cloned()
         .unwrap_or(Value::Null);
-    let out = if let Some(s) = content.as_str() {
+    if let Some(s) = content.as_str() {
         s.trim().to_string()
     } else if let Some(arr) = content.as_array() {
         arr.iter()
             .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
             .collect::<Vec<_>>()
             .join("\n")
+            .trim()
+            .to_string()
     } else {
         String::new()
-    };
+    }
+}
+
+async fn chat_stream_ollama(
+    p: &Provider,
+    model: &str,
+    messages: &[Value],
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+) -> Result<String, String> {
+    use futures_util::StreamExt;
+    let url = format!("{}/api/chat", norm_base(&p.base_url));
+    let body = json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+        "options": {"num_ctx": 16_384}
+    });
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        http_timeout(300).post(&url).json(&body).send(),
+    )
+    .await
+    .map_err(|_| format!("{} : délai d'attente dépassé avant réponse (90 s)", p.label))?
+    .map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 140)))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 200));
+        return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
+    }
+    let mut content = String::new();
+    let mut calls = Vec::new();
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("{} : flux interrompu ({e})", p.label))?;
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find('\n') {
+            let line: String = buf.drain(..=pos).collect();
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                if let Some(err) = v.get("error") {
+                    return Err(format!(
+                        "{} : {}",
+                        p.label,
+                        err_text(&v.get("error").cloned().unwrap_or(Value::Null)).replace('"', "")
+                    ));
+                }
+                if let Some(delta) =
+                    crate::agent_llm::ollama_stream_line(&v, &mut content, &mut calls)
+                {
+                    on_delta(&delta);
+                }
+            }
+        }
+    }
+    let tail = buf.trim();
+    if !tail.is_empty() {
+        if let Ok(v) = serde_json::from_str::<Value>(tail) {
+            if let Some(delta) = crate::agent_llm::ollama_stream_line(&v, &mut content, &mut calls)
+            {
+                on_delta(&delta);
+            }
+        }
+    }
+    let out = content.trim().to_string();
+    if out.is_empty() {
+        Err(format!("{} : réponse vide", p.label))
+    } else {
+        Ok(out)
+    }
+}
+
+async fn chat_stream_openai(
+    p: &Provider,
+    model: &str,
+    messages: &[Value],
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+) -> Result<String, String> {
+    use futures_util::StreamExt;
+    let url = format!("{}/chat/completions", norm_base(&p.base_url));
+    let body = json!({"model": model, "messages": messages, "stream": true});
+    let mut rb = http_timeout(90).post(&url).json(&body);
+    if !p.api_key.is_empty() {
+        rb = rb.bearer_auth(&p.api_key);
+    }
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(25), rb.send())
+        .await
+        .map_err(|_| format!("{} : délai d'attente dépassé avant réponse (25 s)", p.label))?
+        .map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 140)))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 200));
+        return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
+    }
+    let mut content = String::new();
+    let mut calls = std::collections::BTreeMap::new();
+    let mut buf = String::new();
+    let mut saw_sse = false;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("{} : flux interrompu ({e})", p.label))?;
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(pos) = buf.find('\n') {
+            let line: String = buf.drain(..=pos).collect();
+            let line = line.trim();
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                saw_sse = true;
+                if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    if let Some(err) = v.get("error") {
+                        return Err(format!(
+                            "{} : {}",
+                            p.label,
+                            err.get("message")
+                                .and_then(|m| m.as_str())
+                                .unwrap_or("erreur de flux")
+                        ));
+                    }
+                    if let Some(delta) =
+                        crate::agent_llm::openai_stream_chunk(&v, &mut content, &mut calls)
+                    {
+                        on_delta(&delta);
+                    }
+                }
+            }
+        }
+    }
+    if !saw_sse {
+        let full: Value = serde_json::from_str(buf.trim())
+            .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+        let out = openai_content_text(&full);
+        if !out.is_empty() {
+            on_delta(&out);
+        }
+        return if out.is_empty() {
+            Err(format!("{} : réponse vide", p.label))
+        } else {
+            Ok(out)
+        };
+    }
+    let out = content.trim().to_string();
     if out.is_empty() {
         Err(format!("{} : réponse vide", p.label))
     } else {
@@ -535,7 +706,8 @@ pub async fn chat_completion_with(
     messages: &[Value],
     provider_id: Option<&str>,
     model: Option<&str>,
-) -> Result<String, String> {
+    on_delta: Option<&(dyn Fn(&str) + Send + Sync)>,
+) -> Result<ChatReply, String> {
     let explicit = provider_id.map(str::trim).filter(|s| !s.is_empty());
     let plan = chat_plan(providers, provider_id, model);
     if plan.is_empty() {
@@ -546,15 +718,23 @@ pub async fn chat_completion_with(
             "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into()
         });
     }
+    let noop = |_: &str| {};
+    let cb: &(dyn Fn(&str) + Send + Sync) = on_delta.unwrap_or(&noop);
     let mut errors = Vec::new();
     for (p, model) in plan {
         let r = if p.kind == "ollama" {
-            chat_ollama(p, &model, messages).await
+            chat_stream_ollama(p, &model, messages, cb).await
         } else {
-            chat_openai(p, &model, messages).await
+            chat_stream_openai(p, &model, messages, cb).await
         };
         match r {
-            Ok(text) => return Ok(text),
+            Ok(text) => {
+                return Ok(ChatReply {
+                    text,
+                    provider_label: p.label.clone(),
+                    model,
+                })
+            }
             Err(e) => errors.push(e),
         }
     }
@@ -565,7 +745,9 @@ pub async fn chat_completion_with(
 }
 
 pub async fn chat_completion(providers: &[Provider], messages: &[Value]) -> Result<String, String> {
-    chat_completion_with(providers, messages, None, None).await
+    chat_completion_with(providers, messages, None, None, None)
+        .await
+        .map(|r| r.text)
 }
 
 // ---------------------------------------------------------------- image
@@ -1387,21 +1569,40 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
     let result: Result<ProcessOutcome, String> = match job.kind.as_str() {
         "chat" => {
             let messages = build_chat_messages(&app, &job).await;
-            let result = if job.system_prompt.is_some() {
+            if job.system_prompt.is_some() {
                 // Employee task: tool-enabled agent loop (tools, approvals, audit).
-                crate::agent::run_employee_loop(&app, &job, &providers, &messages).await
+                match crate::agent::run_employee_loop(&app, &job, &providers, &messages).await {
+                    Ok(text) => Ok(ProcessOutcome::Chat {
+                        text,
+                        remote_model: None,
+                    }),
+                    Err(e) => Err(e),
+                }
             } else {
-                chat_completion_with(
+                let app_emit = app.clone();
+                let job_id = job.id.clone();
+                let on_delta = move |delta: &str| {
+                    crate::agent::emit_agent(
+                        &app_emit,
+                        "job.delta",
+                        json!({"jobId": job_id, "delta": delta}),
+                    );
+                };
+                match chat_completion_with(
                     &providers,
                     &messages,
                     job.provider_id.as_deref(),
                     job.model.as_deref(),
+                    Some(&on_delta),
                 )
                 .await
-            };
-            match result {
-                Ok(text) => Ok(ProcessOutcome::Chat(text)),
-                Err(e) => Err(e),
+                {
+                    Ok(reply) => Ok(ProcessOutcome::Chat {
+                        text: reply.text,
+                        remote_model: Some(reply.model),
+                    }),
+                    Err(e) => Err(e),
+                }
             }
         }
         "image" => {
@@ -1436,10 +1637,13 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
             return;
         }
         match result {
-            Ok(ProcessOutcome::Chat(text)) => {
+            Ok(ProcessOutcome::Chat { text, remote_model }) => {
                 db.jobs[idx].state = "completed".into();
                 db.jobs[idx].result_text = Some(text);
                 db.jobs[idx].result_text_truncated = false;
+                if remote_model.is_some() {
+                    db.jobs[idx].remote_model = remote_model;
+                }
                 db.jobs[idx].completed_at = Some(now);
                 db.jobs[idx].updated_at = now;
                 let rev = db.rev + 1;
@@ -1534,7 +1738,10 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
 }
 
 enum ProcessOutcome {
-    Chat(String),
+    Chat {
+        text: String,
+        remote_model: Option<String>,
+    },
     Image(Vec<u8>),
     Video {
         bytes: Vec<u8>,

@@ -120,7 +120,7 @@ function Progress({ job }: { job: JobItem }) {
 
 export function recreate(job: JobItem) {
   // A chat is asked again in a new conversation (R85); its attachments are reused as they were.
-  if (job.kind === "chat") return act("chat.create", { prompt: job.prompt, referenceIds: job.referenceIds, accountPref: job.accountPref, clientRequestId: uid() }, t("Đã thêm câu hỏi vào hàng chờ"));
+  if (job.kind === "chat") return act("chat.create", { prompt: job.prompt, referenceIds: job.referenceIds, accountPref: job.accountPref, clientRequestId: uid(), providerId: job.providerId ?? undefined, model: job.model ?? undefined }, t("Đã thêm câu hỏi vào hàng chờ"));
   return act(
     "job.create",
     { kind: job.kind, mode: job.mode, prompt: job.prompt, referenceIds: job.referenceIds, accountPref: job.accountPref, repeat: 1, clientRequestId: uid(), site: job.site },
@@ -132,6 +132,7 @@ export const JobCard = memo(function JobCard({ job, account }: { job: JobItem; a
   const [expanded, setExpanded] = useState(false);
   const inProgress = !["completed", "failed", "cancelled", "needs_review"].includes(job.state);
   const chat = job.kind === "chat";
+  const streamText = useUi((s) => s.jobStreams[job.id] ?? "");
   const media = job.assets.filter((a) => a.kind !== "file");
   const files = job.assets.filter((a) => a.kind === "file");
   const ids = media.map((a) => a.id);
@@ -185,6 +186,12 @@ export const JobCard = memo(function JobCard({ job, account }: { job: JobItem; a
                 <span>{job.operation === "extend" ? t("Kéo dài · lần {stepIndex}", { stepIndex: job.stepIndex ?? 1 }) : job.mode === "text" ? t("Từ chữ") : t("Từ ảnh")}</span>
               </>
             )}
+            {chat && job.remoteModel && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="font-mono text-xs" title={t("Modèle ayant répondu")}>{job.remoteModel}</span>
+              </>
+            )}
             {account && (
               <>
                 <span aria-hidden>·</span>
@@ -201,6 +208,12 @@ export const JobCard = memo(function JobCard({ job, account }: { job: JobItem; a
       </header>
       <div className="mt-3 pl-[52px]">
         {inProgress && <Progress job={job} />}
+        {inProgress && chat && streamText && (
+          <div className="mt-3 rounded-[12px] bg-ink/4 px-4 py-3">
+            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-ink-3">{t("Réponse en cours…")}</div>
+            <div className="whitespace-pre-wrap break-words text-sm leading-6 text-ink" data-selectable>{streamText}</div>
+          </div>
+        )}
         {job.state === "completed" && !chat && <Media job={job} />}
         {job.state === "completed" && chat && (
           <div className="flex flex-col gap-3">

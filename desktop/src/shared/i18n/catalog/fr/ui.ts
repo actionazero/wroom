@@ -289,6 +289,8 @@ export default {
   "Muse trả nhiều tệp hơn giới hạn — app chỉ giữ 20 tệp đầu.": "Wroom a renvoyé plus de fichiers que ce qui était autorisé : l'application n'a conservé que les 20 premiers.",
   "Hỏi tiếp": "Demander un suivi",
   "Đã chép câu trả lời": "Réponse copiée",
+  "Réponse en cours…": "Réponse en cours…",
+  "Modèle ayant répondu": "Modèle ayant répondu",
   "Chép câu trả lời": "Copier la réponse",
   "“{name}” lớn hơn 20 MB": "« {name} » fait plus de 20 Mo.",
   "Tệp dán": "Fichier collé",

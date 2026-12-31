@@ -309,6 +309,8 @@ export default {
   "Muse trả nhiều tệp hơn giới hạn — app chỉ giữ 20 tệp đầu.": "the provider returned more files than allowed — the app kept only the first 20.",
   "Hỏi tiếp": "Ask a follow-up",
   "Đã chép câu trả lời": "Answer copied",
+  "Réponse en cours…": "Answer streaming…",
+  "Modèle ayant répondu": "Model that answered",
   "Chép câu trả lời": "Copy answer",
   // renderer/screens/Composer.tsx
   "“{name}” lớn hơn 20 MB": "“{name}” is larger than 20 MB",
