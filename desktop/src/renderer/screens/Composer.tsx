@@ -10,6 +10,7 @@ import { capKey } from "@shared/scheduler";
 import type { CapabilityKey, JobKind, JobMode, Site } from "@shared/types";
 import { validatePrompt } from "@shared/validate";
 import { Avatar } from "../components/Avatar";
+import { ModelSearchSelect } from "../components/ModelSearch";
 import { Dialog, Menu } from "../components/Overlay";
 import { Button, IconButton, Pill } from "../components/ui";
 import { call } from "../lib/api";
@@ -137,6 +138,13 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [sending, setSending] = useState(false);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [showConsistency, setShowConsistency] = useState(false);
+  const [chatModelChoice, setChatModelChoice] = useState(() => {
+    try {
+      return localStorage.getItem("wroom.chatModel") || "";
+    } catch {
+      return "";
+    }
+  });
   const [storyOpen, setStoryOpen] = useState(false);
   const [storyIdea, setStoryIdea] = useState("");
   const [storyScenes, setStoryScenes] = useState(3);
@@ -197,6 +205,35 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const ready = providers.some((p) => p.enabled && p.state !== "error");
   const conv = chat ? d.conversation : null;
   const convBusy = useUi((s) => !!conv && !!s.snap?.busyConversations?.[conv.id]);
+  const chatModelGroups = useMemo(
+    () =>
+      providers
+        .filter((p) => p.enabled && !!p.chatModel)
+        .map((p) => {
+          const configured = p.chatModel ? [p.chatModel] : [];
+          const detected = (p.availableModels ?? []).filter((m) => !configured.includes(m)).sort((a, b) => a.localeCompare(b));
+          return { provider: p, models: [...configured, ...detected] };
+        })
+        .filter((g) => g.models.length > 0),
+    [providers],
+  );
+  const chatChoice = useMemo(() => {
+    const sep = chatModelChoice.indexOf("|||");
+    if (sep < 0) return null;
+    const providerId = chatModelChoice.slice(0, sep);
+    const model = chatModelChoice.slice(sep + 3);
+    const group = chatModelGroups.find((g) => g.provider.id === providerId);
+    if (!group || !group.models.includes(model)) return null;
+    return { providerId, model };
+  }, [chatModelChoice, chatModelGroups]);
+  const changeChatModel = (v: string) => {
+    setChatModelChoice(v);
+    try {
+      localStorage.setItem("wroom.chatModel", v);
+    } catch {
+      /* stockage local indisponible */
+    }
+  };
 
   useEffect(() => {
     ta.current?.focus();
@@ -392,6 +429,8 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           accountPref: conv ? conv.accountId : d.accountPref,
           clientRequestId: uid(),
           conversationId: conv?.id ?? null,
+          providerId: chatChoice?.providerId,
+          model: chatChoice?.model,
         });
         setLastSent(sentPrompt);
         setDraft({ prompt: "", chatFiles: [] });
@@ -573,6 +612,18 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               );
             })}
           </div>
+          {chat && chatModelGroups.length > 0 && (
+            <div className="inline-flex min-w-0 items-center gap-1.5 text-xs text-ink-2">
+              <span className="hidden shrink-0 sm:inline">{t("Modèle")}</span>
+              <ModelSearchSelect
+                label={t("Modèle")}
+                groups={chatModelGroups.map((g) => ({ providerId: g.provider.id, providerLabel: g.provider.label, models: g.models }))}
+                value={chatChoice ? `${chatChoice.providerId}|||${chatChoice.model}` : ""}
+                onChange={changeChatModel}
+                autoLabel={t("Automatique (local prioritaire)")}
+              />
+            </div>
+          )}
           {!textual && (
             <button
               type="button"

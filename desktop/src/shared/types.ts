@@ -326,6 +326,9 @@ export interface Job {
   outputsTruncated: boolean;
   /** R85 — app conversation handle (`mc_…`) the job continues or created; never a Muse id. */
   conversationId: string | null;
+  /** Fournisseur / modèle choisis pour une question « Discuter » (absents = automatique local-first). */
+  providerId?: string | null;
+  model?: string | null;
   createdAt: number;
   updatedAt: number;
   startedAt: number | null;

@@ -1426,6 +1426,8 @@ pub fn cmd_chat_create(
     if let Some(c) = conversation_id {
         j.conversation_id = Some(c);
     }
+    j.provider_id = get_opt_s(input, "providerId");
+    j.model = get_opt_s(input, "model");
     let rev = db.bump();
     j.rev = rev;
     db.jobs.push(j.clone());

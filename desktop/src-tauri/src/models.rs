@@ -297,6 +297,11 @@ pub struct Job {
     pub video_aspect: Option<String>,
     #[serde(default)]
     pub remote_model: Option<String>,
+    /// Fournisseur et modèle explicitement choisis pour le chat (None = chaîne automatique local-first).
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub started_at: Option<i64>,
@@ -366,6 +371,8 @@ impl Job {
             video_resolution: None,
             video_aspect: None,
             remote_model: None,
+            provider_id: None,
+            model: None,
             created_at: now,
             updated_at: now,
             started_at: None,

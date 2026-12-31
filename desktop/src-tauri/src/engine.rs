@@ -416,9 +416,14 @@ pub async fn test_provider(p: &Provider) -> ProviderCheck {
 
 // ---------------------------------------------------------------- chat
 
-async fn chat_ollama(p: &Provider, messages: &[Value]) -> Result<String, String> {
+async fn chat_ollama(p: &Provider, model: &str, messages: &[Value]) -> Result<String, String> {
     let url = format!("{}/api/chat", norm_base(&p.base_url));
-    let body = json!({"model": p.chat_model, "messages": messages, "stream": false});
+    let body = json!({
+        "model": model,
+        "messages": messages,
+        "stream": false,
+        "options": {"num_ctx": 16_384}
+    });
     let resp = http_timeout(300)
         .post(&url)
         .json(&body)
@@ -442,10 +447,10 @@ async fn chat_ollama(p: &Provider, messages: &[Value]) -> Result<String, String>
         .ok_or_else(|| format!("{} : réponse vide", p.label))
 }
 
-async fn chat_openai(p: &Provider, messages: &[Value]) -> Result<String, String> {
+async fn chat_openai(p: &Provider, model: &str, messages: &[Value]) -> Result<String, String> {
     let url = format!("{}/chat/completions", norm_base(&p.base_url));
-    let body = json!({"model": p.chat_model, "messages": messages, "stream": false});
-    let mut rb = http_timeout(240).post(&url).json(&body);
+    let body = json!({"model": model, "messages": messages, "stream": false});
+    let mut rb = http_timeout(90).post(&url).json(&body);
     if !p.api_key.is_empty() {
         rb = rb.bearer_auth(&p.api_key);
     }
@@ -495,19 +500,58 @@ pub fn chat_order(providers: &[Provider]) -> Vec<&Provider> {
     list
 }
 
-pub async fn chat_completion(providers: &[Provider], messages: &[Value]) -> Result<String, String> {
-    let cands = chat_order(providers);
-    if cands.is_empty() {
-        return Err(
-            "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into(),
-        );
+/// Construit la liste ordonnée des candidats chat avec le modèle à utiliser.
+/// - choix explicite (`provider_id` non vide) : uniquement ce fournisseur, avec le modèle demandé
+///   (ou son modèle par défaut) — aucune substitution silencieuse ;
+/// - sinon : chaîne local-first historique (`chat_order`), chacun avec son modèle par défaut.
+fn chat_plan<'a>(
+    providers: &'a [Provider],
+    provider_id: Option<&str>,
+    model: Option<&str>,
+) -> Vec<(&'a Provider, String)> {
+    let explicit = provider_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(pid) = explicit {
+        return providers
+            .iter()
+            .find(|p| p.id == pid && provider_can_chat(p))
+            .map(|p| {
+                let m = model
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(p.chat_model.as_str())
+                    .to_string();
+                vec![(p, m)]
+            })
+            .unwrap_or_default();
+    }
+    chat_order(providers)
+        .into_iter()
+        .map(|p| (p, p.chat_model.clone()))
+        .collect()
+}
+
+pub async fn chat_completion_with(
+    providers: &[Provider],
+    messages: &[Value],
+    provider_id: Option<&str>,
+    model: Option<&str>,
+) -> Result<String, String> {
+    let explicit = provider_id.map(str::trim).filter(|s| !s.is_empty());
+    let plan = chat_plan(providers, provider_id, model);
+    if plan.is_empty() {
+        return Err(if explicit.is_some() {
+            "Le fournisseur de chat choisi est introuvable ou désactivé — vérifiez Fournisseurs."
+                .into()
+        } else {
+            "Aucun fournisseur de chat configuré — ouvrez Fournisseurs pour en ajouter un.".into()
+        });
     }
     let mut errors = Vec::new();
-    for p in cands {
+    for (p, model) in plan {
         let r = if p.kind == "ollama" {
-            chat_ollama(p, messages).await
+            chat_ollama(p, &model, messages).await
         } else {
-            chat_openai(p, messages).await
+            chat_openai(p, &model, messages).await
         };
         match r {
             Ok(text) => return Ok(text),
@@ -518,6 +562,10 @@ pub async fn chat_completion(providers: &[Provider], messages: &[Value]) -> Resu
         "Aucun fournisseur n'a pu répondre : {}",
         errors.join(" · ")
     ))
+}
+
+pub async fn chat_completion(providers: &[Provider], messages: &[Value]) -> Result<String, String> {
+    chat_completion_with(providers, messages, None, None).await
 }
 
 // ---------------------------------------------------------------- image
@@ -1343,7 +1391,13 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                 // Employee task: tool-enabled agent loop (tools, approvals, audit).
                 crate::agent::run_employee_loop(&app, &job, &providers, &messages).await
             } else {
-                chat_completion(&providers, &messages).await
+                chat_completion_with(
+                    &providers,
+                    &messages,
+                    job.provider_id.as_deref(),
+                    job.model.as_deref(),
+                )
+                .await
             };
             match result {
                 Ok(text) => Ok(ProcessOutcome::Chat(text)),
@@ -2002,5 +2056,54 @@ mod tests {
             "google/gemini-3.5-flash-lite"
         ));
         assert!(!model_available("openrouter", &or, "other/model"));
+    }
+
+    #[test]
+    fn chat_plan_respects_explicit_provider_and_model() {
+        let mut ollama = Provider::new(
+            "ollama",
+            "ollama",
+            "Ollama (local)",
+            "http://127.0.0.1:11434",
+            "gemma4:e2b",
+            "",
+            "",
+        );
+        ollama.enabled = true;
+        let mut deepseek = Provider::new(
+            "deepseek",
+            "openai",
+            "DeepSeek",
+            "https://api.deepseek.com",
+            "deepseek-flash",
+            "",
+            "",
+        );
+        deepseek.enabled = true;
+        deepseek.api_key = "k".into();
+        let mut openrouter = Provider::new(
+            "openrouter",
+            "openrouter",
+            "OpenRouter",
+            "https://openrouter.ai/api/v1",
+            "google/gemini-3.5-flash-lite",
+            "",
+            "",
+        );
+        openrouter.enabled = true;
+        openrouter.api_key = "k".into();
+        let providers = vec![deepseek, ollama, openrouter];
+        let auto = chat_plan(&providers, None, None);
+        let ids: Vec<&str> = auto.iter().map(|(p, _)| p.id.as_str()).collect();
+        assert_eq!(ids.first().copied(), Some("ollama"));
+        assert!(ids.contains(&"openrouter"));
+        assert!(ids.contains(&"deepseek"));
+        let explicit = chat_plan(&providers, Some("deepseek"), Some("custom-model"));
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].0.id, "deepseek");
+        assert_eq!(explicit[0].1, "custom-model");
+        let default_model = chat_plan(&providers, Some("deepseek"), None);
+        assert_eq!(default_model[0].1, "deepseek-flash");
+        assert!(chat_plan(&providers, Some("absent"), Some("x")).is_empty());
     }
 }
