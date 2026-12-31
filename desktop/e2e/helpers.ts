@@ -81,6 +81,9 @@ const AGENT_SETTINGS = {
   heartbeatQuietStart: "22:00",
   heartbeatQuietEnd: "08:00",
   searxUrl: "",
+  modelRouting: "auto",
+  ragAutoContext: true,
+  autoResumeInterrupted: true,
   embeddingModel: "nomic-embed-text",
   voiceModelPath: "",
   voicePiperModel: "",
@@ -426,6 +429,24 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({});
         case "agent.runResume":
           return ok({ runId: `run_resume_${seq++}`, sessionId: inp.sessionId ?? "ses_e2e_1", resumedFrom: inp.runId });
+        case "agent.runSteps": {
+          let found: Any = null;
+          for (const list of Object.values((state.runs as Any) ?? {})) {
+            const hit = (list as Any[]).find((r) => r.id === inp.runId);
+            if (hit) found = hit;
+          }
+          const sid = found?.sessionId ?? "ses_e2e_1";
+          const steps = state.audit?.length
+            ? clone(state.audit)
+            : [{ id: 1, ts: Date.now(), runId: inp.runId, sessionId: sid, kind: "tool", tool: "web_search", arguments: { query: "test" }, decision: "allow", status: "ok", result: "Résultat de recherche", durationMs: 120 }];
+          return ok({ run: found ?? { id: inp.runId, sessionId: sid, goal: "", status: "failed", steps: 1, createdAt: Date.now() }, steps, hasCheckpoint: !!found?.hasCheckpoint });
+        }
+        case "agent.routingStatus": {
+          const providers = ((state.snapshot as Any)?.providers ?? []).filter((p: Any) => p.enabled).map((p: Any, i: number) => ({ id: p.id, label: p.label, kind: p.kind, model: p.chatModel ?? "modele-test", state: "ready", rank: i + 1, inCooldown: false, failures: 0, calls: 2, avgLatencyMs: 420 + i * 100, lastLatencyMs: 400, probeLatencyMs: 380 }));
+          return ok({ preference: state.agentSettings.modelRouting ?? "auto", providers: providers.length ? providers : [{ id: "p_local", label: "Ollama local", kind: "ollama", model: "gemma4:e2b", state: "ready", rank: 1, inCooldown: false, failures: 0, calls: 2, avgLatencyMs: 420 }] });
+        }
+        case "agent.localSearch":
+          return ok({ items: [{ kind: "workspace", ref: "notes/plan.md", title: "notes/plan.md", snippet: "Budget projet Alpha", score: 0.8 }], count: 1 });
         case "workflow.list":
           return ok({ items: clone(state.workflows) });
         case "memory.search":
@@ -785,15 +806,36 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({ asset: clone(derived) });
         }
         case "video.subtitles": {
-          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
           const srt = "1\n00:00:00,000 --> 00:00:01,000\nBonjour Wroom\n";
+          return ok({ srt, srtPath: "/tmp/video.srt", language: inp.language ?? "auto", burned: false, asset: null });
+        }
+        case "video.subtitlesApply": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
           if (inp.burn) {
             const derived = { ...clone(a), id: `ast_subs_${seq++}`, prompt: "Sous-titres incrustés", parentAssetId: a.id };
             state.assets.push(derived);
             emit("asset", clone(derived));
-            return ok({ srt, srtPath: "/tmp/video.srt", language: inp.language ?? "auto", burned: true, asset: clone(derived) });
+            return ok({ srt: inp.srt, srtPath: "/tmp/video.srt", language: inp.language ?? "auto", burned: true, asset: clone(derived) });
           }
-          return ok({ srt, srtPath: "/tmp/video.srt", language: inp.language ?? "auto", burned: false, asset: null });
+          return ok({ srt: inp.srt, srtPath: "/tmp/video.srt", language: inp.language ?? "auto", burned: false, asset: null });
+        }
+        case "video.batchProcess": {
+          const assets: Any[] = [];
+          const files: Any[] = [];
+          for (const id of inp.assetIds ?? []) {
+            const a = (state.assets as Any[]).find((x) => x.id === id) ?? {};
+            if (inp.action === "extractAudio") {
+              files.push({ assetId: id, path: `uploads/audio-${id}.${inp.format ?? "mp3"}`, bytes: 2048, durationMs: 4000 });
+            } else if (inp.action === "trim" || (inp.action === "subtitles" && inp.burn !== false)) {
+              const derived = { ...clone(a), id: `ast_batchv_${seq++}`, prompt: inp.action === "trim" ? "Découpe par lot" : "Sous-titres par lot", parentAssetId: id };
+              state.assets.push(derived);
+              emit("asset", clone(derived));
+              assets.push(clone(derived));
+            } else if (inp.action === "subtitles") {
+              files.push({ assetId: id, path: `/tmp/${id}.srt` });
+            }
+          }
+          return ok({ assets, files, failed: [], processed: (inp.assetIds ?? []).length, action: inp.action });
         }
         case "video.timeline":
         case "video.frames": {

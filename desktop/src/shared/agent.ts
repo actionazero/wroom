@@ -31,6 +31,27 @@ export interface AgentMessage {
   createdAt?: number;
 }
 
+export interface RoutingProviderStatus {
+  id: string;
+  label: string;
+  kind: string;
+  model: string;
+  state: string;
+  rank?: number | null;
+  inCooldown: boolean;
+  failures: number;
+  calls: number;
+  avgLatencyMs?: number | null;
+  lastLatencyMs?: number | null;
+  lastError?: string | null;
+  probeLatencyMs?: number | null;
+}
+
+export interface RoutingStatus {
+  preference: string;
+  providers: RoutingProviderStatus[];
+}
+
 export interface AgentRun {
   id: string;
   sessionId: string;
@@ -207,6 +228,9 @@ export interface AgentSettings {
   notifyTelegram: boolean;
   notifyWhatsapp: boolean;
   reasoningEffort: string;
+  modelRouting: string;
+  ragAutoContext: boolean;
+  autoResumeInterrupted: boolean;
   pricingOverrides: string;
   autoBackup: boolean;
   backupIntervalHours: number;

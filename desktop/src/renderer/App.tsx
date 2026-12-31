@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useState } from "react";
 import { getLocale, localeTag, setLocale, type Locale } from "@shared/i18n";
 import type { Snapshot } from "@shared/types";
 import { CommandPalette, Sidebar, SystemBanners, TitleBar, Toasts } from "./components/Chrome";
@@ -14,24 +14,29 @@ import { back, NAV, navigate, useRoute } from "./lib/router";
 import { CONNECTION_LOST_MS } from "@shared/constants";
 import { applyEvents, getState, resync, setState, subscribe, useUi } from "./lib/store";
 import { resumeJobId, resumeRoute } from "@shared/resumeRoute";
-import { Accounts } from "./screens/Accounts";
-import { BatchEditor, BatchList, BatchRoute } from "./screens/Batches";
-import { JobDrawer } from "./screens/JobDrawer";
-import { ChainDrawer, ExtendSheet } from "./screens/Extend";
-import { Library, Lightbox } from "./screens/Library";
-import { Onboarding } from "./screens/Onboarding";
-import { Queue } from "./screens/Queue";
-import { Settings } from "./screens/Settings";
-import { Studio } from "./screens/Studio";
-import { Guide } from "./screens/Guide";
-import { Goals } from "./screens/Goals";
-import { Spaces } from "./screens/Spaces";
-import { Ideas } from "./screens/Ideas";
-import { Automations } from "./screens/Automations";
-import { Connectors } from "./screens/Connectors";
-import { Activity } from "./screens/Activity";
-import { Diagnostics } from "./screens/Diagnostics";
-import { Employees } from "./screens/Employees";
+// Secondary screens are lazy-loaded so the first paint only ships the app shell and the active screen.
+const Accounts = lazy(() => import("./screens/Accounts").then((m) => ({ default: m.Accounts })));
+const BatchEditor = lazy(() => import("./screens/Batches").then((m) => ({ default: m.BatchEditor })));
+const BatchList = lazy(() => import("./screens/Batches").then((m) => ({ default: m.BatchList })));
+const BatchRoute = lazy(() => import("./screens/Batches").then((m) => ({ default: m.BatchRoute })));
+const JobDrawer = lazy(() => import("./screens/JobDrawer").then((m) => ({ default: m.JobDrawer })));
+const ChainDrawer = lazy(() => import("./screens/Extend").then((m) => ({ default: m.ChainDrawer })));
+const ExtendSheet = lazy(() => import("./screens/Extend").then((m) => ({ default: m.ExtendSheet })));
+const Library = lazy(() => import("./screens/Library").then((m) => ({ default: m.Library })));
+const Lightbox = lazy(() => import("./screens/Library").then((m) => ({ default: m.Lightbox })));
+const Onboarding = lazy(() => import("./screens/Onboarding").then((m) => ({ default: m.Onboarding })));
+const Queue = lazy(() => import("./screens/Queue").then((m) => ({ default: m.Queue })));
+const Settings = lazy(() => import("./screens/Settings").then((m) => ({ default: m.Settings })));
+const Studio = lazy(() => import("./screens/Studio").then((m) => ({ default: m.Studio })));
+const Guide = lazy(() => import("./screens/Guide").then((m) => ({ default: m.Guide })));
+const Goals = lazy(() => import("./screens/Goals").then((m) => ({ default: m.Goals })));
+const Spaces = lazy(() => import("./screens/Spaces").then((m) => ({ default: m.Spaces })));
+const Ideas = lazy(() => import("./screens/Ideas").then((m) => ({ default: m.Ideas })));
+const Automations = lazy(() => import("./screens/Automations").then((m) => ({ default: m.Automations })));
+const Connectors = lazy(() => import("./screens/Connectors").then((m) => ({ default: m.Connectors })));
+const Activity = lazy(() => import("./screens/Activity").then((m) => ({ default: m.Activity })));
+const Diagnostics = lazy(() => import("./screens/Diagnostics").then((m) => ({ default: m.Diagnostics })));
+const Employees = lazy(() => import("./screens/Employees").then((m) => ({ default: m.Employees })));
 import { t } from "@shared/i18n";
 
 // Root: boot from the main-process snapshot, apply batched events, route, global shortcuts and display mode.
@@ -279,15 +284,19 @@ export function App() {
       <main className="relative z-10 flex min-w-0 flex-1 flex-col pt-11" id="main">
         <SystemBanners />
         {/* Lost engine: data stays visible but dimmed and inert, so no write can be attempted (spec §2.6, AC-APP-05). */}
-        <div className={cx("min-h-0 flex-1", !connected && "pointer-events-none opacity-60")} inert={!connected} aria-busy={!connected}>
-          {view}
+        <div className={cx("screen-enter min-h-0 flex-1", !connected && "pointer-events-none opacity-60")} inert={!connected} aria-busy={!connected}>
+          <Suspense fallback={<div className="flex h-full items-center justify-center"><Spinner className="size-6" label={t("Chargement de l'écran…")} /></div>}>
+            {view}
+          </Suspense>
         </div>
       </main>
       <div inert={!connected} className="contents">
-        <ChainDrawer />
-        <JobDrawer />
-        <Lightbox />
-        <ExtendSheet />
+        <Suspense fallback={null}>
+          <ChainDrawer />
+          <JobDrawer />
+          <Lightbox />
+          <ExtendSheet />
+        </Suspense>
       </div>
       <Toasts />
       <ComputerApprovalDialog />

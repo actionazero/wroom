@@ -19,6 +19,7 @@ mod models;
 mod net_guard;
 mod provenance;
 mod push;
+mod rag;
 mod recovery;
 mod sandbox;
 mod secrets;
@@ -129,7 +130,7 @@ fn serve_bytes(bytes: Vec<u8>, mime: String, range: Option<&str>) -> Response<Co
         .header("Accept-Ranges", "bytes")
         .header("Content-Length", total.to_string())
         .header("Access-Control-Allow-Origin", "*")
-        .header("Cache-Control", "private, max-age=3600")
+        .header("Cache-Control", "private, max-age=86400")
         .body(Cow::Owned(bytes))
         .unwrap_or_else(|_| not_found())
 }
@@ -175,6 +176,14 @@ fn media_protocol<R: tauri::Runtime>(
                         if found.is_none() {
                             found = db.assets.iter().find(|a| a.id == id).and_then(|a| {
                                 if a.kind == "image" {
+                                    let dest = thumb_dir.join(format!("{}.webp", id));
+                                    if let Some(bytes) = crate::media::ensure_image_thumb(
+                                        std::path::Path::new(&a.path),
+                                        &dest,
+                                        480,
+                                    ) {
+                                        return Some((bytes, "image/webp".to_string()));
+                                    }
                                     std::fs::read(&a.path)
                                         .ok()
                                         .map(|b| (b, mime_of(&a.path, Some(&a.mime))))

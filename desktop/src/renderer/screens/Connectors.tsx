@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
-import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
+import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, RoutingStatus, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
 import { pushToast, useUi } from "../lib/store";
@@ -466,7 +466,15 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [recording, setRecording] = useState(false);
   const recordingRef = useRef(false);
   const [draft, setDraft] = useState<AgentSettings | null>(settings);
+  const [routing, setRouting] = useState<RoutingStatus | null>(null);
   const [saving, setSaving] = useState(false);
+  const loadRouting = useCallback(async () => {
+    const r = await call<RoutingStatus>("agent.routingStatus", {}, { quiet: true }).catch(() => null);
+    setRouting(r);
+  }, []);
+  useEffect(() => {
+    void loadRouting();
+  }, [loadRouting, providers.length, settings?.modelRouting]);
   const [rotating, setRotating] = useState(false);
   const [backing, setBacking] = useState(false);
   const [downloadingModel, setDownloadingModel] = useState(false);
@@ -853,6 +861,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
         }
       }
       onSettings(latest);
+      void loadRouting();
       pushToast({ tone: "ok", title: t("Réglages agent enregistrés") }, 2500);
     } catch (e) {
       pushToast({ tone: "danger", title: (e as Error).message }, 6000);
@@ -1199,6 +1208,54 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
                 })}
               </select>
             </Field>
+            <Field label={t("Routage intelligent des modèles")} htmlFor="set-routing" hint={t("Automatique combine coût estimé, latence mesurée, échecs récents, circuit breaker et priorité locale. Manuel conserve l'ordre historique.")}>
+              <select
+                id="set-routing"
+                value={draft.modelRouting ?? "auto"}
+                onChange={(e) => setDraft({ ...draft, modelRouting: e.target.value })}
+                className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink focus:outline-none"
+              >
+                <option value="auto">{t("Automatique (coût + latence + fiabilité)")}</option>
+                <option value="cost">{t("Économique (coût en priorité)")}</option>
+                <option value="latency">{t("Rapide (latence en priorité)")}</option>
+                <option value="local">{t("Local d'abord (Ollama)")}</option>
+                <option value="manual">{t("Manuel (ordre historique)")}</option>
+              </select>
+            </Field>
+            {routing && routing.providers.length > 0 && (
+              <div className="rounded-[12px] border border-line/70 bg-surface/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-ink-2">{t("État du routage et circuit breaker")}</div>
+                  <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void loadRouting()}>{t("Actualiser")}</Button>
+                </div>
+                <ul className="mt-2 flex flex-col gap-1.5">
+                  {routing.providers.map((p) => (
+                    <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-[8px] bg-ink/[0.03] px-2 py-1.5 text-xs">
+                      <span className="inline-flex size-5 items-center justify-center rounded-full bg-ink/8 font-mono text-[10px] text-ink-2">{p.rank ?? "—"}</span>
+                      <span className="font-medium text-ink">{p.label}</span>
+                      <span className="font-mono text-[10px] text-ink-3">{p.model}</span>
+                      <Pill tone={p.inCooldown ? "danger" : p.state === "error" ? "attention" : "ok"}>{p.inCooldown ? t("Pause circuit breaker") : p.state === "error" ? t("Erreur") : t("Prêt")}</Pill>
+                      <span className="text-ink-3">{t("latence :")} {p.avgLatencyMs != null ? `${p.avgLatencyMs} ms` : p.probeLatencyMs != null ? `${p.probeLatencyMs} ms` : "—"}</span>
+                      {p.calls > 0 && <span className="text-ink-3">· {t("{calls} appel(s), {failures} échec(s)", { calls: p.calls, failures: p.failures })}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Contexte local automatique (RAG)")}</div>
+                <div className="text-xs text-ink-2">{t("Recherche dans le workspace, la bibliothèque, la mémoire et les conversations pour enrichir chaque demande (outil local_search inclus).")}</div>
+              </div>
+              <Switch label={t("Contexte local automatique (RAG)")} checked={draft.ragAutoContext ?? true} onChange={(v) => setDraft({ ...draft, ragAutoContext: v })} />
+            </div>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Reprise automatique des exécutions interrompues")}</div>
+                <div className="text-xs text-ink-2">{t("Au démarrage, reprend depuis le dernier checkpoint les runs laissés en cours par un arrêt brutal (max 2 reprises en chaîne).")}</div>
+              </div>
+              <Switch label={t("Reprise automatique des exécutions interrompues")} checked={draft.autoResumeInterrupted ?? true} onChange={(v) => setDraft({ ...draft, autoResumeInterrupted: v })} />
+            </div>
             <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
               <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />
             </Field>

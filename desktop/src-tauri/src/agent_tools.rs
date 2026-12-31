@@ -39,6 +39,7 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "ocr_image"
         | "memory_save"
         | "memory_search"
+        | "local_search"
         | "goal_list"
         | "goal_add"
         | "goal_update"
@@ -166,6 +167,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("voice_speak", "Lire un texte à voix haute (espeak-ng ou Piper configuré).", json!({"text": {"type": "string"}, "lang": {"type": "string"}}), &["text"]),
         spec("memory_save", "Enregistrer une information en mémoire long terme.", json!({"text": {"type": "string"}, "tags": {"type": "string"}}), &["text"]),
         spec("memory_search", "Rechercher dans la mémoire long terme.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
+        spec("local_search", "Recherche locale hybride (sans réseau) dans le workspace, la bibliothèque de médias, les souvenirs, les conversations, les espaces, les objectifs et les automatisations. À utiliser pour retrouver des fichiers, documents ou informations déjà présents dans Wroom.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
         spec("goal_list", "Lister les objectifs suivis par l'utilisateur.", json!({}), &[]),
         spec("goal_add", "Créer un objectif avec jalons.", json!({"title": {"type": "string"}, "description": {"type": "string"}, "milestones": {"type": "array", "items": {"type": "string"}}}), &["title"]),
         spec("goal_update", "Mettre à jour la progression ou le statut d'un objectif.", json!({"id": {"type": "string"}, "progress": {"type": "number"}, "status": {"type": "string"}, "note": {"type": "string"}}), &["id"]),
@@ -1235,6 +1237,43 @@ pub fn execute<'a>(
                     .unwrap_or(8)
                     .clamp(1, 30) as usize;
                 Ok(search_memories(ctx.store, ctx.providers, query, limit).await)
+            }
+            "local_search" => {
+                let query = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .ok_or("query manquant")?;
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(8)
+                    .clamp(1, 25) as usize;
+                let mut items = crate::rag::search_all(ctx.data_dir, ctx.store, query, limit);
+                let mem = search_memories(ctx.store, ctx.providers, query, 4).await;
+                if let Some(extra) = mem["items"].as_array() {
+                    for m in extra {
+                        let id = m["id"].as_i64().unwrap_or_default().to_string();
+                        if items.iter().any(|x| {
+                            x["kind"] == "memory" && x["ref"].as_str() == Some(id.as_str())
+                        }) {
+                            continue;
+                        }
+                        if items.len() >= limit {
+                            break;
+                        }
+                        items.push(json!({
+                            "kind": "memory",
+                            "ref": id,
+                            "title": "Mémoire long terme",
+                            "snippet": m["text"],
+                            "score": m["score"]
+                        }));
+                    }
+                }
+                items.truncate(limit);
+                Ok(
+                    json!({"items": items, "count": items.len(), "embedded": mem["embedded"].as_bool().unwrap_or(false)}),
+                )
             }
             "space_list" => {
                 let items: Vec<Value> = ctx

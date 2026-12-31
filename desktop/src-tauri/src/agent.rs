@@ -109,6 +109,9 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "notifyTelegram": kv_bool(store, "notifyTelegram", false),
         "notifyWhatsapp": kv_bool(store, "notifyWhatsapp", false),
         "reasoningEffort": kv_str(store, "reasoningEffort", "auto"),
+        "modelRouting": kv_str(store, "modelRouting", "auto"),
+        "ragAutoContext": kv_bool(store, "ragAutoContext", true),
+        "autoResumeInterrupted": kv_bool(store, "autoResumeInterrupted", true),
         "pricingOverrides": kv_str(store, "pricingOverrides", ""),
         "autoBackup": kv_bool(store, "autoBackup", true),
         "backupIntervalHours": kv_i64(store, "backupIntervalHours", 24).clamp(1, 168),
@@ -1263,6 +1266,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     let mut provider_id = run["providerId"].as_str().map(|s| s.to_string());
     let mut model = run["model"].as_str().map(|s| s.to_string());
     let mut reasoning_effort = run["reasoningEffort"].as_str().map(|s| s.to_string());
+    let routing_policy = kv_str(&store, "modelRouting", "auto");
     let run_origin = run["origin"].as_str().unwrap_or("").to_string();
     let is_resume_run = run_origin.starts_with("resume:");
     let resume_source_id = run_origin.strip_prefix("resume:").map(String::from);
@@ -1324,6 +1328,26 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             &defs,
         );
         llm_messages.insert(0, json!({"role": "system", "content": system}));
+        if kv_bool(&store, "ragAutoContext", true) && !goal.trim().is_empty() {
+            let hits = crate::rag::search_all(&paths.data_dir, &store, &goal, 6);
+            let ctx = crate::rag::format_context(&hits);
+            if !ctx.is_empty() {
+                llm_messages.insert(
+                    1,
+                    json!({
+                        "role": "system",
+                        "content": format!(
+                            "Contexte local pertinent retrouvé automatiquement (workspace, bibliothèque, mémoire, conversations). Utilise-le si utile et vérifie les sources avant d'agir :\n{ctx}"
+                        )
+                    }),
+                );
+                emit_agent(
+                    &app,
+                    "agent.rag",
+                    json!({"runId": run_id, "sessionId": session_id, "hits": hits.len()}),
+                );
+            }
+        }
         if is_resume_run {
             let mut nudge = String::from(
                 "Reprise automatique de l'exécution précédente : poursuis l'objectif à partir de l'état actuel de la conversation et des outils. Ne répète pas le travail déjà effectué ; termine la tâche ou explique précisément ce qui bloque.",
@@ -1597,7 +1621,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             );
         };
         let reply = tokio::select! {
-            r = crate::agent_llm::chat_with_tools_stream(&providers, provider_id.as_deref(), model.as_deref(), reasoning_effort.as_deref(), &llm_messages, &tool_specs, &on_delta) => r,
+            r = crate::agent_llm::chat_with_tools_stream_routed(&providers, provider_id.as_deref(), model.as_deref(), reasoning_effort.as_deref(), &llm_messages, &tool_specs, &on_delta, &routing_policy) => r,
             _ = wait_cancelled(cancel_rx.clone()) => {
                 cancelled = true;
                 break;
@@ -1725,6 +1749,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             "read_file",
             "list_files",
             "memory_search",
+            "local_search",
             "calendar_upcoming",
             "email_list",
             "email_read",
@@ -2115,7 +2140,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             );
         };
         let synthesis = tokio::select! {
-            r = crate::agent_llm::chat_with_tools_stream(&providers, provider_id.as_deref(), model.as_deref(), reasoning_effort.as_deref(), &llm_messages, &[], &on_delta) => Some(r),
+            r = crate::agent_llm::chat_with_tools_stream_routed(&providers, provider_id.as_deref(), model.as_deref(), reasoning_effort.as_deref(), &llm_messages, &[], &on_delta, &routing_policy) => Some(r),
             _ = wait_cancelled(cancel_rx.clone()) => { cancelled = true; None },
         };
         match synthesis {
@@ -2937,9 +2962,132 @@ fn in_quiet_hours(start: &str, end: &str, now: &chrono::DateTime<chrono::Local>)
     }
 }
 
+/// Number of automatic/manual resume hops already chained from a run id (bounded walk).
+pub fn resume_chain_depth(store: &AgentStore, run_id: &str) -> usize {
+    let mut depth = 0usize;
+    let mut current = run_id.to_string();
+    let mut seen = std::collections::HashSet::new();
+    while depth < 16 && seen.insert(current.clone()) {
+        let Some(run) = store.run_get(&current) else {
+            break;
+        };
+        let Some(prev) = run["origin"]
+            .as_str()
+            .and_then(|o| o.strip_prefix("resume:"))
+        else {
+            break;
+        };
+        if prev.is_empty() || prev == current {
+            break;
+        }
+        depth += 1;
+        current = prev.to_string();
+    }
+    depth
+}
+
+/// Detects runs left in `running` state by a crashed/stopped process, marks them as failed with
+/// a clear error and (when `autoResumeInterrupted` is enabled, default) resumes them from their
+/// last checkpoint. Resume chains are capped to avoid infinite crash loops.
+pub async fn recover_interrupted_runs(app: &AppHandle) -> Value {
+    let (store, active_ids) = {
+        let state = app.state::<AppState>();
+        let cancels = state.run_cancels.lock().await;
+        (
+            state.agent.clone(),
+            cancels.keys().cloned().collect::<Vec<_>>(),
+        )
+    };
+    let now = now_ms();
+    let mut interrupted: Vec<Value> = Vec::new();
+    let running = store.runs_list(None, 100, true).unwrap_or_default();
+    for run in running {
+        let id = run["id"].as_str().unwrap_or("").to_string();
+        if id.is_empty() || active_ids.iter().any(|a| a == &id) {
+            continue;
+        }
+        let created_at = run["createdAt"].as_i64().unwrap_or(0);
+        if now - created_at < 5_000 {
+            // Could be a run just started by another path; give it a grace period.
+            continue;
+        }
+        let session_id = run["sessionId"].as_str().unwrap_or("").to_string();
+        let goal = run["goal"].as_str().unwrap_or("").to_string();
+        let error = "Exécution interrompue par un arrêt inattendu de Wroom.";
+        let _ = store.run_update(
+            &id,
+            &[
+                ("status", json!("failed")),
+                ("error", json!(error)),
+                ("ended_at", json!(now)),
+            ],
+        );
+        let _ = store.audit_add(
+            Some(&id),
+            Some(&session_id),
+            "recovery",
+            Some("recover_interrupted_run"),
+            Some(&json!({"goal": crate::sandbox::truncate_chars(&goal, 160)})),
+            Some("automatic"),
+            "ok",
+            Some(error),
+            None,
+        );
+        let auto_resume = kv_bool(&store, "autoResumeInterrupted", true);
+        let depth = resume_chain_depth(&store, &id);
+        let has_cp = find_resume_checkpoint(&store, &id).is_some();
+        let mut resumed_run = Value::Null;
+        let mut resume_error: Option<String> = None;
+        let should_resume = auto_resume && depth < 2 && !goal.trim().is_empty();
+        if should_resume {
+            let mut next = json!({
+                "prompt": goal,
+                "sessionId": session_id,
+                "source": "recovery",
+                "origin": format!("resume:{id}"),
+            });
+            if let Some(pid) = run["providerId"].as_str().filter(|s| !s.is_empty()) {
+                next["providerId"] = json!(pid);
+            }
+            if let Some(m) = run["model"].as_str().filter(|s| !s.is_empty()) {
+                next["model"] = json!(m);
+            }
+            if let Some(r) = run["reasoningEffort"].as_str().filter(|s| !s.is_empty()) {
+                next["reasoningEffort"] = json!(r);
+            }
+            match start_run(app, &next).await {
+                Ok(res) => resumed_run = res["runId"].clone(),
+                Err(e) => resume_error = Some(e),
+            }
+        }
+        emit_agent(
+            app,
+            "agent.runInterrupted",
+            json!({
+                "runId": id,
+                "sessionId": session_id,
+                "resumedRunId": resumed_run,
+                "fromCheckpoint": has_cp,
+                "autoResumed": !resumed_run.is_null(),
+                "resumeError": resume_error,
+                "depth": depth
+            }),
+        );
+        interrupted.push(json!({
+            "runId": id,
+            "sessionId": session_id,
+            "fromCheckpoint": has_cp,
+            "resumedRunId": resumed_run,
+            "autoResumed": !resumed_run.is_null()
+        }));
+    }
+    json!({"interrupted": interrupted, "count": interrupted.len()})
+}
+
 pub fn spawn_scheduler(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
+        let _ = recover_interrupted_runs(&app).await;
         loop {
             tick_maintenance(&app).await;
             tick_workflows(&app).await;
@@ -4759,6 +4907,31 @@ pub async fn handle_command(
                 .runs_list(sid, limit, active)
                 .map(|items| json!({"items": items}))))
         }
+        "agent.localSearch" => {
+            let query = input.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let limit = input
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(8)
+                .clamp(1, 25) as usize;
+            let items = crate::rag::search_all(&data_dir, &store, query, limit);
+            Some(ok(Ok::<Value, String>(json!({"items": items, "count": items.len()}))))
+        }
+        "agent.runSteps" => {
+            let id = input.get("runId").and_then(|v| v.as_str()).unwrap_or("");
+            let limit = input.get("limit").and_then(|v| v.as_i64()).unwrap_or(200);
+            match store.run_get(id) {
+                Some(run) => {
+                    let steps = store.audit_list_for_run(id, limit).unwrap_or_default();
+                    Some(ok(Ok::<Value, String>(json!({
+                        "run": run,
+                        "steps": steps,
+                        "hasCheckpoint": run["hasCheckpoint"].as_bool().unwrap_or(false)
+                    }))))
+                }
+                None => Some(ok(Err("Exécution introuvable.".into()))),
+            }
+        }
         "agent.run" => {
             let id = input.get("runId").and_then(|v| v.as_str()).unwrap_or("");
             match store.run_get(id) {
@@ -5403,6 +5576,14 @@ pub async fn handle_command(
             Ok(json!({"items": items}))
         }.await)),
         "agent.settings" => Some(ok(Ok(settings_view(&store)))),
+        "agent.routingStatus" => {
+            let providers = state.db.lock().await.providers.clone();
+            let preference = kv_str(&store, "modelRouting", "auto");
+            Some(ok(Ok(crate::agent_llm::routing_status(
+                &providers,
+                &preference,
+            ))))
+        }
         "agent.settingsSet" => Some(ok((|| {
             let key = input.get("key").and_then(|v| v.as_str()).unwrap_or("");
             let value = input.get("value").cloned().unwrap_or(Value::Null);
@@ -5432,7 +5613,9 @@ pub async fn handle_command(
                 | "autoRepair"
                 | "auditCheckpointEnabled"
                 | "egressBlockExecutables"
-                | "injectionStrict" => {
+                | "injectionStrict"
+                | "ragAutoContext"
+                | "autoResumeInterrupted" => {
                     let b = value.as_bool().unwrap_or(sval == "true");
                     store.kv_set(key, if b { "true" } else { "false" })?;
                 }
@@ -5518,6 +5701,16 @@ pub async fn handle_command(
                     if !matches!(v.as_str(), "auto" | "low" | "medium" | "high") {
                         return Err(
                             "Effort de raisonnement invalide (auto, low, medium ou high).".into(),
+                        );
+                    }
+                    store.kv_set(key, &v)?;
+                }
+                "modelRouting" => {
+                    let v = sval.trim().to_lowercase();
+                    if !matches!(v.as_str(), "auto" | "cost" | "latency" | "local" | "manual") {
+                        return Err(
+                            "Routage de modèles invalide (auto, cost, latency, local ou manual)."
+                                .into(),
                         );
                     }
                     store.kv_set(key, &v)?;
@@ -7048,6 +7241,46 @@ mod safety_tests {
         assert!(find_resume_checkpoint(&store, &r3).is_some());
         store.run_checkpoint_clear(&r1);
         assert!(find_resume_checkpoint(&store, &r2).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn resume_chain_depth_counts_links_and_stops_on_cycles() {
+        let base =
+            std::env::temp_dir().join(format!("wroom-chain-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let sid = store.session_create("Chaîne", None).unwrap();
+        let r1 = store
+            .run_create(&sid, "But", "ui", None, None, None, None, None)
+            .unwrap();
+        let r2 = store
+            .run_create(
+                &sid,
+                "But",
+                "resume",
+                None,
+                None,
+                None,
+                Some(&format!("resume:{r1}")),
+                None,
+            )
+            .unwrap();
+        let r3 = store
+            .run_create(
+                &sid,
+                "But",
+                "resume",
+                None,
+                None,
+                None,
+                Some(&format!("resume:{r2}")),
+                None,
+            )
+            .unwrap();
+        assert_eq!(resume_chain_depth(&store, &r1), 0);
+        assert_eq!(resume_chain_depth(&store, &r2), 1);
+        assert_eq!(resume_chain_depth(&store, &r3), 2);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

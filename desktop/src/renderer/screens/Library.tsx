@@ -1,6 +1,8 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, Archive, ArrowRightToLine, Captions, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Music, Play, RefreshCw, RotateCw, Scissors, Search, ShieldCheck, SlidersHorizontal, Tag, Trash2, Wand2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRightToLine, AudioLines, Captions, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Music, Play, Plus, RefreshCw, RotateCw, Scissors, Search, ShieldCheck, SlidersHorizontal, Tag, Trash2, Volume2, Wand2, X } from "lucide-react";
+import type { SrtCue } from "@shared/srt";
+import { activeCueAt, formatSrtTime, makeCue, parseSrt, parseSrtTime, serializeSrt, splitCue } from "@shared/srt";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes, formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
@@ -80,6 +82,16 @@ export function Library() {
   const [batchFormat, setBatchFormat] = useState("keep");
   const [batchQuality, setBatchQuality] = useState("90");
   const [busyBatch, setBusyBatch] = useState(false);
+  const [videoBatchOpen, setVideoBatchOpen] = useState(false);
+  const [videoBatchAction, setVideoBatchAction] = useState<"trim" | "extractAudio" | "subtitles">("trim");
+  const [videoBatchStart, setVideoBatchStart] = useState("0");
+  const [videoBatchEnd, setVideoBatchEnd] = useState("5");
+  const [videoBatchFormat, setVideoBatchFormat] = useState("mp3");
+  const [videoBatchLang, setVideoBatchLang] = useState("auto");
+  const [videoBatchBurn, setVideoBatchBurn] = useState(true);
+  const [videoBatchFontSize, setVideoBatchFontSize] = useState("20");
+  const [videoBatchPosition, setVideoBatchPosition] = useState("bottom");
+  const [busyVideoBatch, setBusyVideoBatch] = useState(false);
   const [compareAssets, setCompareAssets] = useState<Asset[]>([]);
   const req = useRef(0);
   const parent = useRef<HTMLDivElement | null>(null);
@@ -178,7 +190,39 @@ export function Library() {
   const ids = items.map((x) => x.id);
   const selAssets = items.filter((a) => selected.has(a.id));
   const selectedImages = selAssets.filter((a) => a.kind === "image" && !a.missing);
+  const selectedVideos = selAssets.filter((a) => a.kind === "video" && !a.missing);
   const allImages = selAssets.length > 0 && selAssets.every((a) => a.kind === "image" && !a.missing);
+  const runVideoBatch = async () => {
+    if (!selectedVideos.length || busyVideoBatch) return;
+    setBusyVideoBatch(true);
+    try {
+      const r = await call<{ assets: Asset[]; files: { assetId: string; path: string }[]; failed: { assetId: string; error: string }[]; processed: number }>("video.batchProcess", {
+        assetIds: selectedVideos.map((a) => a.id),
+        action: videoBatchAction,
+        startS: Number(videoBatchStart.replace(",", ".")) || 0,
+        endS: Number(videoBatchEnd.replace(",", ".")) || 0,
+        format: videoBatchFormat,
+        language: videoBatchLang,
+        burn: videoBatchBurn,
+        fontSize: Number(videoBatchFontSize) || 20,
+        position: videoBatchPosition,
+      });
+      setVideoBatchOpen(false);
+      setSelected(new Set());
+      const ok = (r.assets?.length ?? 0) + (r.files?.length ?? 0);
+      const failed = r.failed?.length ?? 0;
+      pushToast({
+        tone: failed ? "attention" : "ok",
+        title: failed ? t("{ok} résultat(s), {failed} en échec", { ok, failed }) : t("Traitement vidéo par lot terminé ({count})", { count: ok }),
+        body: r.files?.[0]?.path ?? r.assets?.[0]?.prompt,
+      }, 5000);
+      void load(false, null);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyVideoBatch(false);
+    }
+  };
   const runBatchEdit = async () => {
     if (!selectedImages.length || busyBatch) return;
     setBusyBatch(true);
@@ -386,7 +430,13 @@ export function Library() {
           memory.scroll = e.currentTarget.scrollTop;
         }}
       >
-        {items.length === 0 && !loading ? (
+        {items.length === 0 && loading ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5" aria-hidden>
+            {Array.from({ length: 10 }).map((_, i) => (
+              <div key={i} className="shimmer-bg aspect-square rounded-[16px] ring-1 ring-line" />
+            ))}
+          </div>
+        ) : items.length === 0 && !loading ? (
           <Empty icon={<Images className="size-6" />} title={total === 0 && !q && kind === "all" && !batchId && !fav ? t("Chưa có tác phẩm nào") : t("Không có tác phẩm khớp bộ lọc")} body={total === 0 && !q ? t("Tạo tác phẩm đầu tiên ở Studio — ảnh và video tải về sẽ hiện ở đây.") : undefined} action={<Button variant="primary" onClick={() => navigate("/studio")}>{t("Mở Studio")}</Button>} />
         ) : (
           <div style={{ height: v.getTotalSize(), position: "relative" }}>
@@ -453,6 +503,16 @@ export function Library() {
           >
             {t("Traiter par lot ({count})", { count: selectedImages.length })}
           </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Film className="size-4" />}
+            disabled={!selectedVideos.length}
+            title={t("Découper, extraire l'audio ou générer les sous-titres de plusieurs vidéos")}
+            onClick={() => setVideoBatchOpen(true)}
+          >
+            {t("Vidéo par lot ({count})", { count: selectedVideos.length })}
+          </Button>
           <Button size="sm" variant="ghost" icon={<Columns2 className="size-4" />} disabled={selected.size < 2} onClick={() => void openCompare()}>
             {t("Comparer")}
           </Button>
@@ -478,6 +538,59 @@ export function Library() {
             {t("Bỏ chọn")}
           </Button>
         </div>
+      )}
+      {videoBatchOpen && (
+        <Dialog
+          open
+          onClose={() => setVideoBatchOpen(false)}
+          title={t("Traitement vidéo par lot")}
+          width={560}
+          footer={<><Button variant="ghost" onClick={() => setVideoBatchOpen(false)} disabled={busyVideoBatch}>{t("Annuler")}</Button><Button variant="primary" loading={busyVideoBatch} disabled={!selectedVideos.length} onClick={() => void runVideoBatch()}>{t("Traiter {count} vidéo(s)", { count: selectedVideos.length })}</Button></>}
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <p className="text-ink-2">{t("Appliquez la même opération aux {count} vidéo(s) sélectionnée(s). Les originaux restent inchangés.", { count: selectedVideos.length })}</p>
+            <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Opération")}
+              <select value={videoBatchAction} onChange={(e) => setVideoBatchAction(e.target.value as "trim" | "extractAudio" | "subtitles")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                <option value="trim">{t("Découper (même intervalle)")}</option>
+                <option value="extractAudio">{t("Extraire l'audio dans le workspace")}</option>
+                <option value="subtitles">{t("Sous-titres automatiques (Whisper)")}</option>
+              </select>
+            </label>
+            {videoBatchAction === "trim" && (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Début (s)")}<input type="number" min={0} step={0.1} value={videoBatchStart} onChange={(e) => setVideoBatchStart(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={videoBatchEnd} onChange={(e) => setVideoBatchEnd(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              </div>
+            )}
+            {videoBatchAction === "extractAudio" && (
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format audio")}
+                <select value={videoBatchFormat} onChange={(e) => setVideoBatchFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="mp3">MP3</option><option value="wav">WAV</option><option value="m4a">M4A (AAC)</option>
+                </select>
+              </label>
+            )}
+            {videoBatchAction === "subtitles" && (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Langue")}
+                  <select value={videoBatchLang} onChange={(e) => setVideoBatchLang(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                    <option value="auto">{t("Détection automatique")}</option><option value="fr">Français</option><option value="en">English</option><option value="es">Español</option><option value="de">Deutsch</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Incrustation")}
+                  <select value={videoBatchBurn ? "burn" : "srt"} onChange={(e) => setVideoBatchBurn(e.target.value === "burn")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                    <option value="burn">{t("SRT + vidéo incrustée")}</option><option value="srt">{t("Fichier SRT seul")}</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Taille police")}<input type="number" min={10} max={96} value={videoBatchFontSize} onChange={(e) => setVideoBatchFontSize(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Position")}
+                  <select value={videoBatchPosition} onChange={(e) => setVideoBatchPosition(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                    <option value="bottom">{t("Bas")}</option><option value="center">{t("Centre")}</option><option value="top">{t("Haut")}</option>
+                  </select>
+                </label>
+              </div>
+            )}
+          </div>
+        </Dialog>
       )}
       {batchOpen && (
         <Dialog
@@ -622,9 +735,15 @@ export function Lightbox() {
   const [busyAudio, setBusyAudio] = useState(false);
   const [subsOpen, setSubsOpen] = useState(false);
   const [subsLang, setSubsLang] = useState("auto");
-  const [subsBurn, setSubsBurn] = useState(true);
   const [busySubs, setBusySubs] = useState(false);
-  const [subsResult, setSubsResult] = useState<{ srt: string; srtPath: string; burned: boolean } | null>(null);
+  const [subsResult, setSubsResult] = useState<{ srt: string; srtPath: string } | null>(null);
+  const [subsCues, setSubsCues] = useState<SrtCue[]>([]);
+  const [subsCurrentMs, setSubsCurrentMs] = useState(0);
+  const [subsFontSize, setSubsFontSize] = useState("20");
+  const [subsPosition, setSubsPosition] = useState("bottom");
+  const [trackPeaks, setTrackPeaks] = useState<Record<string, number[]>>({});
+  const subsVideoRef = useRef<HTMLVideoElement | null>(null);
+  const imgBoxRef = useRef<HTMLDivElement | null>(null);
   const [metaOpen, setMetaOpen] = useState(false);
   const [metadata, setMetadata] = useState<{ file?: Record<string, unknown>; exif?: { tag: string; value: string }[] } | null>(null);
   const [tagsDraft, setTagsDraft] = useState("");
@@ -652,6 +771,23 @@ export function Lightbox() {
       clearTimeout(timer);
     };
   }, [timelineOpen, audioPaths]);
+  useEffect(() => {
+    if (!timelineOpen) return;
+    const paths = Array.from(new Set(parseAudioLines(audioPaths).map((x) => x.path)));
+    if (!paths.length) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      for (const path of paths) {
+        if (trackPeaks[path]) continue;
+        call<{ peaks: number[] }>("media.waveform", { path, buckets: 64 }, { quiet: true })
+          .then((r) => { if (live) setTrackPeaks((prev) => ({ ...prev, [path]: r.peaks ?? [] })); }, () => undefined);
+      }
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [timelineOpen, audioPaths, trackPeaks]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const ref = useFocusTrap(!!lb);
   const isTop = useLayer(!!lb);
@@ -675,6 +811,8 @@ export function Lightbox() {
     setAudioOpen(false);
     setSubsOpen(false);
     setSubsResult(null);
+    setSubsCues([]);
+    setSubsCurrentMs(0);
     void call<Asset | null>("library.get", { assetId: lb.assetId }, { quiet: true }).then(setAsset, () => setAsset(null));
   }, [lb]);
   const openVideoEditor = () => {
@@ -933,28 +1071,179 @@ export function Lightbox() {
   };
   const openSubtitles = () => {
     setSubsLang("auto");
-    setSubsBurn(true);
     setSubsResult(null);
+    setSubsCues([]);
+    setSubsCurrentMs(0);
+    setSubsFontSize("20");
+    setSubsPosition("bottom");
     setSubsOpen(true);
   };
-  const runSubtitles = async () => {
+  const generateSubtitles = async () => {
     if (!asset || busySubs) return;
     setBusySubs(true);
     try {
-      const r = await call<{ srt: string; srtPath: string; burned: boolean; asset?: Asset | null }>("video.subtitles", { assetId: asset.id, language: subsLang, burn: subsBurn });
-      if (r.burned && r.asset?.id) {
+      const r = await call<{ srt: string; srtPath: string }>("video.subtitles", { assetId: asset.id, language: subsLang, burn: false });
+      const parsed = parseSrt(r.srt);
+      setSubsResult({ srt: r.srt, srtPath: r.srtPath });
+      setSubsCues(parsed);
+      pushToast({ tone: "ok", title: t("Sous-titres générés : {count} segment(s)", { count: parsed.length }), body: r.srtPath }, 5000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusySubs(false);
+    }
+  };
+  const saveSubtitles = async (burn: boolean) => {
+    if (!asset || busySubs) return;
+    const srt = serializeSrt(subsCues);
+    if (!srt.trim()) {
+      pushToast({ tone: "attention", title: t("Ajoutez au moins un sous-titre avant d'enregistrer.") }, 3000);
+      return;
+    }
+    setBusySubs(true);
+    try {
+      const r = await call<{ srtPath: string; burned: boolean; asset?: Asset | null }>("video.subtitlesApply", {
+        assetId: asset.id,
+        srt,
+        language: subsLang,
+        burn,
+        fontSize: Number(subsFontSize) || 20,
+        position: subsPosition,
+      });
+      if (burn && r.asset?.id) {
         setSubsOpen(false);
         followDerived(r.asset);
-        pushToast({ tone: "ok", title: t("Sous-titres générés et incrustés"), body: r.srtPath }, 5000);
+        pushToast({ tone: "ok", title: t("Sous-titres enregistrés et incrustés"), body: r.srtPath }, 5000);
       } else {
-        setSubsResult({ srt: r.srt, srtPath: r.srtPath, burned: false });
-        pushToast({ tone: "ok", title: t("Sous-titres générés"), body: r.srtPath }, 5000);
+        setSubsResult({ srt, srtPath: r.srtPath });
+        pushToast({ tone: "ok", title: t("Sous-titres enregistrés"), body: r.srtPath }, 4000);
       }
     } catch {
       /* toast */
     } finally {
       setBusySubs(false);
     }
+  };
+  const seekSubsVideo = (ms: number) => {
+    const v = subsVideoRef.current;
+    setSubsCurrentMs(ms);
+    if (v) {
+      try {
+        v.currentTime = Math.max(0, ms / 1000);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  const updateCue = (id: string, patch: Partial<SrtCue>) => {
+    setSubsCues((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  };
+  const removeCue = (id: string) => setSubsCues((prev) => prev.filter((c) => c.id !== id));
+  const addCueAtCurrent = () => {
+    const cue = makeCue(subsCues, subsCurrentMs || (subsCues.at(-1)?.endMs ?? 0));
+    setSubsCues((prev) => [...prev, { ...cue, text: t("Nouveau sous-titre") }].sort((a, b) => a.startMs - b.startMs));
+    seekSubsVideo(cue.startMs);
+  };
+  const splitCueAtCurrent = (cue: SrtCue) => {
+    const at = subsCurrentMs;
+    const parts = splitCue(cue, at);
+    if (!parts) {
+      pushToast({ tone: "attention", title: t("Placez la lecture à l'intérieur du sous-titre pour le couper.") }, 3000);
+      return;
+    }
+    setSubsCues((prev) => [...prev.filter((c) => c.id !== cue.id), ...parts].sort((a, b) => a.startMs - b.startMs));
+  };
+  const updateAudioLine = (index: number, patch: Partial<{ volume: number; fadeInS: number; fadeOutS: number }>) => {
+    const lines = parseAudioLines(audioPaths).map((l, i) => (i === index ? { ...l, ...patch } : l));
+    setAudioPaths(lines.map((l) => `${l.path} | volume=${l.volume} | fadeIn=${l.fadeInS} | fadeOut=${l.fadeOutS}`).join("\n"));
+  };
+  const removeAudioLine = (index: number) => {
+    const lines = parseAudioLines(audioPaths).filter((_, i) => i !== index);
+    setAudioPaths(lines.map((l) => `${l.path} | volume=${l.volume} | fadeIn=${l.fadeInS} | fadeOut=${l.fadeOutS}`).join("\n"));
+  };
+
+  // Interactive crop helpers: crop coordinates are stored in original image pixels.
+  const cropW = asset?.width || 0;
+  const cropH = asset?.height || 0;
+  const cropInteractive = imgRotate % 180 === 0 && cropW > 0 && cropH > 0;
+  const cropFlipH = imgFlipH !== (imgRotate === 180);
+  const cropFlipV = imgFlipV !== (imgRotate === 180);
+  const cropDisplay = () => ({
+    x: cropFlipH ? cropW - (imgCrop.x + imgCrop.w) : imgCrop.x,
+    y: cropFlipV ? cropH - (imgCrop.y + imgCrop.h) : imgCrop.y,
+    w: imgCrop.w,
+    h: imgCrop.h,
+  });
+  const setCropFromDisplay = (d: { x: number; y: number; w: number; h: number }) => {
+    const w = Math.max(16, Math.min(cropW, Math.round(d.w)));
+    const h = Math.max(16, Math.min(cropH, Math.round(d.h)));
+    const dx = Math.max(0, Math.min(cropW - w, Math.round(d.x)));
+    const dy = Math.max(0, Math.min(cropH - h, Math.round(d.y)));
+    setImgCrop({
+      x: cropFlipH ? cropW - dx - w : dx,
+      y: cropFlipV ? cropH - dy - h : dy,
+      w,
+      h,
+    });
+  };
+  const applyCropRatio = (ratio: number) => {
+    if (!cropW || !cropH) return;
+    if (!ratio) {
+      setImgCrop({ x: 0, y: 0, w: cropW, h: cropH });
+      return;
+    }
+    let w = cropW;
+    let h = Math.round(cropW / ratio);
+    if (h > cropH) {
+      h = cropH;
+      w = Math.round(cropH * ratio);
+    }
+    setImgCrop({ x: Math.round((cropW - w) / 2), y: Math.round((cropH - h) / 2), w, h });
+  };
+  const startCropDrag = (event: React.PointerEvent, mode: "move" | "nw" | "ne" | "sw" | "se") => {
+    if (!cropInteractive || !imgBoxRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = imgBoxRef.current.getBoundingClientRect();
+    const start = cropDisplay();
+    const px = ((event.clientX - rect.left) / Math.max(1, rect.width)) * cropW;
+    const py = ((event.clientY - rect.top) / Math.max(1, rect.height)) * cropH;
+    const minSize = 16;
+    const move = (ev: PointerEvent) => {
+      const cx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * cropW;
+      const cy = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * cropH;
+      const dx = cx - px;
+      const dy = cy - py;
+      let { x, y, w, h } = start;
+      if (mode === "move") {
+        x = Math.max(0, Math.min(cropW - w, x + dx));
+        y = Math.max(0, Math.min(cropH - h, y + dy));
+      } else {
+        const right = x + w;
+        const bottom = y + h;
+        if (mode.includes("w")) {
+          x = Math.max(0, Math.min(right - minSize, x + dx));
+          w = right - x;
+        }
+        if (mode.includes("e")) {
+          w = Math.max(minSize, Math.min(cropW - x, w + dx));
+        }
+        if (mode.includes("n")) {
+          y = Math.max(0, Math.min(bottom - minSize, y + dy));
+          h = bottom - y;
+        }
+        if (mode.includes("s")) {
+          h = Math.max(minSize, Math.min(cropH - y, h + dy));
+        }
+      }
+      setCropFromDisplay({ x, y, w, h });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
   };
   const openMetadata = async () => {
     if (!asset) return;
@@ -1015,6 +1304,7 @@ export function Lightbox() {
   }, [lb, go, close, confirmTrash, isTop]);
   if (!lb) return null;
   const extend = asset && asset.kind === "video" ? { ok: !asset.trashedAt && !asset.missing, reason: null as string | null, waitNote: null as string | null } : null;
+  const subsActive = activeCueAt(subsCues, subsCurrentMs);
   return createPortal(
     <div ref={ref} role="dialog" aria-modal="true" aria-label={t("Xem lớn")} className="fixed inset-0 z-50 flex bg-canvas/95 backdrop-blur-sm">
       {/* The stage takes focus on open so ← → Space work at once (AC-LIB-05); buttons keep their own Space/Enter. */}
@@ -1189,19 +1479,51 @@ export function Lightbox() {
         >
           <div className="flex flex-col gap-3 text-sm">
             <div className="flex items-center justify-center rounded-[12px] bg-black/70 p-3">
-              <img
-                src={assetUrl(asset.id)}
-                alt={t("Aperçu avant application")}
-                style={{ transform: `rotate(${imgRotate}deg) scaleX(${imgFlipH ? -1 : 1}) scaleY(${imgFlipV ? -1 : 1})` }}
-                className="max-h-52 rounded object-contain transition-transform"
-              />
+              <div className="relative inline-block max-w-full overflow-hidden rounded-[10px] leading-none">
+                <img
+                  src={assetUrl(asset.id)}
+                  alt={t("Aperçu avant application")}
+                  draggable={false}
+                  style={{ transform: `rotate(${imgRotate}deg) scaleX(${imgFlipH ? -1 : 1}) scaleY(${imgFlipV ? -1 : 1})` }}
+                  className="block max-h-64 max-w-full rounded-[10px] object-contain transition-transform"
+                />
+                {cropInteractive && (() => {
+                  const d = cropDisplay();
+                  const handle = "absolute size-3.5 rounded-full border-2 border-white bg-accent shadow";
+                  return (
+                    <div ref={imgBoxRef} className="absolute inset-0 overflow-hidden rounded-[10px]">
+                      <div
+                        role="group"
+                        aria-label={t("Zone de recadrage (déplacer ou redimensionner)")}
+                        onPointerDown={(e) => startCropDrag(e, "move")}
+                        style={{ left: `${(d.x / cropW) * 100}%`, top: `${(d.y / cropH) * 100}%`, width: `${(d.w / cropW) * 100}%`, height: `${(d.h / cropH) * 100}%` }}
+                        className="absolute cursor-move border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.5)]"
+                      >
+                        <span onPointerDown={(e) => startCropDrag(e, "nw")} className={cx(handle, "-left-2 -top-2 cursor-nwse-resize")} />
+                        <span onPointerDown={(e) => startCropDrag(e, "ne")} className={cx(handle, "-right-2 -top-2 cursor-nesw-resize")} />
+                        <span onPointerDown={(e) => startCropDrag(e, "sw")} className={cx(handle, "-bottom-2 -left-2 cursor-nesw-resize")} />
+                        <span onPointerDown={(e) => startCropDrag(e, "se")} className={cx(handle, "-bottom-2 -right-2 cursor-nwse-resize")} />
+                        <span className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 font-mono text-[10px] font-medium text-white drop-shadow">{imgCrop.w}×{imgCrop.h}</span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
-            <p className="text-xs text-ink-3">{t("Aperçu des transformations géométriques (recadrage/redimensionnement appliqués à l'enregistrement).")}</p>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />} onClick={() => setImgRotate((r) => (r + 90) % 360)}>{t("Pivoter 90°")}</Button>
               <Button size="sm" variant={imgFlipH ? "primary" : "ghost"} icon={<FlipHorizontal className="size-3.5" />} onClick={() => setImgFlipH((v) => !v)}>{t("Miroir horizontal")}</Button>
               <Button size="sm" variant={imgFlipV ? "primary" : "ghost"} icon={<FlipVertical className="size-3.5" />} onClick={() => setImgFlipV((v) => !v)}>{t("Miroir vertical")}</Button>
+              <span className="ml-1 text-xs text-ink-3">{t("Ratios :")}</span>
+              {([["Libre", 0], ["1:1", 1], ["16:9", 16 / 9], ["9:16", 9 / 16], ["4:3", 4 / 3]] as const).map(([label, ratio]) => (
+                <Button key={label} size="sm" variant="ghost" onClick={() => applyCropRatio(ratio)}>{label}</Button>
+              ))}
             </div>
+            <p className="text-xs text-ink-3">
+              {cropInteractive
+                ? t("Faites glisser la zone de recadrage ou ses coins directement sur l'aperçu ; les champs ci-dessous restent synchronisés.")
+                : t("Rotation 90°/270° : le recadrage visuel est désactivé, ajustez X/Y/Largeur/Hauteur ci-dessous.")}
+            </p>
             <div className="grid grid-cols-4 gap-2">
               <label className="flex flex-col gap-1 text-xs text-ink-2">X<input type="number" min={0} value={imgCrop.x} onChange={(e) => setImgCrop({ ...imgCrop, x: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
               <label className="flex flex-col gap-1 text-xs text-ink-2">Y<input type="number" min={0} value={imgCrop.y} onChange={(e) => setImgCrop({ ...imgCrop, y: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
@@ -1344,6 +1666,45 @@ export function Lightbox() {
               <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Durée transition (s)")}<input type="number" min={0.1} max={2} step={0.1} value={transitionS} onChange={(e) => setTransitionS(Number(e.target.value))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
               <label className="flex min-w-[220px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Pistes audio du workspace (une par ligne ; options : volume=0.8 | fadeIn=1 | fadeOut=2)")}<textarea value={audioPaths} onChange={(e) => setAudioPaths(e.target.value)} rows={2} placeholder="uploads/musique.mp3 | volume=0.8 | fadeIn=1 | fadeOut=2" className="w-full rounded-[8px] border border-line-strong bg-surface px-2 py-1 text-sm text-ink" /></label>
             </div>
+            {parseAudioLines(audioPaths).length > 0 && (
+              <div className="flex flex-col gap-2 rounded-[12px] border border-line/70 bg-ink/[0.025] p-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs font-medium text-ink-2">
+                  <span className="flex items-center gap-1.5"><AudioLines className="size-3.5" aria-hidden />{t("Mixage visuel des pistes")}</span>
+                  <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => setAudioPaths((cur) => (cur.trim() ? `${cur.trim()}\nuploads/` : "uploads/"))}>{t("Ajouter une piste")}</Button>
+                </div>
+                {parseAudioLines(audioPaths).map((line, i) => {
+                  const peaks = trackPeaks[line.path] ?? [];
+                  return (
+                    <div key={`${line.path}-${i}`} className="flex flex-col gap-2 rounded-[10px] border border-line/60 bg-surface/60 p-2.5">
+                      <div className="flex items-center gap-2">
+                        <Music className="size-3.5 shrink-0 text-accent-ink" aria-hidden />
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-2" title={line.path}>{line.path}</span>
+                        <span className="flex items-center gap-1 text-[11px] text-ink-3"><Volume2 className="size-3" aria-hidden />{Math.round(line.volume * 100)}%</span>
+                        <IconButton label={t("Retirer la piste {index}", { index: i + 1 })} size="sm" onClick={() => removeAudioLine(i)}><X className="size-3.5" /></IconButton>
+                      </div>
+                      <div className="relative flex h-10 items-end gap-[1px] overflow-hidden rounded-[6px] bg-ink/5 px-1 py-1" aria-label={t("Waveform de la piste {index}", { index: i + 1 })}>
+                        {peaks.length > 0 ? peaks.map((p, j) => (
+                          <span key={j} className="flex-1 rounded-t bg-accent/70" style={{ height: `${Math.max(4, Math.min(100, p * 100))}%` }} />
+                        )) : Array.from({ length: 48 }).map((_, j) => (
+                          <span key={j} className="flex-1 rounded-t bg-ink/15" style={{ height: `${25 + ((j * 37) % 55)}%` }} />
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Volume")} <span className="font-mono text-ink-2">{line.volume.toFixed(2)}</span>
+                          <input type="range" min={0} max={2} step={0.05} value={line.volume} onChange={(e) => updateAudioLine(i, { volume: Number(e.target.value) })} className="accent-[var(--color-accent)]" />
+                        </label>
+                        <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Fondu entrée (s)")} <span className="font-mono text-ink-2">{line.fadeInS.toFixed(1)}</span>
+                          <input type="range" min={0} max={10} step={0.1} value={line.fadeInS} onChange={(e) => updateAudioLine(i, { fadeInS: Number(e.target.value) })} className="accent-[var(--color-accent)]" />
+                        </label>
+                        <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Fondu sortie (s)")} <span className="font-mono text-ink-2">{line.fadeOutS.toFixed(1)}</span>
+                          <input type="range" min={0} max={10} step={0.1} value={line.fadeOutS} onChange={(e) => updateAudioLine(i, { fadeOutS: Number(e.target.value) })} className="accent-[var(--color-accent)]" />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Timestamps des images clés (séparés par des virgules)")}
               <input value={keyTimes} onChange={(e) => setKeyTimes(e.target.value)} placeholder="0.5, 1, 2" className="h-8 w-full rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" />
             </label>
@@ -1387,37 +1748,106 @@ export function Lightbox() {
           open
           onClose={() => setSubsOpen(false)}
           title={t("Sous-titres automatiques (Whisper local)")}
-          width={600}
+          width={780}
           footer={
-            <>
-              <Button variant="ghost" onClick={() => setSubsOpen(false)} disabled={busySubs}>{t("Fermer")}</Button>
-              <Button variant="primary" loading={busySubs} disabled={!!subsResult && !subsBurn} onClick={() => void runSubtitles()}>{subsBurn ? t("Générer et incruster") : t("Générer le fichier SRT")}</Button>
-            </>
+            subsResult ? (
+              <>
+                <Button variant="ghost" onClick={() => setSubsOpen(false)} disabled={busySubs}>{t("Fermer")}</Button>
+                <Button variant="secondary" loading={busySubs} onClick={() => void saveSubtitles(false)}>{t("Enregistrer le SRT")}</Button>
+                <Button variant="primary" loading={busySubs} onClick={() => void saveSubtitles(true)}>{t("Enregistrer et incruster")}</Button>
+              </>
+            ) : (
+              <>
+                <Button variant="ghost" onClick={() => setSubsOpen(false)} disabled={busySubs}>{t("Fermer")}</Button>
+                <Button variant="primary" loading={busySubs} onClick={() => void generateSubtitles()}>{t("Générer les sous-titres")}</Button>
+              </>
+            )
           }
         >
           <div className="flex flex-col gap-3 text-sm">
             <p className="text-ink-2">{t("La transcription utilise whisper-cli installé sur cette machine et le modèle configuré dans Réglages voix. Aucune donnée ne quitte l'appareil.")}</p>
             <div className="grid grid-cols-2 gap-2">
               <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Langue")}
-                <select value={subsLang} onChange={(e) => setSubsLang(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                <select value={subsLang} disabled={!!subsResult} onChange={(e) => setSubsLang(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink disabled:opacity-60">
                   <option value="auto">{t("Détection automatique")}</option><option value="fr">Français</option><option value="en">English</option><option value="es">Español</option><option value="de">Deutsch</option><option value="vi">Tiếng Việt</option>
                 </select>
               </label>
-              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Sortie")}
-                <select value={subsBurn ? "burn" : "srt"} onChange={(e) => setSubsBurn(e.target.value === "burn")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
-                  <option value="burn">{t("Fichier SRT + incrustation vidéo")}</option>
-                  <option value="srt">{t("Fichier SRT seul")}</option>
-                </select>
-              </label>
-            </div>
-            {subsResult && (
-              <div className="flex flex-col gap-2 rounded-[12px] border border-line/70 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ok-ink">{t("Sous-titres générés :")} {subsResult.srtPath}</span>
-                  <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} onClick={() => void navigator.clipboard?.writeText(subsResult.srt)}>{t("Copier le SRT")}</Button>
-                </div>
-                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-[10px] bg-ink/5 p-2 font-mono text-xs text-ink-2" data-selectable>{subsResult.srt}</pre>
+              <div className="flex items-end gap-2">
+                {subsResult && (
+                  <>
+                    <label className="flex flex-1 flex-col gap-1 text-xs text-ink-2">{t("Position")}
+                      <select value={subsPosition} onChange={(e) => setSubsPosition(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                        <option value="bottom">{t("Bas")}</option><option value="center">{t("Centre")}</option><option value="top">{t("Haut")}</option>
+                      </select>
+                    </label>
+                    <label className="flex w-24 flex-col gap-1 text-xs text-ink-2">{t("Taille police")}
+                      <input type="number" min={10} max={96} value={subsFontSize} onChange={(e) => setSubsFontSize(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" />
+                    </label>
+                  </>
+                )}
               </div>
+            </div>
+            {!subsResult ? (
+              <p className="rounded-[12px] border border-dashed border-line-strong p-3 text-xs text-ink-3">{t("Après la génération, vous pourrez corriger chaque segment, le décaler, le couper au temps de lecture courant, puis enregistrer le SRT ou l'incruster dans une nouvelle vidéo.")}</p>
+            ) : (
+              <>
+                <div className="relative overflow-hidden rounded-[12px] bg-black">
+                  <video
+                    ref={subsVideoRef}
+                    src={assetUrl(asset.id)}
+                    controls
+                    className="h-52 w-full object-contain"
+                    onTimeUpdate={(e) => setSubsCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
+                    onSeeked={(e) => setSubsCurrentMs(Math.round(e.currentTarget.currentTime * 1000))}
+                  />
+                  {subsActive && (
+                    <div className={cx("pointer-events-none absolute inset-x-4 flex justify-center", subsPosition === "top" ? "top-8" : subsPosition === "center" ? "inset-y-0 items-center pb-10" : "bottom-12")}>
+                      <span className="max-w-[90%] rounded bg-black/80 px-2 py-0.5 text-center font-medium text-white shadow" style={{ fontSize: `${Math.max(11, Math.min(30, Number(subsFontSize) || 20))}px` }}>
+                        {subsActive.text}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
+                  <span className="font-mono">{t("Lecture :")} {formatSrtTime(subsCurrentMs)}</span>
+                  <span>· {t("{count} segment(s)", { count: subsCues.length })}</span>
+                  <Button size="sm" variant="secondary" icon={<Plus className="size-3.5" />} onClick={addCueAtCurrent}>{t("Ajouter un sous-titre ici")}</Button>
+                  <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} onClick={() => void navigator.clipboard?.writeText(serializeSrt(subsCues))}>{t("Copier le SRT")}</Button>
+                  <span className="ml-auto truncate font-mono text-[10px]" title={subsResult.srtPath}>{subsResult.srtPath}</span>
+                </div>
+                <div className="scroll-area flex max-h-[330px] flex-col gap-2 pr-1">
+                  {subsCues.map((cue, i) => {
+                    const on = subsActive?.id === cue.id;
+                    return (
+                      <div key={cue.id} className={cx("flex flex-col gap-1.5 rounded-[12px] border p-2.5 transition-colors", on ? "border-accent/60 bg-accent-soft" : "border-line/70 bg-surface/60")}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={cx("inline-flex size-5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold", on ? "bg-accent text-on-ink" : "bg-ink/8 text-ink-2")}>{i + 1}</span>
+                          <label className="flex items-center gap-1 text-[11px] text-ink-3">{t("Début (s)")}
+                            <input type="number" min={0} step={0.1} value={Math.round(cue.startMs / 100) / 10} onChange={(e) => updateCue(cue.id, { startMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)) })} className="h-7 w-20 rounded-[7px] border border-line-strong bg-surface px-1.5 text-xs text-ink" />
+                          </label>
+                          <label className="flex items-center gap-1 text-[11px] text-ink-3">{t("Fin (s)")}
+                            <input type="number" min={0} step={0.1} value={Math.round(cue.endMs / 100) / 10} onChange={(e) => updateCue(cue.id, { endMs: Math.max(cue.startMs + 100, Math.round((Number(e.target.value) || 0) * 1000)) })} className="h-7 w-20 rounded-[7px] border border-line-strong bg-surface px-1.5 text-xs text-ink" />
+                          </label>
+                          <span className="font-mono text-[10px] text-ink-3">{formatSrtTime(cue.startMs)} → {formatSrtTime(cue.endMs)}</span>
+                          <div className="ml-auto flex items-center gap-1">
+                            <IconButton label={t("Lire ce segment")} size="sm" onClick={() => { seekSubsVideo(cue.startMs); void subsVideoRef.current?.play().catch(() => undefined); }}><Play className="size-3.5" /></IconButton>
+                            <IconButton label={t("Couper au temps de lecture")} size="sm" onClick={() => splitCueAtCurrent(cue)}><Scissors className="size-3.5" /></IconButton>
+                            <IconButton label={t("Supprimer ce sous-titre")} size="sm" onClick={() => removeCue(cue.id)}><X className="size-3.5" /></IconButton>
+                          </div>
+                        </div>
+                        <textarea
+                          value={cue.text}
+                          onChange={(e) => updateCue(cue.id, { text: e.target.value })}
+                          onFocus={() => seekSubsVideo(cue.startMs)}
+                          rows={2}
+                          aria-label={t("Texte du sous-titre {index}", { index: i + 1 })}
+                          className="w-full resize-y rounded-[8px] border border-line-strong bg-surface px-2 py-1.5 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
         </Dialog>

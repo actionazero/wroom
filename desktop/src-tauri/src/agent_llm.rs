@@ -42,6 +42,42 @@ fn provider_health() -> &'static std::sync::Mutex<std::collections::HashMap<Stri
     MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+#[derive(Clone, Debug, Default)]
+struct ProviderMetrics {
+    calls: u64,
+    failures: u64,
+    total_latency_ms: u64,
+    last_latency_ms: Option<u64>,
+    last_success_at: i64,
+    last_failure_at: i64,
+    last_error: Option<String>,
+}
+
+fn provider_metrics(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, ProviderMetrics>> {
+    static METRICS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, ProviderMetrics>>,
+    > = std::sync::OnceLock::new();
+    METRICS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn note_provider_call(id: &str, ok: bool, latency_ms: u64, error: Option<&str>) {
+    let now = crate::models::now_ms();
+    if let Ok(mut map) = provider_metrics().lock() {
+        let e = map.entry(id.to_string()).or_default();
+        e.calls = e.calls.saturating_add(1);
+        e.total_latency_ms = e.total_latency_ms.saturating_add(latency_ms);
+        e.last_latency_ms = Some(latency_ms);
+        if ok {
+            e.last_success_at = now;
+        } else {
+            e.failures = e.failures.saturating_add(1);
+            e.last_failure_at = now;
+            e.last_error = error.map(|s| s.chars().take(240).collect());
+        }
+    }
+}
+
 const BREAKER_THRESHOLD: u32 = 3;
 const BREAKER_COOLDOWN_MS: i64 = 60_000;
 
@@ -78,6 +114,111 @@ pub fn reset_provider_health() {
     if let Ok(mut map) = provider_health().lock() {
         map.clear();
     }
+    if let Ok(mut map) = provider_metrics().lock() {
+        map.clear();
+    }
+}
+
+/// Orders chat-capable providers according to the routing policy. `manual` keeps the historical
+/// local-first order; `auto`, `cost`, `latency` and `local` blend measured latency, estimated
+/// cost, recent failures and provider kind. Cooldown filtering happens later on the candidates.
+pub fn routed_order<'a>(providers: &'a [Provider], preference: &str) -> Vec<&'a Provider> {
+    let mut list = crate::engine::chat_order(providers);
+    let pref = preference.trim().to_ascii_lowercase();
+    if pref == "manual" || list.len() < 2 {
+        return list;
+    }
+    let metrics = provider_metrics()
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let score = |p: &&Provider| -> f64 {
+        let m = metrics.get(&p.id);
+        let calls = m.map(|x| x.calls).unwrap_or(0);
+        let failures = m.map(|x| x.failures).unwrap_or(0);
+        let avg_latency = if calls > 0 {
+            m.map(|x| x.total_latency_ms as f64 / x.calls as f64)
+                .unwrap_or(1200.0)
+        } else {
+            p.latency_ms
+                .unwrap_or_else(|| if p.kind == "ollama" { 700 } else { 1400 }) as f64
+        };
+        // Blended USD per 1M tokens for the default chat model (0 for local models).
+        let cost_per_m = crate::agent::estimate_usage_cost(&p.chat_model, 500_000, 500_000);
+        let cost_score = cost_per_m * 100.0;
+        let reliability = failures as f64 * 320.0
+            + if p.state == "error" { 2500.0 } else { 0.0 }
+            + if p.chat_model.trim().is_empty() {
+                5000.0
+            } else {
+                0.0
+            };
+        match pref.as_str() {
+            "cost" => cost_score * 4.0 + avg_latency * 0.12 + reliability,
+            "latency" => avg_latency + cost_score * 4.0 + reliability,
+            "local" => {
+                if p.kind == "ollama" {
+                    avg_latency * 0.1 + cost_score + reliability * 0.2
+                } else {
+                    5000.0 + cost_score + avg_latency + reliability
+                }
+            }
+            _ => {
+                avg_latency
+                    + cost_score * 3.0
+                    + reliability
+                    + if p.kind == "ollama" { 0.0 } else { 60.0 }
+            }
+        }
+    };
+    list.sort_by(|a, b| {
+        score(a)
+            .partial_cmp(&score(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    list
+}
+
+/// Live routing/circuit-breaker status for Diagnostics and the Runtime settings panel.
+pub fn routing_status(providers: &[Provider], preference: &str) -> Value {
+    let order = routed_order(providers, preference);
+    let metrics = provider_metrics()
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let health = provider_health()
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_default();
+    let mut rows: Vec<Value> = Vec::new();
+    for p in providers
+        .iter()
+        .filter(|p| p.enabled && !p.chat_model.trim().is_empty())
+    {
+        let m = metrics.get(&p.id);
+        let h = health.get(&p.id);
+        let rank = order
+            .iter()
+            .position(|x| x.id == p.id)
+            .map(|i| i as i64 + 1);
+        rows.push(json!({
+            "id": p.id,
+            "label": p.label,
+            "kind": p.kind,
+            "model": p.chat_model,
+            "state": p.state,
+            "rank": rank,
+            "inCooldown": provider_in_cooldown(&p.id),
+            "failures": m.map(|x| x.failures).unwrap_or(0) + h.map(|x| x.failures as u64).unwrap_or(0),
+            "calls": m.map(|x| x.calls).unwrap_or(0),
+            "avgLatencyMs": m.filter(|x| x.calls > 0).map(|x| x.total_latency_ms / x.calls),
+            "lastLatencyMs": m.and_then(|x| x.last_latency_ms),
+            "lastError": m.and_then(|x| x.last_error.clone()),
+            "probeLatencyMs": p.latency_ms
+        }));
+    }
+    rows.sort_by_key(|r| r["rank"].as_i64().unwrap_or(999));
+    json!({"preference": preference, "providers": rows})
 }
 
 fn filter_cooldown<'a>(candidates: Vec<&'a Provider>) -> Vec<&'a Provider> {
@@ -391,13 +532,36 @@ pub async fn chat_with_tools(
     messages: &[Value],
     tools: &[Value],
 ) -> Result<(LlmReply, String, String), String> {
+    chat_with_tools_routed(
+        providers,
+        provider_id,
+        model,
+        reasoning_effort,
+        messages,
+        tools,
+        "manual",
+    )
+    .await
+}
+
+/// Same as `chat_with_tools` but orders fallback candidates with the given routing policy
+/// (`auto`, `cost`, `latency`, `local` or `manual`).
+pub async fn chat_with_tools_routed(
+    providers: &[Provider],
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    messages: &[Value],
+    tools: &[Value],
+    preference: &str,
+) -> Result<(LlmReply, String, String), String> {
     let mut candidates: Vec<&Provider> = Vec::new();
     if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
         if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
             candidates.push(p);
         }
     }
-    for p in crate::engine::chat_order(providers) {
+    for p in routed_order(providers, preference) {
         if !candidates.iter().any(|c| c.id == p.id) {
             candidates.push(p);
         }
@@ -428,18 +592,22 @@ pub async fn chat_with_tools(
         if use_model.trim().is_empty() {
             continue;
         }
+        let started = std::time::Instant::now();
         let r = if p.kind == "ollama" {
             call_ollama(p, &use_model, messages, tools, reasoning_effort).await
         } else {
             call_openai(p, &use_model, messages, tools, reasoning_effort).await
         };
+        let elapsed = started.elapsed().as_millis() as u64;
         match r {
             Ok(reply) => {
                 record_provider_success(&p.id);
+                note_provider_call(&p.id, true, elapsed, None);
                 return Ok((reply, p.label.clone(), use_model));
             }
             Err(e) => {
                 record_provider_failure(&p.id);
+                note_provider_call(&p.id, false, elapsed, Some(&e));
                 errors.push(e);
             }
         }
@@ -779,13 +947,38 @@ pub async fn chat_with_tools_stream(
     tools: &[Value],
     on_delta: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<(LlmReply, String, String), String> {
+    chat_with_tools_stream_routed(
+        providers,
+        provider_id,
+        model,
+        reasoning_effort,
+        messages,
+        tools,
+        on_delta,
+        "manual",
+    )
+    .await
+}
+
+/// Streaming variant ordered by the routing policy (`auto`, `cost`, `latency`, `local`, `manual`).
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_with_tools_stream_routed(
+    providers: &[Provider],
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    messages: &[Value],
+    tools: &[Value],
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+    preference: &str,
+) -> Result<(LlmReply, String, String), String> {
     let mut candidates: Vec<&Provider> = Vec::new();
     if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
         if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
             candidates.push(p);
         }
     }
-    for p in crate::engine::chat_order(providers) {
+    for p in routed_order(providers, preference) {
         if !candidates.iter().any(|c| c.id == p.id) {
             candidates.push(p);
         }
@@ -816,18 +1009,22 @@ pub async fn chat_with_tools_stream(
         if use_model.trim().is_empty() {
             continue;
         }
+        let started = std::time::Instant::now();
         let r = if p.kind == "ollama" {
             call_ollama_stream(p, &use_model, messages, tools, reasoning_effort, on_delta).await
         } else {
             call_openai_stream(p, &use_model, messages, tools, reasoning_effort, on_delta).await
         };
+        let elapsed = started.elapsed().as_millis() as u64;
         match r {
             Ok(reply) => {
                 record_provider_success(&p.id);
+                note_provider_call(&p.id, true, elapsed, None);
                 return Ok((reply, p.label.clone(), use_model));
             }
             Err(e) => {
                 record_provider_failure(&p.id);
+                note_provider_call(&p.id, false, elapsed, Some(&e));
                 errors.push(e);
             }
         }
@@ -1081,6 +1278,49 @@ mod tests {
         );
         record_provider_success(&p.id);
         assert!(!provider_in_cooldown(&p.id));
+        reset_provider_health();
+    }
+    #[test]
+    fn routing_prefers_local_and_cheapest_models() {
+        reset_provider_health();
+        let mut local = Provider::new(
+            "p_local",
+            "ollama",
+            "Local",
+            "http://127.0.0.1:11434/v1",
+            "",
+            "",
+            "",
+        );
+        local.enabled = true;
+        local.chat_model = "gemma4:e2b".into();
+        local.state = "ready".into();
+        let mut expensive = Provider::new(
+            "p_cloud",
+            "openai",
+            "Cloud",
+            "https://api.example.com/v1",
+            "",
+            "",
+            "",
+        );
+        expensive.enabled = true;
+        expensive.chat_model = "gpt-4o".into();
+        expensive.state = "ready".into();
+        let providers = vec![expensive.clone(), local.clone()];
+        let auto = routed_order(&providers, "auto");
+        assert_eq!(auto[0].id, "p_local");
+        note_provider_call("p_local", false, 3000, Some("boom"));
+        note_provider_call("p_local", false, 3000, Some("boom"));
+        let latency = routed_order(&providers, "latency");
+        assert!(latency.iter().any(|p| p.id == "p_local"));
+        let cost = routed_order(&providers, "cost");
+        assert_eq!(cost[0].id, "p_local");
+        let manual = routed_order(&providers, "manual");
+        assert_eq!(manual[0].id, "p_local");
+        let status = routing_status(&providers, "auto");
+        assert_eq!(status["preference"], "auto");
+        assert_eq!(status["providers"].as_array().unwrap().len(), 2);
         reset_provider_health();
     }
 }

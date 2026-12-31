@@ -166,6 +166,8 @@ fn is_known_command(c: &str) -> bool {
             | "video.extractAudio"
             | "video.replaceAudio"
             | "video.subtitles"
+            | "video.subtitlesApply"
+            | "video.batchProcess"
             | "asset.provenance"
             | "settings.set"
             | "settings.pickLibraryDir"
@@ -581,6 +583,256 @@ async fn cmd_video_timeline(
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
 }
 
+async fn cmd_video_subtitles_apply(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+    _data_dir: &Path,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "video")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Vidéo introuvable."))?;
+    let src_path = std::path::PathBuf::from(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::not_found(
+            "Fichier vidéo introuvable sur le disque.",
+        ));
+    }
+    let srt = input
+        .get("srt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if srt.is_empty() {
+        return Err(CmdError::validation("Le contenu SRT est vide."));
+    }
+    let language = sanitize_language(input, "language");
+    let burn = input.get("burn").and_then(|v| v.as_bool()).unwrap_or(true);
+    let font_size = input
+        .get("fontSize")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(10, 96) as u32;
+    let position = match input
+        .get("position")
+        .and_then(|v| v.as_str())
+        .unwrap_or("bottom")
+    {
+        "top" => "top",
+        "center" | "middle" => "center",
+        _ => "bottom",
+    };
+    let srt_path = crate::media::write_srt_sidecar(&src_path, &format!("{srt}\n"), &language)
+        .map_err(CmdError::validation)?;
+    let mut asset_value = Value::Null;
+    if burn {
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
+        let out = src_path.with_file_name(format!("{stem}-subtitled-{}.mp4", now_ms()));
+        crate::media::burn_subtitles_styled(&src_path, &srt_path, &out, font_size, position)
+            .await
+            .map_err(CmdError::validation)?;
+        let duration = crate::media::probe_duration_ms(&out);
+        let prompt = format!(
+            "Sous-titres incrustés ({language}, {font_size}px, {position}) — {}",
+            source.prompt
+        );
+        let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
+        asset_value = serde_json::to_value(&asset).unwrap_or(json!({}));
+    }
+    Ok(json!({
+        "srt": srt,
+        "srtPath": srt_path.to_string_lossy(),
+        "language": language,
+        "burned": burn,
+        "asset": asset_value
+    }))
+}
+
+async fn cmd_video_batch_process(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+    data_dir: &Path,
+) -> Result<Value, CmdError> {
+    let action = input
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("trim")
+        .to_string();
+    if !matches!(action.as_str(), "trim" | "extractAudio" | "subtitles") {
+        return Err(CmdError::validation(
+            "Action lot vidéo inconnue (trim, extractAudio ou subtitles).",
+        ));
+    }
+    let ids: Vec<String> = input
+        .get("assetIds")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .take(20)
+                .collect()
+        })
+        .unwrap_or_default();
+    let sources: Vec<Asset> = db
+        .assets
+        .iter()
+        .filter(|a| ids.contains(&a.id) && a.kind == "video" && !a.missing)
+        .cloned()
+        .collect();
+    if sources.is_empty() {
+        return Err(CmdError::validation(
+            "Sélectionnez au moins une vidéo valide.",
+        ));
+    }
+    let start = input
+        .get("startS")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let end = input.get("endS").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if action == "trim" && !(end > start) {
+        return Err(CmdError::validation(
+            "Indiquez une fin après le début pour la découpe par lot.",
+        ));
+    }
+    let audio_format = match input
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("mp3")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "wav" => "wav",
+        "m4a" | "aac" => "m4a",
+        _ => "mp3",
+    };
+    let language = sanitize_language(input, "language");
+    let burn = input.get("burn").and_then(|v| v.as_bool()).unwrap_or(true);
+    let font_size = input
+        .get("fontSize")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(10, 96) as u32;
+    let position = match input
+        .get("position")
+        .and_then(|v| v.as_str())
+        .unwrap_or("bottom")
+    {
+        "top" => "top",
+        "center" | "middle" => "center",
+        _ => "bottom",
+    };
+    let ws = crate::sandbox::workspace_dir(data_dir);
+    let uploads = ws.join("uploads");
+    if action == "extractAudio" {
+        fs::create_dir_all(&uploads)
+            .map_err(|e| CmdError::validation(format!("Dossier audio : {e}")))?;
+    }
+    let stamp = now_ms();
+    let mut assets: Vec<Value> = Vec::new();
+    let mut files: Vec<Value> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    for (i, source) in sources.iter().enumerate() {
+        let src = std::path::PathBuf::from(&source.path);
+        let stem: String = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(40)
+            .collect();
+        let stem = if stem.is_empty() {
+            "video".to_string()
+        } else {
+            stem
+        };
+        let res: Result<Option<Asset>, String> = match action.as_str() {
+            "trim" => {
+                let out = src.with_file_name(format!("{stem}-batch-trim-{start}-{end}.mp4"));
+                match crate::media::trim_video(&src, &out, start, end).await {
+                    Ok(()) => {
+                        let duration = crate::media::probe_duration_ms(&out);
+                        let prompt =
+                            format!("Découpe par lot {start:.1}–{end:.1} s — {}", source.prompt);
+                        Ok(Some(derived_asset(
+                            db, events, source, "video", &out, prompt, duration,
+                        )))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "extractAudio" => {
+                let out = uploads.join(format!("audio-{stem}-{stamp}-{i}.{audio_format}"));
+                match crate::media::extract_audio(&src, &out, audio_format).await {
+                    Ok(()) => {
+                        let rel = out
+                            .strip_prefix(&ws)
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|_| out.to_string_lossy().to_string());
+                        let bytes = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                        let duration = crate::media::probe_duration_ms(&out);
+                        files.push(json!({"assetId": source.id, "path": rel, "bytes": bytes, "durationMs": duration}));
+                        Ok(None)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "subtitles" => match generate_srt_sidecar(&src, data_dir, &language).await {
+                Ok((_srt, srt_path)) => {
+                    files.push(json!({"assetId": source.id, "path": srt_path.to_string_lossy()}));
+                    if burn {
+                        let out = src.with_file_name(format!("{stem}-subtitled-{stamp}.mp4"));
+                        match crate::media::burn_subtitles_styled(
+                            &src, &srt_path, &out, font_size, position,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                let duration = crate::media::probe_duration_ms(&out);
+                                let prompt = format!(
+                                    "Sous-titres incrustés ({language}) — {}",
+                                    source.prompt
+                                );
+                                Ok(Some(derived_asset(
+                                    db, events, source, "video", &out, prompt, duration,
+                                )))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Err(e) => Err(e.message),
+            },
+            _ => Err("Action inconnue".into()),
+        };
+        match res {
+            Ok(Some(asset)) => assets.push(serde_json::to_value(&asset).unwrap_or(json!({}))),
+            Ok(None) => {}
+            Err(e) => failed.push(json!({"assetId": source.id, "error": e})),
+        }
+    }
+    Ok(json!({
+        "assets": assets,
+        "files": files,
+        "failed": failed,
+        "processed": sources.len(),
+        "action": action
+    }))
+}
+
 async fn cmd_video_extract_audio(
     db: &mut Db,
     _events: &mut Vec<EventItem>,
@@ -711,6 +963,49 @@ async fn cmd_video_replace_audio(
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
 }
 
+/// Extracts a temporary WAV, transcribes it with whisper.cpp to SRT, and writes the `.srt`
+/// sidecar next to the source video. Temporary files are always removed.
+async fn generate_srt_sidecar(
+    src_path: &Path,
+    data_dir: &Path,
+    language: &str,
+) -> Result<(String, std::path::PathBuf), CmdError> {
+    let store = crate::agent_db::AgentStore::new(data_dir);
+    let model = store.kv_get("voiceModelPath");
+    let tmp_dir =
+        std::env::temp_dir().join(format!("wroom-subs-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&tmp_dir)
+        .map_err(|e| CmdError::validation(format!("Dossier temporaire : {e}")))?;
+    let wav = tmp_dir.join("audio.wav");
+    let extract = crate::media::extract_audio(src_path, &wav, "wav").await;
+    if let Err(e) = extract {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(CmdError::validation(e));
+    }
+    let srt_res = crate::voice::transcribe_to_srt(&wav, data_dir, model.as_deref(), language).await;
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let srt = srt_res.map_err(CmdError::validation)?;
+    let srt_path =
+        crate::media::write_srt_sidecar(src_path, &srt, language).map_err(CmdError::validation)?;
+    Ok((srt, srt_path))
+}
+
+fn sanitize_language(input: &Value, key: &str) -> String {
+    let raw: String = input
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(8)
+        .collect();
+    if raw.is_empty() {
+        "auto".to_string()
+    } else {
+        raw
+    }
+}
+
 async fn cmd_video_subtitles(
     db: &mut Db,
     events: &mut Vec<EventItem>,
@@ -730,38 +1025,9 @@ async fn cmd_video_subtitles(
             "Fichier vidéo introuvable sur le disque.",
         ));
     }
-    let language: String = input
-        .get("language")
-        .and_then(|v| v.as_str())
-        .unwrap_or("auto")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(8)
-        .collect();
-    let language = if language.is_empty() {
-        "auto".to_string()
-    } else {
-        language
-    };
+    let language = sanitize_language(input, "language");
     let burn = get_b(input, "burn");
-    let store = crate::agent_db::AgentStore::new(data_dir);
-    let model = store.kv_get("voiceModelPath");
-    let tmp_dir =
-        std::env::temp_dir().join(format!("wroom-subs-{}", uuid::Uuid::new_v4().simple()));
-    fs::create_dir_all(&tmp_dir)
-        .map_err(|e| CmdError::validation(format!("Dossier temporaire : {e}")))?;
-    let wav = tmp_dir.join("audio.wav");
-    let extract = crate::media::extract_audio(&src_path, &wav, "wav").await;
-    if let Err(e) = extract {
-        let _ = fs::remove_dir_all(&tmp_dir);
-        return Err(CmdError::validation(e));
-    }
-    let srt_res =
-        crate::voice::transcribe_to_srt(&wav, data_dir, model.as_deref(), &language).await;
-    let _ = fs::remove_dir_all(&tmp_dir);
-    let srt = srt_res.map_err(CmdError::validation)?;
-    let srt_path = crate::media::write_srt_sidecar(&src_path, &srt, &language)
-        .map_err(CmdError::validation)?;
+    let (srt, srt_path) = generate_srt_sidecar(&src_path, data_dir, &language).await?;
     let mut asset_value = Value::Null;
     if burn {
         let stem = src_path
@@ -1389,6 +1655,12 @@ async fn run(
             cmd_video_replace_audio(db, events, input, &state.paths.data_dir).await
         }
         "video.subtitles" => cmd_video_subtitles(db, events, input, &state.paths.data_dir).await,
+        "video.subtitlesApply" => {
+            cmd_video_subtitles_apply(db, events, input, &state.paths.data_dir).await
+        }
+        "video.batchProcess" => {
+            cmd_video_batch_process(db, events, input, &state.paths.data_dir).await
+        }
         "asset.provenance" => cmd_asset_provenance(db, input),
 
         // ------------------------------------------------------------ api

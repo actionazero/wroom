@@ -214,7 +214,7 @@ export function Kbd({ children }: { children: ReactNode }) {
 export function Empty({ icon, title, body, action }: { icon?: ReactNode; title: string; body?: string; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-      {icon && <div className="flex size-14 items-center justify-center rounded-full bg-surface text-ink-2 shadow-sm">{icon}</div>}
+      {icon && <div className="premium-icon-tile size-14 rounded-[18px]">{icon}</div>}
       <h3 className="text-md font-semibold text-ink">{title}</h3>
       {body && <p className="max-w-md text-base text-ink-2">{body}</p>}
       {action}

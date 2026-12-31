@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CircleStop, Download, GitBranch, MessageSquarePlus, Mic, Pencil, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
-import type { AgentMessage, AgentRun, AgentSession, AgentToolCall } from "@shared/agent";
+import { Activity, CircleStop, Download, GitBranch, ListChecks, MessageSquarePlus, Mic, Pencil, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
+import type { AgentMessage, AgentRun, AgentSession, AgentToolCall, AuditEntry } from "@shared/agent";
+import { formatDateTime } from "@shared/format";
 import type { ProviderView } from "@shared/types";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
@@ -8,7 +9,7 @@ import { registerAgentSend, rememberAgentSession, rememberedAgentSession, takePe
 import { focusComposer, getDraft, setDraft } from "../lib/composer";
 import { navigate } from "../lib/router";
 import { onEntity, pushToast, useUi } from "../lib/store";
-import { Confirm } from "../components/Overlay";
+import { Confirm, Dialog } from "../components/Overlay";
 import { ModelSearchSelect } from "../components/ModelSearch";
 import { Button, IconButton, Pill, SectionTitle, Spinner } from "../components/ui";
 import { AnswerBody } from "./ChatResult";
@@ -177,6 +178,40 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     return { providerId: modelChoice.slice(0, sep), model: modelChoice.slice(sep + 3) };
   }, [modelChoice]);
   const [reasoningEffort, setReasoningEffort] = useState("auto");
+  const [planMode, setPlanModeState] = useState(() => {
+    try {
+      return localStorage.getItem("wroom.agentPlanMode") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [stepsLoading, setStepsLoading] = useState(false);
+  const [stepsData, setStepsData] = useState<{ run: AgentRun; steps: AuditEntry[] } | null>(null);
+  const togglePlanMode = () => {
+    setPlanModeState((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem("wroom.agentPlanMode", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+  const openRunSteps = async (runId: string) => {
+    setStepsOpen(true);
+    setStepsLoading(true);
+    setStepsData(null);
+    try {
+      const r = await call<{ run: AgentRun; steps: AuditEntry[] }>("agent.runSteps", { runId }, { quiet: true });
+      setStepsData(r);
+    } catch {
+      setStepsData(null);
+    } finally {
+      setStepsLoading(false);
+    }
+  };
 
   useEffect(() => {
     call<{ reasoningEffort?: string }>("agent.settings", {}, { quiet: true })
@@ -272,7 +307,15 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onEntity((type, payload) => {
-      const p = payload as { sessionId?: string; run?: AgentRun; status?: string };
+      const p = payload as { sessionId?: string; run?: AgentRun; status?: string; autoResumed?: boolean; fromCheckpoint?: boolean };
+      if (type === "agent.runInterrupted") {
+        pushToast({
+          tone: p.autoResumed ? "info" : "attention",
+          title: p.autoResumed
+            ? t("Exécution interrompue reprise automatiquement{checkpoint}", { checkpoint: p.fromCheckpoint ? t(" depuis le dernier checkpoint") : "" })
+            : t("Exécution interrompue — reprise manuelle disponible"),
+        }, 6000);
+      }
       if (type === "agent.status") {
         if (p.status === "thinking") setStatusLine(t("Réflexion…"));
         else if (p.status === "approval") setStatusLine(t("En attente d'approbation…"));
@@ -316,9 +359,12 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     if (!text || sending) return false;
     setSending(true);
     setPrompt("");
+    const effectivePrompt = planMode
+      ? `[Mode plan — ne réalise aucune action maintenant] Analyse la demande et présente uniquement un plan détaillé et actionnable (utilise update_plan si utile), sans appeler d'outil d'écriture, de génération, d'envoi ou de dépense. Termine en demandant ma validation avant d'exécuter.\n\nDemande : ${text}`
+      : text;
     try {
       const res = await call<{ runId: string; sessionId: string }>("agent.start", {
-        prompt: text,
+        prompt: effectivePrompt,
         sessionId: sessionId ?? undefined,
         employeeId: employeeId || undefined,
         providerId: chosenModel?.providerId || undefined,
@@ -599,6 +645,16 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
 
                 <button
                   type="button"
+                  onClick={togglePlanMode}
+                  aria-pressed={planMode}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors ${planMode ? "bg-accent/15 font-medium text-accent-ink" : "bg-ink/5 text-ink-2 hover:text-ink"}`}
+                  title={t("Mode plan : l'agent propose un plan détaillé sans exécuter d'action ; validez ensuite pour lancer la réalisation.")}
+                >
+                  <ListChecks className="size-3.5" aria-hidden />
+                  {t("Mode plan")}
+                </button>
+                <button
+                  type="button"
                   onClick={toggleVoiceMode}
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 disabled:opacity-50 ${voiceMode ? "bg-accent/15 font-medium text-accent-ink" : "bg-ink/5 text-ink-2 hover:text-ink"}`}
                   title={t("Conversation vocale continue : détection de silence, envoi à l'agent, lecture phrase par phrase, barge-in automatique (parlez pour interrompre) puis réécoute.")}
@@ -829,6 +885,20 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                       </ol>
                     </div>
                   )}
+                  {runs[0] && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line/60 bg-ink/[0.025] px-3 py-1.5 text-xs text-ink-2">
+                      <span className={cx("inline-flex items-center gap-1.5 font-medium", runs[0].status === "completed" ? "text-ok-ink" : ["failed", "cancelled"].includes(runs[0].status) ? "text-danger-ink" : runs[0].status === "running" ? "text-accent-ink" : "text-ink-2")}>
+                        <Activity className="size-3.5" aria-hidden />
+                        {t("Dernière exécution :")} {runs[0].status === "completed" ? t("terminée") : runs[0].status === "failed" ? t("échouée") : runs[0].status === "cancelled" ? t("annulée") : runs[0].status === "running" ? t("en cours") : runs[0].status}
+                      </span>
+                      <span>· {t("{count} étape(s)", { count: runs[0].steps })}</span>
+                      {runs[0].model && <span className="truncate font-mono text-[11px]">· {runs[0].model}</span>}
+                      {runs[0].hasCheckpoint && <Pill tone="attention">{t("Checkpoint disponible")}</Pill>}
+                      <Button size="sm" variant="ghost" icon={<ListChecks className="size-3.5" />} onClick={() => void openRunSteps(runs[0].id)}>
+                        {t("Voir les étapes")}
+                      </Button>
+                    </div>
+                  )}
                   {messages.map((m, i) => (
                     <MessageBubble key={m.id ?? i} msg={m} calls={calls} onFork={m.id != null && m.role !== "tool" ? () => void forkAtMessage(Number(m.id)) : undefined} />
                   ))}
@@ -864,6 +934,11 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                           {t("Reprendre l'exécution")}
                         </Button>
                       )}
+                      {runs[0] && (
+                        <Button size="sm" variant="ghost" icon={<ListChecks className="size-3.5" />} onClick={() => void openRunSteps(runs[0].id)}>
+                          {t("Voir les étapes")}
+                        </Button>
+                      )}
                     </div>
                   )}
                   <div ref={bottomRef} />
@@ -884,7 +959,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                       }
                     }}
                     rows={2}
-                    placeholder={t("Décrivez votre objectif… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)")}
+                    placeholder={planMode ? t("Décrivez ce que l'agent doit planifier (aucune action ne sera exécutée)…") : t("Décrivez votre objectif… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne)")}
                     className="min-h-[52px] min-w-0 flex-1 resize-y rounded-[14px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   />
                   <div className="flex shrink-0 flex-col gap-1.5">
@@ -901,6 +976,51 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
         </section>
       </div>
 
+      {stepsOpen && (
+        <Dialog
+          open
+          onClose={() => setStepsOpen(false)}
+          title={t("Étapes de l'exécution")}
+          width={680}
+          footer={<Button onClick={() => setStepsOpen(false)}>{t("Fermer")}</Button>}
+        >
+          {stepsLoading ? (
+            <div className="flex justify-center py-8"><Spinner label={t("Chargement des étapes…")} /></div>
+          ) : !stepsData ? (
+            <p className="text-sm text-ink-3">{t("Aucune étape disponible pour cette exécution.")}</p>
+          ) : (
+            <div className="flex flex-col gap-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
+                <Pill tone={stepsData.run.status === "completed" ? "ok" : stepsData.run.status === "failed" ? "danger" : "attention"}>{stepsData.run.status}</Pill>
+                <span>{t("Modèle :")} <span className="font-mono text-ink">{stepsData.run.model ?? "—"}</span></span>
+                <span>· {t("{count} étape(s)", { count: stepsData.run.steps })}</span>
+                {stepsData.run.hasCheckpoint && <Pill tone="attention">{t("Checkpoint disponible")}</Pill>}
+                {stepsData.run.error && <span className="w-full text-danger-ink">{stepsData.run.error}</span>}
+              </div>
+              {stepsData.steps.length === 0 ? (
+                <p className="rounded-[12px] border border-dashed border-line-strong p-3 text-xs text-ink-3">{t("Cette exécution n'a enregistré aucune action d'outil ou événement d'audit.")}</p>
+              ) : (
+                <ol className="scroll-area flex max-h-[420px] flex-col gap-2 pr-1">
+                  {stepsData.steps.map((s, i) => (
+                    <li key={s.id} className="flex flex-col gap-1 rounded-[10px] border border-line/60 bg-surface/60 p-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-ink/8 font-mono text-[10px] text-ink-2">{i + 1}</span>
+                        <span className="font-medium text-ink">{s.tool || s.kind}</span>
+                        <span className="rounded-full bg-ink/6 px-1.5 py-0.5 text-[10px] text-ink-3">{s.kind}</span>
+                        <Pill tone={s.status === "ok" ? "ok" : s.status === "denied" || s.status === "error" ? "danger" : "attention"}>{s.status}</Pill>
+                        {s.durationMs != null && <span className="font-mono text-[10px] text-ink-3">{s.durationMs} ms</span>}
+                        <span className="ml-auto font-mono text-[10px] text-ink-3">{formatDateTime(s.ts)}</span>
+                      </div>
+                      {s.decision && <div className="text-[11px] text-ink-3">{t("Décision :")} {s.decision}</div>}
+                      {s.result && <div className="whitespace-pre-wrap break-words text-[11px] text-ink-2">{String(s.result).slice(0, 600)}</div>}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          )}
+        </Dialog>
+      )}
       <Confirm
         open={!!deleteId}
         title={t("Supprimer cette conversation ?")}

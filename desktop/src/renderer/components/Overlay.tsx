@@ -71,8 +71,8 @@ export function Dialog({ open, onClose, title, children, footer, width = 480, la
   if (!open) return null;
   const id = labelledBy ?? "dlg-title";
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-6" onMouseDown={(e) => e.target === e.currentTarget && dismissable && onClose()}>
-      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={id} className="glass-strong flex max-h-[calc(100vh-48px)] w-full flex-col rounded-lg" style={{ maxWidth: width }}>
+    <div className="overlay-enter fixed inset-0 z-50 flex items-center justify-center bg-scrim p-6 backdrop-blur-[3px]" onMouseDown={(e) => e.target === e.currentTarget && dismissable && onClose()}>
+      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={id} className="dialog-enter glass-strong flex max-h-[calc(100vh-48px)] w-full flex-col rounded-[22px]" style={{ maxWidth: width }}>
         <div className="flex items-start justify-between gap-4 px-6 pt-5">
           <h2 id={id} className="text-lg font-semibold text-ink">
             {title}

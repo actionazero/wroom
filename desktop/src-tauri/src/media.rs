@@ -701,8 +701,53 @@ pub async fn replace_video_audio(
     Ok(())
 }
 
+/// Generates a resized WebP thumbnail (max edge `max_px`) and caches it at `dest`. Returns the
+/// encoded bytes when the thumbnail was produced (or already existed on disk).
+pub fn ensure_image_thumb(src: &Path, dest: &Path, max_px: u32) -> Option<Vec<u8>> {
+    if let Ok(bytes) = std::fs::read(dest) {
+        if !bytes.is_empty() {
+            return Some(bytes);
+        }
+    }
+    if !src.is_file() {
+        return None;
+    }
+    let img = image::open(src).ok()?;
+    let (w, h) = (img.width(), img.height());
+    let max_px = max_px.clamp(64, 2048);
+    let thumb = if w > max_px || h > max_px {
+        img.thumbnail(max_px, max_px)
+    } else {
+        img
+    };
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut out = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut out);
+    if thumb
+        .write_to(&mut cursor, image::ImageFormat::WebP)
+        .is_err()
+    {
+        return None;
+    }
+    let _ = std::fs::write(dest, &out);
+    Some(out)
+}
+
 /// Burns an SRT subtitle file into a video (libx264 re-encode, original audio kept).
 pub async fn burn_subtitles(video: &Path, srt: &Path, out: &Path) -> Result<(), String> {
+    burn_subtitles_styled(video, srt, out, 20, "bottom").await
+}
+
+/// Burns subtitles with a configurable font size and vertical alignment (bottom/center/top).
+pub async fn burn_subtitles_styled(
+    video: &Path,
+    srt: &Path,
+    out: &Path,
+    font_size: u32,
+    position: &str,
+) -> Result<(), String> {
     if !video.is_file() {
         return Err("Vidéo introuvable.".into());
     }
@@ -717,8 +762,14 @@ pub async fn burn_subtitles(video: &Path, srt: &Path, out: &Path) -> Result<(), 
         .replace('\\', "/")
         .replace(':', "\\:")
         .replace('\'', "\\'");
+    let alignment = match position {
+        "top" => 8,
+        "center" | "middle" => 5,
+        _ => 2,
+    };
+    let size = font_size.clamp(10, 96);
     let vf = format!(
-        "subtitles='{escaped}':force_style='FontName=DejaVu Sans,FontSize=20,Outline=1,Shadow=0'"
+        "subtitles='{escaped}':force_style='FontName=DejaVu Sans,FontSize={size},Outline=1,Shadow=0,Alignment={alignment}'"
     );
     let args: Vec<String> = vec![
         "-y".into(),
@@ -1085,5 +1136,24 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0)
+    }
+    #[test]
+    fn image_thumbnail_is_resized_and_cached_as_webp() {
+        let base = std::env::temp_dir().join(format!("wroom-thumb-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("big.png");
+        let img =
+            image::RgbaImage::from_fn(1200, 600, |x, y| image::Rgba([x as u8, y as u8, 120, 255]));
+        img.save(&src).unwrap();
+        let dest = base.join("thumb.webp");
+        let bytes = ensure_image_thumb(&src, &dest, 400).expect("miniature");
+        assert!(!bytes.is_empty());
+        assert!(dest.is_file());
+        let (w, h) = image::image_dimensions(&dest).unwrap();
+        assert!(w <= 400 && h <= 400);
+        assert_eq!((w, h), (400, 200));
+        let cached = ensure_image_thumb(&src, &dest, 400).unwrap();
+        assert_eq!(cached, bytes);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1486,6 +1486,25 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         Ok(rows.filter_map(|x| x.ok()).collect())
     }
 
+    pub fn audit_list_for_run(&self, run_id: &str, limit: i64) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT id,ts,run_id,session_id,kind,tool,arguments,decision,status,result,duration_ms FROM audit WHERE run_id=?1 ORDER BY id ASC LIMIT ?2")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![run_id, limit.clamp(1, 500)], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "runId": r.get::<_, Option<String>>(2)?,
+                    "sessionId": r.get::<_, Option<String>>(3)?, "kind": r.get::<_, String>(4)?,
+                    "tool": r.get::<_, Option<String>>(5)?, "arguments": r.get::<_, Option<String>>(6)?.map(parse).unwrap_or(Value::Null),
+                    "decision": r.get::<_, Option<String>>(7)?, "status": r.get::<_, String>(8)?,
+                    "result": r.get::<_, Option<String>>(9)?, "durationMs": r.get::<_, Option<i64>>(10)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|x| x.ok()).collect())
+    }
+
     pub fn audit_delete(&self, id: i64) -> Result<bool, String> {
         let conn = self.conn()?;
         let n = conn
