@@ -275,9 +275,51 @@ pub async fn detect_models(p: &Provider) -> Result<Value, String> {
             .unwrap_or_else(|_| short(&text, 160));
         return Err(format!("Erreur {} : {}", status, msg));
     }
-    let v: Value = serde_json::from_str(&text)
+    let mut v: Value = serde_json::from_str(&text)
         .map_err(|e| format!("Réponse /models invalide : {}", short(&e.to_string(), 120)))?;
+    if p.kind == "openrouter" {
+        // Les modèles image et vidéo OpenRouter vivent sur des catalogues séparés
+        // (/images/models et /videos/models) : on les fusionne pour les rendre sélectionnables.
+        let mut data = v
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for (path, kind) in [("/images/models", "image"), ("/videos/models", "video")] {
+            if let Ok(resp) = http_timeout(15)
+                .get(format!("{base}{path}"))
+                .bearer_auth(&p.api_key)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(media) = resp.json::<Value>().await {
+                        append_media_catalog(&mut data, &media, kind);
+                    }
+                }
+            }
+        }
+        v = json!({"data": data});
+    }
     Ok(parse_catalog(&p.kind, &v))
+}
+
+fn append_media_catalog(data: &mut Vec<Value>, payload: &Value, kind: &str) {
+    let Some(arr) = payload.get("data").and_then(|d| d.as_array()) else {
+        return;
+    };
+    for item in arr {
+        let Some(id) = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        data.push(json!({"id": id, "architecture": {"output_modalities": [kind]}}));
+    }
 }
 
 fn model_available(kind: &str, names: &[String], wanted: &str) -> bool {
@@ -496,7 +538,122 @@ fn decode_data_url(url: &str) -> Option<(Vec<u8>, String)> {
     None
 }
 
-pub async fn generate_image(
+enum ImagesApiImage {
+    Bytes(Vec<u8>),
+    Url(String),
+}
+
+fn parse_images_api_response(v: &Value) -> Result<ImagesApiImage, String> {
+    let first = v
+        .pointer("/data/0")
+        .filter(|x| x.is_object())
+        .ok_or("aucune image reçue")?;
+    if let Some(b64) = first
+        .get("b64_json")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some((bytes, _)) = decode_data_url(b64) {
+            return Ok(ImagesApiImage::Bytes(bytes));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| "image base64 invalide")?;
+        if bytes.is_empty() {
+            return Err("image vide".into());
+        }
+        return Ok(ImagesApiImage::Bytes(bytes));
+    }
+    if let Some(url) = first
+        .get("url")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(ImagesApiImage::Url(url.to_string()));
+    }
+    Err("aucune image reçue".into())
+}
+
+fn image_data_url(mime: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{};base64,{}",
+        mime,
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+async fn download_image_url(url: &str) -> Result<Vec<u8>, String> {
+    if let Some((bytes, _mime)) = decode_data_url(url) {
+        return Ok(bytes);
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let r = http_timeout(120).get(url).send().await.map_err(|e| {
+            format!(
+                "Téléchargement de l'image impossible : {}",
+                short(&e.to_string(), 140)
+            )
+        })?;
+        if !r.status().is_success() {
+            return Err(format!(
+                "Téléchargement de l'image impossible ({})",
+                r.status().as_u16()
+            ));
+        }
+        let b = r.bytes().await.map_err(|e| {
+            format!(
+                "Téléchargement de l'image impossible : {}",
+                short(&e.to_string(), 140)
+            )
+        })?;
+        return Ok(b.to_vec());
+    }
+    Err("Format d'image inconnu".into())
+}
+
+/// Appelle l'API Images unifiée d'OpenRouter (`POST /images`) : indispensable pour les modèles
+/// image-only (ex. `meta/muse-image-2`) refusés sur `/chat/completions`.
+async fn generate_image_openrouter_images(
+    p: &Provider,
+    prompt: &str,
+    refs: &[(String, Vec<u8>)],
+) -> Result<Vec<u8>, String> {
+    let url = format!("{}/images", norm_base(&p.base_url));
+    let mut body = json!({"model": p.image_model, "prompt": prompt});
+    if !refs.is_empty() {
+        let references: Vec<Value> = refs
+            .iter()
+            .map(|(mime, bytes)| {
+                json!({"type": "image_url", "image_url": {"url": image_data_url(mime, bytes)}})
+            })
+            .collect();
+        body["input_references"] = json!(references);
+    }
+    let resp = http_timeout(300)
+        .post(&url)
+        .bearer_auth(&p.api_key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("{} : {}", p.label, short(&e.to_string(), 160)))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&text)
+            .map(|v| err_text(&v))
+            .unwrap_or_else(|_| short(&text, 200));
+        return Err(format!("{} ({}) : {}", p.label, status.as_u16(), msg));
+    }
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} : réponse invalide ({})", p.label, e))?;
+    match parse_images_api_response(&v).map_err(|e| format!("{} : {}", p.label, e))? {
+        ImagesApiImage::Bytes(bytes) => Ok(bytes),
+        ImagesApiImage::Url(url) => download_image_url(&url).await,
+    }
+}
+
+async fn generate_image_chat(
     p: &Provider,
     prompt: &str,
     refs: &[(String, Vec<u8>)],
@@ -507,8 +664,9 @@ pub async fn generate_image(
     } else {
         let mut parts = vec![json!({"type": "text", "text": prompt})];
         for (mime, bytes) in refs {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-            parts.push(json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", mime, b64)}}));
+            parts.push(
+                json!({"type": "image_url", "image_url": {"url": image_data_url(mime, bytes)}}),
+            );
         }
         Value::Array(parts)
     };
@@ -568,31 +726,30 @@ pub async fn generate_image(
             )
         ));
     };
-    if let Some((bytes, _mime)) = decode_data_url(first) {
-        return Ok(bytes);
+    download_image_url(first).await
+}
+
+/// Génère une image : API Images unifiée pour OpenRouter (avec repli `/chat/completions` pour
+/// les modèles qui n'exposent que cette voie), chat/completions classique sinon.
+pub async fn generate_image(
+    p: &Provider,
+    prompt: &str,
+    refs: &[(String, Vec<u8>)],
+) -> Result<Vec<u8>, String> {
+    if p.kind == "openrouter" {
+        return match generate_image_openrouter_images(p, prompt, refs).await {
+            Ok(bytes) => Ok(bytes),
+            Err(images_err) => match generate_image_chat(p, prompt, refs).await {
+                Ok(bytes) => Ok(bytes),
+                Err(chat_err) => Err(format!(
+                    "{} | {}",
+                    short(&images_err, 220),
+                    short(&chat_err, 220)
+                )),
+            },
+        };
     }
-    if first.starts_with("http://") || first.starts_with("https://") {
-        let r = http_timeout(120).get(first).send().await.map_err(|e| {
-            format!(
-                "Téléchargement de l'image impossible : {}",
-                short(&e.to_string(), 140)
-            )
-        })?;
-        if !r.status().is_success() {
-            return Err(format!(
-                "Téléchargement de l'image impossible ({})",
-                r.status().as_u16()
-            ));
-        }
-        let b = r.bytes().await.map_err(|e| {
-            format!(
-                "Téléchargement de l'image impossible : {}",
-                short(&e.to_string(), 140)
-            )
-        })?;
-        return Ok(b.to_vec());
-    }
-    Err("Format d'image inconnu".into())
+    generate_image_chat(p, prompt, refs).await
 }
 
 // ---------------------------------------------------------------- video
@@ -1731,6 +1888,62 @@ mod tests {
         assert_eq!(bytes, b"hello");
         assert_eq!(mime, "image/png");
         assert!(decode_data_url("https://example.com/x.png").is_none());
+    }
+
+    #[test]
+    fn images_api_response_parses_b64_and_url() {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(b"png-bytes");
+        let raw = json!({"data": [{"b64_json": b64}]});
+        match parse_images_api_response(&raw).unwrap() {
+            ImagesApiImage::Bytes(bytes) => assert_eq!(bytes, b"png-bytes"),
+            ImagesApiImage::Url(_) => panic!("bytes attendus"),
+        }
+        let data_url = json!({"data": [{"b64_json": "data:image/png;base64,aGVsbG8="}]});
+        match parse_images_api_response(&data_url).unwrap() {
+            ImagesApiImage::Bytes(bytes) => assert_eq!(bytes, b"hello"),
+            ImagesApiImage::Url(_) => panic!("bytes attendus"),
+        }
+        let remote = json!({"data": [{"url": "https://example.com/x.png"}]});
+        match parse_images_api_response(&remote).unwrap() {
+            ImagesApiImage::Url(url) => assert_eq!(url, "https://example.com/x.png"),
+            ImagesApiImage::Bytes(_) => panic!("URL attendue"),
+        }
+        assert!(parse_images_api_response(&json!({"data": []})).is_err());
+        assert!(parse_images_api_response(&json!({"data": [{"b64_json": "%%%"}]})).is_err());
+    }
+
+    #[test]
+    fn media_catalogs_merge_image_and_video_models() {
+        let mut data = vec![json!({
+            "id": "google/gemini-3.5-flash-lite",
+            "architecture": {"output_modalities": ["text"]}
+        })];
+        append_media_catalog(
+            &mut data,
+            &json!({"data": [{"id": "meta/muse-image-2"}]}),
+            "image",
+        );
+        append_media_catalog(
+            &mut data,
+            &json!({"data": [{"id": "meta/muse-video-2"}]}),
+            "video",
+        );
+        let cat = parse_catalog("openrouter", &json!({"data": data}));
+        let list = |key: &str| -> Vec<String> {
+            cat[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        };
+        assert!(list("image").iter().any(|m| m == "meta/muse-image-2"));
+        assert!(list("video").iter().any(|m| m == "meta/muse-video-2"));
+        assert!(!list("chat").iter().any(|m| m == "meta/muse-image-2"));
+        assert!(!list("chat").iter().any(|m| m == "meta/muse-video-2"));
+        assert!(list("chat")
+            .iter()
+            .any(|m| m == "google/gemini-3.5-flash-lite"));
     }
     #[test]
     fn model_catalog_classifies_chat_image_and_video() {
