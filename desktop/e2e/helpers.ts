@@ -114,6 +114,7 @@ const AGENT_SETTINGS = {
   egressProxyRunning: true,
   assistantName: "Wroom",
   assistantPersonality: "",
+  userLocation: "",
   notifyPush: true,
   notifyTelegram: false,
   notifyWhatsapp: false,

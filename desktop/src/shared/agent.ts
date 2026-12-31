@@ -254,6 +254,8 @@ export interface AgentSettings {
   egressProxyRunning: boolean;
   assistantName: string;
   assistantPersonality: string;
+  /** Ville / quartier pour les recherches locales (vide = détection IP automatique). */
+  userLocation: string;
   notifyPush: boolean;
   notifyTelegram: boolean;
   notifyWhatsapp: boolean;

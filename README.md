@@ -1,4 +1,4 @@
-# Wroom 0.38.0
+# Wroom 0.39.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Lot 0.39.0** : assistant local — demandes « près de moi » (« j'ai faim », restaurant, café, pharmacie…) : position configurable dans Réglages agent (ou détection IP automatique au premier besoin), outil `places_search` (OpenStreetMap) pour l'Agent, et injection automatique de vrais lieux autour de la position dans Discuter/Auto (adresse, distance, horaires, téléphone, site, lien carte) ; les notes/avis non fournis par OpenStreetMap ne sont jamais inventés.
 - **Lot 0.38.0** : mode **Auto** dans le composeur Wroom — un seul champ pour une question, une image ou une vidéo : Wroom détecte l'intention (mots-clés + pièces jointes) et route vers la discussion (avec le modèle choisi) ou la génération Muse Image 2 / Muse Video 2, en conservant les références image et le suffixe personnage/style.
 - **Lot 0.37.0** : agent — **sélection dynamique des outils** selon l'objectif (prompt allégé, latence et coût réduits ; les outils essentiels restent toujours inclus, un objectif long garde tous les outils) ; chat — bouton **Régénérer** qui relance la même question avec le même fournisseur/modèle et les mêmes pièces jointes dans une nouvelle conversation.
 - **Lot 0.36.0** : fiabilité et réactivité — **streaming temps réel du mode Discuter** (SSE OpenAI-compatible + NDJSON Ollama) avec affichage de la réponse en cours dans la carte et du **modèle réellement utilisé** ; **test réel des fournisseurs** (ping sur `/chat/completions` ou `/api/chat` en plus du catalogue `/models`) pour détecter un fournisseur dont l'inférence est muette (ex. Deploy Portal) ; le choix de modèle est conservé lors de « recréer ».
@@ -168,9 +169,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.38.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.38.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.38.0-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.39.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.39.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.39.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

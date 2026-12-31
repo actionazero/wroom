@@ -1568,7 +1568,7 @@ async fn process_video(
 async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<Provider>) {
     let result: Result<ProcessOutcome, String> = match job.kind.as_str() {
         "chat" => {
-            let messages = build_chat_messages(&app, &job).await;
+            let mut messages = build_chat_messages(&app, &job).await;
             if job.system_prompt.is_some() {
                 // Employee task: tool-enabled agent loop (tools, approvals, audit).
                 match crate::agent::run_employee_loop(&app, &job, &providers, &messages).await {
@@ -1579,6 +1579,14 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                     Err(e) => Err(e),
                 }
             } else {
+                // Demandes locales (« j'ai faim », « un café près de moi ») : injecte de vrais lieux
+                // OpenStreetMap autour de la position pour que Discuter/Auto réponde comme un agent.
+                let store = app.state::<AppState>().agent.clone();
+                if let Some(context) =
+                    crate::agent_tools::local_discovery_context(&store, &job.prompt).await
+                {
+                    messages.insert(0, json!({"role": "system", "content": context}));
+                }
                 let app_emit = app.clone();
                 let job_id = job.id.clone();
                 let on_delta = move |delta: &str| {

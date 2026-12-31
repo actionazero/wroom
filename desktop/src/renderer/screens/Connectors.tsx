@@ -1386,6 +1386,9 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Personnalité / style de l'assistant (optionnel)")} htmlFor="set-assistant-personality">
               <TextInput id="set-assistant-personality" value={draft.assistantPersonality} onChange={(e) => setDraft({ ...draft, assistantPersonality: e.target.value })} placeholder={t("Ex. direct, chaleureux, vouvoiement, réponses courtes…")} maxLength={1500} />
             </Field>
+            <Field label={t("Ma position (ville / quartier pour les recherches locales)")} htmlFor="set-user-location" hint={t("Utilisée pour « j'ai faim », « près de moi », etc. Vide = détection automatique approximative par IP au premier besoin.")}>
+              <TextInput id="set-user-location" value={draft.userLocation ?? ""} onChange={(e) => setDraft({ ...draft, userLocation: e.target.value })} placeholder={t("Ex. Rabat, Maroc")} maxLength={200} />
+            </Field>
             <div className="flex items-end gap-3">
               <div className="flex-1">
                 <div className="text-sm font-medium text-ink">{t("Notifications push PWA (Web Push)")}</div>

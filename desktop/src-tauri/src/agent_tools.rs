@@ -40,6 +40,7 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "memory_save"
         | "memory_search"
         | "local_search"
+        | "places_search"
         | "goal_list"
         | "goal_add"
         | "goal_update"
@@ -168,6 +169,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("memory_save", "Enregistrer une information en mémoire long terme.", json!({"text": {"type": "string"}, "tags": {"type": "string"}}), &["text"]),
         spec("memory_search", "Rechercher dans la mémoire long terme.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
         spec("local_search", "Recherche locale hybride (sans réseau) dans le workspace, la bibliothèque de médias, les souvenirs, les conversations, les espaces, les objectifs et les automatisations. À utiliser pour retrouver des fichiers, documents ou informations déjà présents dans Wroom.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
+        spec("places_search", "Rechercher de vrais lieux autour de la position de l'utilisateur (restaurants, cafés, boulangeries, pharmacies, supermarchés, hôtels, etc.) via OpenStreetMap : nom, adresse, distance, horaires, téléphone, site et lien carte. À utiliser pour « j'ai faim », « près de moi », « où manger », « bon restaurant », etc. Ne fournit pas de notes/avis : vérifier les horaires avec web_search si besoin.", json!({"query": {"type": "string", "description": "Type de lieu ou besoin, ex. restaurant, café, boulangerie, pharmacie, restaurant marocain, pizza"}, "location": {"type": "string", "description": "Ville/quartier facultatif (sinon position enregistrée ou détection IP)"}, "radius_m": {"type": "number", "description": "Rayon en mètres (défaut 1500, max 10000)"}, "limit": {"type": "number", "description": "Nombre de résultats (défaut 5, max 10)"}}), &["query"]),
         spec("goal_list", "Lister les objectifs suivis par l'utilisateur.", json!({}), &[]),
         spec("goal_add", "Créer un objectif avec jalons.", json!({"title": {"type": "string"}, "description": {"type": "string"}, "milestones": {"type": "array", "items": {"type": "string"}}}), &["title"]),
         spec("goal_update", "Mettre à jour la progression ou le statut d'un objectif.", json!({"id": {"type": "string"}, "progress": {"type": "number"}, "status": {"type": "string"}, "note": {"type": "string"}}), &["id"]),
@@ -1238,6 +1240,25 @@ pub fn execute<'a>(
                     .clamp(1, 30) as usize;
                 Ok(search_memories(ctx.store, ctx.providers, query, limit).await)
             }
+            "places_search" => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let query = if query.trim().is_empty() {
+                    "restaurant"
+                } else {
+                    query
+                };
+                let location = args.get("location").and_then(|v| v.as_str());
+                let radius = args
+                    .get("radius_m")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1500.0);
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(5)
+                    .clamp(1, 10) as usize;
+                places_search_query(ctx.store, query, location, radius, limit).await
+            }
             "local_search" => {
                 let query = args
                     .get("query")
@@ -1683,6 +1704,7 @@ pub fn select_tools_for_goal(defs: &[Value], goal: &str) -> Vec<Value> {
         "update_plan",
         "web_search",
         "web_fetch",
+        "places_search",
         "memory_save",
         "memory_search",
         "local_search",
@@ -1735,6 +1757,547 @@ pub fn select_tools_for_goal(defs: &[Value], goal: &str) -> Vec<Value> {
         return defs.to_vec();
     }
     out
+}
+
+// ---------------------------------------------------------------- local discovery (position + lieux)
+
+/// Détecte une demande de lieux autour de l'utilisateur (« j'ai faim », restaurant, café, etc.).
+pub fn looks_like_local_query(prompt: &str) -> bool {
+    let q = fold_text(prompt);
+    if q.is_empty() {
+        return false;
+    }
+    [
+        "faim",
+        "restaurant",
+        "resto",
+        "manger",
+        "ou manger",
+        "ou boire",
+        "dejeuner",
+        "diner",
+        "brunch",
+        "cafe",
+        "coffee",
+        "boulangerie",
+        "patisserie",
+        "pizzeria",
+        "pizza",
+        "pharmacie",
+        "supermarche",
+        "courses",
+        "epicerie",
+        "pres de moi",
+        "pres d ici",
+        "pres de ma position",
+        "autour de moi",
+        "dans le coin",
+        "bon endroit",
+        "bons endroits",
+        "bonne adresse",
+        "bonnes adresses",
+        "near me",
+        "nearby",
+        "coiffeur",
+        "garage",
+        "essence",
+        "cinema",
+        "medecin",
+        "docteur",
+        "dentiste",
+        "banque",
+        "hotel",
+    ]
+    .iter()
+    .any(|k| q.contains(k))
+}
+
+fn fold_places(input: &str) -> String {
+    fold_text(input)
+}
+
+fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const R: f64 = 6_371_000.0;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * R * a.sqrt().atan2((1.0 - a).sqrt())
+}
+
+fn places_osm_filter(query: &str) -> (&'static str, &'static str) {
+    let q = fold_places(query);
+    if q.contains("cafe") || q.contains("coffee") {
+        return ("amenity", "cafe");
+    }
+    if q.contains("boulangerie") || q.contains("pain") || q.contains("patisserie") {
+        return ("shop", "bakery|pastry");
+    }
+    if q.contains("pharmacie") {
+        return ("amenity", "pharmacy");
+    }
+    if q.contains("supermarche") || q.contains("courses") || q.contains("epicerie") {
+        return ("shop", "supermarket|convenience");
+    }
+    if q.contains("hotel") {
+        return ("tourism", "hotel|guest_house");
+    }
+    if q.contains("coiffeur") {
+        return ("shop", "hairdresser");
+    }
+    if q.contains("garage") {
+        return ("shop", "car_repair");
+    }
+    if q.contains("essence") || q.contains("station service") {
+        return ("amenity", "fuel");
+    }
+    if q.contains("cinema") {
+        return ("amenity", "cinema");
+    }
+    if q.contains("banque") || q.contains("distributeur") {
+        return ("amenity", "bank|atm");
+    }
+    if q.contains("dentiste") {
+        return ("amenity", "dentist");
+    }
+    if q.contains("medecin") || q.contains("docteur") {
+        return ("amenity", "doctors|clinic");
+    }
+    // Faim / restaurant / pizzeria / cuisine : restaurants, fast-foods et cafés.
+    ("amenity", "restaurant|fast_food|cafe|ice_cream")
+}
+
+fn place_tag<'a>(tags: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| tags.get(*k).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Transforme la réponse Overpass en liste de lieux triés par distance.
+pub fn extract_places_from_overpass(
+    payload: &Value,
+    lat: f64,
+    lon: f64,
+    query: &str,
+    limit: usize,
+) -> Vec<Value> {
+    const STOP: &[&str] = &[
+        "faim",
+        "manger",
+        "restaurant",
+        "restaurants",
+        "resto",
+        "cafe",
+        "coffee",
+        "boulangerie",
+        "pain",
+        "patisserie",
+        "pharmacie",
+        "supermarche",
+        "courses",
+        "epicerie",
+        "hotel",
+        "coiffeur",
+        "garage",
+        "essence",
+        "cinema",
+        "banque",
+        "medecin",
+        "docteur",
+        "dentiste",
+        "bon",
+        "bons",
+        "bonne",
+        "bonnes",
+        "meilleur",
+        "meilleurs",
+        "endroit",
+        "endroits",
+        "adresse",
+        "adresses",
+        "pres",
+        "moi",
+        "ma",
+        "mon",
+        "position",
+        "autour",
+        "coin",
+        "ville",
+        "quartier",
+        "ouvert",
+        "ouverte",
+        "maintenant",
+        "ce",
+        "soir",
+        "midi",
+        "pas",
+        "cher",
+        "chere",
+        "avec",
+        "sans",
+        "pour",
+        "dans",
+        "sur",
+        "les",
+        "des",
+        "une",
+        "un",
+        "de",
+        "du",
+        "la",
+        "le",
+        "et",
+        "a",
+        "au",
+        "aux",
+        "en",
+        "qui",
+        "que",
+        "quoi",
+        "ou",
+        "je",
+        "ai",
+        "veux",
+        "voudrais",
+        "peux",
+        "tu",
+        "me",
+        "trouver",
+        "trouve",
+        "donne",
+        "propose",
+        "suggere",
+        "cherche",
+        "near",
+        "me",
+        "nearby",
+        "good",
+        "best",
+        "places",
+        "place",
+        "food",
+        "eat",
+        "around",
+    ];
+    let q = fold_places(query);
+    let terms: Vec<String> = q
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 3 && !STOP.contains(w))
+        .map(String::from)
+        .collect();
+    let mut all: Vec<Value> = Vec::new();
+    let mut matched: Vec<Value> = Vec::new();
+    let Some(arr) = payload.get("elements").and_then(|e| e.as_array()) else {
+        return Vec::new();
+    };
+    for el in arr {
+        let Some(tags) = el.get("tags").and_then(|t| t.as_object()) else {
+            continue;
+        };
+        let Some(name) = place_tag(tags, &["name"]) else {
+            continue;
+        };
+        let el_lat = el
+            .get("lat")
+            .and_then(|v| v.as_f64())
+            .or_else(|| el.pointer("/center/lat").and_then(|v| v.as_f64()));
+        let el_lon = el
+            .get("lon")
+            .and_then(|v| v.as_f64())
+            .or_else(|| el.pointer("/center/lon").and_then(|v| v.as_f64()));
+        let (Some(el_lat), Some(el_lon)) = (el_lat, el_lon) else {
+            continue;
+        };
+        let dist = haversine_m(lat, lon, el_lat, el_lon);
+        let category = place_tag(tags, &["amenity", "shop", "tourism", "leisure", "office"]);
+        let cuisine = place_tag(tags, &["cuisine"]);
+        let street = place_tag(tags, &["addr:street"]);
+        let number = place_tag(tags, &["addr:housenumber"]);
+        let city = place_tag(
+            tags,
+            &["addr:city", "addr:town", "addr:village", "addr:suburb"],
+        );
+        let mut addr_parts: Vec<String> = Vec::new();
+        if let Some(num) = number {
+            if let Some(st) = street {
+                addr_parts.push(format!("{num} {st}"));
+            } else {
+                addr_parts.push(num.to_string());
+            }
+        } else if let Some(st) = street {
+            addr_parts.push(st.to_string());
+        }
+        if let Some(c) = city {
+            addr_parts.push(c.to_string());
+        }
+        let address = place_tag(tags, &["addr:full"])
+            .map(String::from)
+            .unwrap_or_else(|| addr_parts.join(", "));
+        let map_url = format!(
+            "https://www.openstreetmap.org/?mlat={el_lat:.6}&mlon={el_lon:.6}#map=18/{el_lat:.5}/{el_lon:.5}"
+        );
+        let item = json!({
+            "name": name,
+            "category": category,
+            "cuisine": cuisine,
+            "address": address,
+            "lat": el_lat,
+            "lon": el_lon,
+            "distanceM": dist.round() as i64,
+            "openingHours": place_tag(tags, &["opening_hours"]),
+            "phone": place_tag(tags, &["phone", "contact:phone"]),
+            "website": place_tag(tags, &["website", "contact:website"]),
+            "takeaway": place_tag(tags, &["takeaway"]),
+            "outdoorSeating": place_tag(tags, &["outdoor_seating"]),
+            "wheelchair": place_tag(tags, &["wheelchair"]),
+            "mapUrl": map_url,
+        });
+        let hay = fold_places(&format!(
+            "{} {} {} {}",
+            name,
+            cuisine.unwrap_or(""),
+            category.unwrap_or(""),
+            place_tag(tags, &["description"]).unwrap_or("")
+        ));
+        let hit = terms.iter().any(|t| {
+            let stem: String = t.chars().take(4).collect();
+            hay.contains(&stem)
+        });
+        if terms.is_empty() || hit {
+            matched.push(item.clone());
+        }
+        all.push(item);
+    }
+    let mut list = if matched.is_empty() { all } else { matched };
+    list.sort_by_key(|v| v["distanceM"].as_i64().unwrap_or(i64::MAX));
+    list.truncate(limit.clamp(1, 10));
+    list
+}
+
+fn value_as_f64(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+}
+
+async fn geocode_place(store: &AgentStore, query: &str) -> Result<(String, f64, f64), String> {
+    let allow_private = crate::net_guard::allow_private(store);
+    let client = crate::net_guard::client(15, allow_private);
+    let resp = client
+        .get("https://nominatim.openstreetmap.org/search")
+        .header("Accept-Language", "fr")
+        .query(&[("format", "json"), ("limit", "1"), ("q", query)])
+        .send()
+        .await
+        .map_err(|e| format!("Géocodage indisponible ({e})"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Géocodage HTTP {}", resp.status().as_u16()));
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Géocodage invalide ({e})"))?;
+    let first = v
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or_else(|| format!("Lieu introuvable : {query}"))?;
+    let lat = value_as_f64(&first["lat"]).ok_or("Latitude introuvable")?;
+    let lon = value_as_f64(&first["lon"]).ok_or("Longitude introuvable")?;
+    let label = first["display_name"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| query.to_string());
+    Ok((label, lat, lon))
+}
+
+async fn ip_geolocate(store: &AgentStore) -> Result<(String, f64, f64), String> {
+    let allow_private = crate::net_guard::allow_private(store);
+    let client = crate::net_guard::client(10, allow_private);
+    for url in ["https://ipwho.is/", "https://ipapi.co/json/"] {
+        let Ok(resp) = client.get(url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(v) = resp.json::<Value>().await else {
+            continue;
+        };
+        let lat = value_as_f64(&v["latitude"]).or_else(|| value_as_f64(&v["lat"]));
+        let lon = value_as_f64(&v["longitude"]).or_else(|| value_as_f64(&v["lon"]));
+        let city = v["city"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let country = v["country"]
+            .as_str()
+            .or_else(|| v["country_name"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(city), Some(lat), Some(lon)) = (city, lat, lon) {
+            let label = match country {
+                Some(c) if !c.eq_ignore_ascii_case(city) => format!("{city}, {c}"),
+                _ => city.to_string(),
+            };
+            return Ok((label, lat, lon));
+        }
+    }
+    Err("géolocalisation IP indisponible".into())
+}
+
+/// Position de l'utilisateur : lieu explicite > position enregistrée (réglage) > géolocalisation IP
+/// approximative (mise en cache dans le kv). Une ville saisie sans coordonnées est géocodée.
+async fn resolve_user_location(
+    store: &AgentStore,
+    explicit: Option<&str>,
+) -> Result<(String, f64, f64, String), String> {
+    if let Some(loc) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let (label, lat, lon) = geocode_place(store, loc).await?;
+        return Ok((label, lat, lon, "explicit".into()));
+    }
+    let configured = store.kv_get("userLocation").unwrap_or_default();
+    let cached_lat = store
+        .kv_get("userLat")
+        .and_then(|s| s.trim().parse::<f64>().ok());
+    let cached_lon = store
+        .kv_get("userLon")
+        .and_then(|s| s.trim().parse::<f64>().ok());
+    if !configured.trim().is_empty() {
+        if let (Some(lat), Some(lon)) = (cached_lat, cached_lon) {
+            let source = store
+                .kv_get("userLocationSource")
+                .unwrap_or_else(|| "manual".into());
+            return Ok((configured, lat, lon, source));
+        }
+        let (label, lat, lon) = geocode_place(store, configured.trim()).await?;
+        let _ = store.kv_set("userLat", &format!("{lat:.6}"));
+        let _ = store.kv_set("userLon", &format!("{lon:.6}"));
+        let _ = store.kv_set("userLocationSource", "manual");
+        return Ok((label, lat, lon, "manual".into()));
+    }
+    let (label, lat, lon) = ip_geolocate(store).await?;
+    let _ = store.kv_set("userLocation", &label);
+    let _ = store.kv_set("userLat", &format!("{lat:.6}"));
+    let _ = store.kv_set("userLon", &format!("{lon:.6}"));
+    let _ = store.kv_set("userLocationSource", "ip");
+    Ok((label, lat, lon, "ip".into()))
+}
+
+pub async fn places_search_query(
+    store: &AgentStore,
+    query: &str,
+    location: Option<&str>,
+    radius_m: f64,
+    limit: usize,
+) -> Result<Value, String> {
+    let (label, lat, lon, source) = resolve_user_location(store, location).await?;
+    let radius = radius_m.clamp(200.0, 10_000.0);
+    let limit = limit.clamp(1, 10);
+    let (key, regex) = places_osm_filter(query);
+    let fetch = (limit * 8).clamp(30, 80);
+    let ql = format!(
+        "[out:json][timeout:20];nwr[\"{key}\"~\"^({regex})$\"](around:{},{lat:.6},{lon:.6});out center tags {fetch};",
+        radius.round()
+    );
+    let allow_private = crate::net_guard::allow_private(store);
+    let client = crate::net_guard::client(25, allow_private);
+    let mut last_err = String::new();
+    for url in [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+    ] {
+        match client
+            .post(url)
+            .header("Accept", "application/json")
+            .form(&[("data", ql.as_str())])
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(payload) => {
+                    let items = extract_places_from_overpass(&payload, lat, lon, query, limit);
+                    return Ok(json!({
+                        "location": {"label": label, "lat": lat, "lon": lon, "source": source},
+                        "query": query,
+                        "radiusM": radius.round() as i64,
+                        "count": items.len(),
+                        "items": items,
+                        "notice": "Données OpenStreetMap : pas de notes/avis, horaires et fermetures à vérifier avant de se déplacer."
+                    }));
+                }
+                Err(e) => last_err = format!("réponse Overpass invalide ({e})"),
+            },
+            Ok(resp) => last_err = format!("Overpass HTTP {}", resp.status().as_u16()),
+            Err(e) => last_err = format!("Overpass indisponible ({e})"),
+        }
+    }
+    Err(format!("Recherche de lieux indisponible : {last_err}"))
+}
+
+/// Contexte local injecté automatiquement dans une question de chat (« j'ai faim ») pour que le
+/// mode Discuter / Auto réponde avec de vrais lieux autour de l'utilisateur, comme un agent.
+pub async fn local_discovery_context(store: &AgentStore, prompt: &str) -> Option<String> {
+    if !looks_like_local_query(prompt) {
+        return None;
+    }
+    match places_search_query(store, prompt, None, 1500.0, 5).await {
+        Ok(v) => {
+            let loc = v["location"]["label"].as_str().unwrap_or("votre position");
+            let source = v["location"]["source"].as_str().unwrap_or("manual");
+            let source_label = if source == "ip" {
+                "position estimée par IP"
+            } else {
+                "position enregistrée"
+            };
+            let items = v["items"].as_array().cloned().unwrap_or_default();
+            if items.is_empty() {
+                return Some(format!(
+                    "[Recherche locale automatique] Aucun lieu trouvé autour de {loc} ({source_label}) dans OpenStreetMap. Demande à l'utilisateur de préciser sa ville/quartier ou le type de lieu ; n'invente aucune adresse."
+                ));
+            }
+            let mut out = format!(
+                "Résultats locaux automatiques (OpenStreetMap, autour de {loc} — {source_label}) :\n"
+            );
+            for (i, it) in items.iter().enumerate() {
+                let name = it["name"].as_str().unwrap_or("");
+                let cat = it["category"].as_str().unwrap_or("");
+                let cuisine = it["cuisine"].as_str().unwrap_or("");
+                let addr = it["address"].as_str().unwrap_or("");
+                let dist = it["distanceM"].as_i64().unwrap_or(0);
+                let hours = it["openingHours"].as_str().unwrap_or("");
+                let phone = it["phone"].as_str().unwrap_or("");
+                let site = it["website"].as_str().unwrap_or("");
+                let map = it["mapUrl"].as_str().unwrap_or("");
+                let mut details: Vec<String> = Vec::new();
+                if !cat.is_empty() {
+                    details.push(cat.to_string());
+                }
+                if !cuisine.is_empty() {
+                    details.push(format!("cuisine: {cuisine}"));
+                }
+                if !addr.is_empty() {
+                    details.push(addr.to_string());
+                }
+                details.push(format!("{dist} m"));
+                if !hours.is_empty() {
+                    details.push(format!("horaires: {hours}"));
+                }
+                if !phone.is_empty() {
+                    details.push(format!("tél: {phone}"));
+                }
+                if !site.is_empty() {
+                    details.push(format!("site: {site}"));
+                }
+                if !map.is_empty() {
+                    details.push(format!("carte: {map}"));
+                }
+                out.push_str(&format!("{}. {name} — {}\n", i + 1, details.join(" | ")));
+            }
+            out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, horaires, lien carte). Cite OpenStreetMap et précise que les notes/avis ne sont pas fournis et que les horaires doivent être vérifiés. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
+            Some(out)
+        }
+        Err(e) => Some(format!(
+            "[Recherche locale automatique] Impossible d'obtenir la position ou les lieux : {e}. Demande à l'utilisateur sa ville ou son quartier avant de proposer des adresses ; n'invente aucun lieu."
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -1815,5 +2378,33 @@ mod tests {
 
         let long = "mot ".repeat(200);
         assert_eq!(select_tools_for_goal(&defs, &long).len(), defs.len());
+    }
+
+    #[test]
+    fn local_places_query_and_overpass_parsing() {
+        assert!(looks_like_local_query("j'ai faim"));
+        assert!(looks_like_local_query("un bon restaurant près de moi"));
+        assert!(looks_like_local_query("où manger ce soir ?"));
+        assert!(!looks_like_local_query("Quelle est la capitale du Maroc ?"));
+        let payload = json!({"elements": [
+            {"type": "node", "lat": 33.9716, "lon": -6.8498, "tags": {"name": "Chez Ali", "amenity": "restaurant", "cuisine": "moroccan", "opening_hours": "Mo-Su 11:00-23:00", "addr:street": "Avenue Hassan II", "addr:housenumber": "12", "phone": "+212500000000"}},
+            {"type": "way", "center": {"lat": 33.9750, "lon": -6.8400}, "tags": {"name": "Café Central", "amenity": "cafe"}},
+            {"type": "node", "lat": 34.0, "lon": -6.85, "tags": {"name": "Sans categorie"}}
+        ]});
+        let items = extract_places_from_overpass(&payload, 33.9716, -6.8498, "restaurant", 5);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["name"], "Chez Ali");
+        assert!(items[0]["distanceM"].as_i64().unwrap() < 50);
+        assert!(items[0]["mapUrl"]
+            .as_str()
+            .unwrap()
+            .contains("openstreetmap.org"));
+        let pizza = json!({"elements": [
+            {"type": "node", "lat": 33.97, "lon": -6.85, "tags": {"name": "Pizza Roma", "amenity": "restaurant"}},
+            {"type": "node", "lat": 33.98, "lon": -6.85, "tags": {"name": "Chez Ali", "amenity": "restaurant"}}
+        ]});
+        let pi = extract_places_from_overpass(&pizza, 33.9716, -6.8498, "pizza", 5);
+        assert_eq!(pi.len(), 1);
+        assert_eq!(pi[0]["name"], "Pizza Roma");
     }
 }
