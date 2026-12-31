@@ -41,6 +41,9 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "memory_search"
         | "local_search"
         | "places_search"
+        | "reminder_create"
+        | "reminder_list"
+        | "reminder_delete"
         | "goal_list"
         | "goal_add"
         | "goal_update"
@@ -170,6 +173,9 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("memory_search", "Rechercher dans la mémoire long terme.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
         spec("local_search", "Recherche locale hybride (sans réseau) dans le workspace, la bibliothèque de médias, les souvenirs, les conversations, les espaces, les objectifs et les automatisations. À utiliser pour retrouver des fichiers, documents ou informations déjà présents dans Wroom.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
         spec("places_search", "Rechercher de vrais lieux autour de la position de l'utilisateur (restaurants, cafés, boulangeries, pharmacies, supermarchés, hôtels, etc.) via OpenStreetMap : nom, adresse, distance, horaires, téléphone, site et lien carte. À utiliser pour « j'ai faim », « près de moi », « où manger », « bon restaurant », etc. Ne fournit pas de notes/avis : vérifier les horaires avec web_search si besoin.", json!({"query": {"type": "string", "description": "Type de lieu ou besoin, ex. restaurant, café, boulangerie, pharmacie, restaurant marocain, pizza"}, "location": {"type": "string", "description": "Ville/quartier facultatif (sinon position enregistrée ou détection IP)"}, "radius_m": {"type": "number", "description": "Rayon en mètres (défaut 1500, max 10000)"}, "limit": {"type": "number", "description": "Nombre de résultats (défaut 5, max 10)"}}), &["query"]),
+        spec("reminder_create", "Créer un rappel naturel (« rappelle-moi de… »). Le champ when accepte : « demain à 10h », « dans 30 minutes », « ce soir à 20h30 », « lundi 9h », « 2026-12-31 18:00 ». Utiliser repeat pour daily/weekly, sinon once.", json!({"text": {"type": "string", "description": "Texte du rappel (quoi)"}, "when": {"type": "string", "description": "Quand, en langage naturel ou date ISO"}, "repeat": {"type": "string", "enum": ["once", "daily", "weekly"], "description": "Répétition (défaut once)"}}), &["text", "when"]),
+        spec("reminder_list", "Lister les rappels actifs (non déclenchés).", json!({}), &[]),
+        spec("reminder_delete", "Supprimer un rappel par son identifiant.", json!({"id": {"type": "string"}}), &["id"]),
         spec("goal_list", "Lister les objectifs suivis par l'utilisateur.", json!({}), &[]),
         spec("goal_add", "Créer un objectif avec jalons.", json!({"title": {"type": "string"}, "description": {"type": "string"}, "milestones": {"type": "array", "items": {"type": "string"}}}), &["title"]),
         spec("goal_update", "Mettre à jour la progression ou le statut d'un objectif.", json!({"id": {"type": "string"}, "progress": {"type": "number"}, "status": {"type": "string"}, "note": {"type": "string"}}), &["id"]),
@@ -1259,6 +1265,38 @@ pub fn execute<'a>(
                     .clamp(1, 10) as usize;
                 places_search_query(ctx.store, query, location, radius, limit).await
             }
+            "reminder_create" => {
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if text.is_empty() {
+                    return Err("Texte du rappel manquant.".into());
+                }
+                let when = args.get("when").and_then(|v| v.as_str()).unwrap_or("");
+                let repeat = args
+                    .get("repeat")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("once");
+                let (at, label) = parse_reminder_when(when, chrono::Local::now())?;
+                let reminder = ctx.store.reminder_add(text, at, repeat, None)?;
+                Ok(
+                    json!({"ok": true, "reminder": reminder, "message": format!("Rappel programmé pour {label} : {text}")}),
+                )
+            }
+            "reminder_list" => {
+                let items = ctx.store.reminders_list(true);
+                Ok(json!({"items": items, "count": items.len()}))
+            }
+            "reminder_delete" => {
+                let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if id.trim().is_empty() {
+                    return Err("Identifiant du rappel manquant.".into());
+                }
+                let deleted = ctx.store.reminder_delete(id.trim())?;
+                Ok(json!({"ok": deleted, "deleted": deleted}))
+            }
             "local_search" => {
                 let query = args
                     .get("query")
@@ -1705,6 +1743,9 @@ pub fn select_tools_for_goal(defs: &[Value], goal: &str) -> Vec<Value> {
         "web_search",
         "web_fetch",
         "places_search",
+        "reminder_create",
+        "reminder_list",
+        "reminder_delete",
         "memory_save",
         "memory_search",
         "local_search",
@@ -2300,6 +2341,211 @@ pub async fn local_discovery_context(store: &AgentStore, prompt: &str) -> Option
     }
 }
 
+// ---------------------------------------------------------------- rappels en langage naturel
+
+fn parse_time_of_day(s: &str) -> Option<(u32, u32)> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let h_txt: String = chars[start..i].iter().collect();
+            let h: u32 = h_txt.parse().ok()?;
+            let mut m = 0u32;
+            if i < chars.len() && (chars[i] == ':' || chars[i] == 'h') {
+                i += 1;
+                let ms = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i > ms && i - ms <= 2 {
+                    m = chars[ms..i].iter().collect::<String>().parse().ok()?;
+                }
+            } else if start > 0 && chars[start - 1].is_ascii_digit() {
+                continue;
+            }
+            if h <= 23 && m <= 59 {
+                return Some((h, m));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Analyse une date/heure naturelle en français (« demain à 10h », « dans 30 minutes »,
+/// « ce soir à 20h30 », « lundi 9h », « 2026-12-31 18:00 ») et retourne (timestamp ms, libellé).
+pub fn parse_reminder_when(
+    input: &str,
+    now: chrono::DateTime<chrono::Local>,
+) -> Result<(i64, String), String> {
+    use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike};
+    let raw = input.trim();
+    if raw.is_empty() {
+        return Err("Date/heure du rappel manquante.".into());
+    }
+    // Formats explicites.
+    for fmt in [
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+        "%d/%m/%Y %H:%M",
+        "%d/%m/%Y %Hh%M",
+        "%d/%m/%Y %Hh",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(raw, fmt) {
+            if let Some(dt) = now.timezone().from_local_datetime(&ndt).earliest() {
+                if dt <= now {
+                    return Err("La date du rappel est déjà passée.".into());
+                }
+                return Ok((
+                    dt.timestamp_millis(),
+                    dt.format("%d/%m/%Y %H:%M").to_string(),
+                ));
+            }
+        }
+    }
+    for fmt in ["%Y-%m-%d", "%d/%m/%Y"] {
+        if let Ok(d) = NaiveDate::parse_from_str(raw, fmt) {
+            let ndt = d.and_hms_opt(9, 0, 0).unwrap();
+            if let Some(dt) = now.timezone().from_local_datetime(&ndt).earliest() {
+                if dt <= now {
+                    return Err("La date du rappel est déjà passée.".into());
+                }
+                return Ok((
+                    dt.timestamp_millis(),
+                    dt.format("%d/%m/%Y %H:%M").to_string(),
+                ));
+            }
+        }
+    }
+    let folded = fold_text(raw);
+    // « dans N minutes/heures/jours/semaines »
+    if let Some(rest) = folded.strip_prefix("dans ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if let Some(n) = parts.first().and_then(|p| p.parse::<i64>().ok()) {
+            let unit = parts.get(1).copied().unwrap_or("");
+            let dur = if unit.starts_with("seconde") {
+                Duration::seconds(n)
+            } else if unit.starts_with("minute") || unit == "min" {
+                Duration::minutes(n)
+            } else if unit.starts_with("heure") || unit == "h" {
+                Duration::hours(n)
+            } else if unit.starts_with("jour") {
+                Duration::days(n)
+            } else if unit.starts_with("semaine") {
+                Duration::weeks(n)
+            } else {
+                return Err(
+                    "Unité de durée non reconnue (minutes, heures, jours, semaines).".into(),
+                );
+            };
+            let dt = now + dur;
+            return Ok((
+                dt.timestamp_millis(),
+                dt.format("%d/%m/%Y %H:%M").to_string(),
+            ));
+        }
+    }
+    let day_offset = if folded.contains("apres demain") {
+        2
+    } else if folded.contains("demain") {
+        1
+    } else {
+        0
+    };
+    let mut date = now.date_naive() + Duration::days(day_offset);
+    let weekdays = [
+        ("lundi", 1u32),
+        ("mardi", 2),
+        ("mercredi", 3),
+        ("jeudi", 4),
+        ("vendredi", 5),
+        ("samedi", 6),
+        ("dimanche", 7),
+    ];
+    let weekday_target = weekdays
+        .iter()
+        .find(|(name, _)| folded.contains(name))
+        .map(|(_, n)| *n);
+    let explicit_time = parse_time_of_day(&folded);
+    let default_time = if folded.contains("ce soir") {
+        Some((20u32, 0u32))
+    } else if folded.contains("ce midi") {
+        Some((12, 0))
+    } else if folded.contains("apres midi") {
+        Some((15, 0))
+    } else if folded.contains("ce matin") {
+        Some((9, 0))
+    } else {
+        None
+    };
+    let time = explicit_time.or(default_time);
+    if let Some(target) = weekday_target {
+        let cur = now.weekday().number_from_monday() as i64;
+        let mut diff = (target as i64 + 7 - cur) % 7;
+        let (h, m) = time.unwrap_or((9, 0));
+        if diff == 0 {
+            let today_at = now.date_naive().and_hms_opt(h, m, 0).unwrap();
+            let passed = today_at <= now.naive_local();
+            if passed {
+                diff = 7;
+            }
+        }
+        date = now.date_naive() + Duration::days(diff);
+        let ndt = date.and_hms_opt(h, m, 0).unwrap();
+        let dt = now
+            .timezone()
+            .from_local_datetime(&ndt)
+            .earliest()
+            .ok_or("Date locale invalide.")?;
+        return Ok((
+            dt.timestamp_millis(),
+            dt.format("%d/%m/%Y %H:%M").to_string(),
+        ));
+    }
+    let has_explicit_date = day_offset > 0 || folded.contains("aujourd hui");
+    if time.is_none() && !has_explicit_date {
+        return Err(
+            "Date/heure non reconnue. Exemples : « demain à 10h », « dans 30 minutes », « ce soir à 20h30 », « lundi 9h », « 2026-12-31 18:00 »."
+                .into(),
+        );
+    }
+    let (h, m) = time.unwrap_or((9, 0));
+    let ndt = date.and_hms_opt(h, m, 0).unwrap();
+    let mut dt = now
+        .timezone()
+        .from_local_datetime(&ndt)
+        .earliest()
+        .ok_or("Date locale invalide.")?;
+    if dt <= now && !has_explicit_date {
+        if folded.contains("ce soir")
+            || folded.contains("ce midi")
+            || folded.contains("ce matin")
+            || folded.contains("apres midi")
+        {
+            return Err("L'heure indiquée est déjà passée aujourd'hui.".into());
+        }
+        let next = date + Duration::days(1);
+        let next_ndt = next.and_hms_opt(h, m, 0).unwrap();
+        dt = now
+            .timezone()
+            .from_local_datetime(&next_ndt)
+            .earliest()
+            .ok_or("Date locale invalide.")?;
+    } else if dt <= now {
+        return Err("La date du rappel est déjà passée.".into());
+    }
+    let _ = NaiveTime::from_hms_opt(h, m, 0);
+    Ok((
+        dt.timestamp_millis(),
+        dt.format("%d/%m/%Y %H:%M").to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2406,5 +2652,32 @@ mod tests {
         let pi = extract_places_from_overpass(&pizza, 33.9716, -6.8498, "pizza", 5);
         assert_eq!(pi.len(), 1);
         assert_eq!(pi[0]["name"], "Pizza Roma");
+    }
+
+    #[test]
+    fn parses_natural_french_reminder_dates() {
+        use chrono::{Datelike, TimeZone, Timelike};
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 31, 12, 0, 0)
+            .single()
+            .unwrap();
+        let (at, _) = parse_reminder_when("dans 5 minutes", now).unwrap();
+        let d = chrono::Local.timestamp_millis_opt(at).single().unwrap();
+        assert_eq!((d.hour(), d.minute()), (12, 5));
+        let (at, _) = parse_reminder_when("demain à 10h", now).unwrap();
+        let d = chrono::Local.timestamp_millis_opt(at).single().unwrap();
+        assert_eq!((d.day(), d.hour(), d.minute()), (1, 10, 0));
+        let (at, _) = parse_reminder_when("ce soir à 20h30", now).unwrap();
+        let d = chrono::Local.timestamp_millis_opt(at).single().unwrap();
+        assert_eq!((d.day(), d.hour(), d.minute()), (31, 20, 30));
+        // 31/12/2026 est un jeudi : « lundi 9h » => lundi 4 janvier 2027.
+        let (at, _) = parse_reminder_when("lundi 9h", now).unwrap();
+        let d = chrono::Local.timestamp_millis_opt(at).single().unwrap();
+        assert_eq!((d.month(), d.day(), d.hour()), (1, 4, 9));
+        let (at, _) = parse_reminder_when("2027-01-02 18:00", now).unwrap();
+        let d = chrono::Local.timestamp_millis_opt(at).single().unwrap();
+        assert_eq!((d.day(), d.hour()), (2, 18));
+        assert!(parse_reminder_when("bientôt", now).is_err());
+        assert!(parse_reminder_when("2020-01-01 10:00", now).is_err());
     }
 }

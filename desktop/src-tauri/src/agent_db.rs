@@ -472,6 +472,12 @@ CREATE TABLE IF NOT EXISTS workflows (
   last_run_at INTEGER, last_status TEXT, last_error TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reminders (
+  id TEXT PRIMARY KEY, text TEXT NOT NULL, remind_at INTEGER NOT NULL,
+  repeat TEXT NOT NULL DEFAULT 'once', session_id TEXT,
+  created_at INTEGER NOT NULL, fired_at INTEGER, next_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_at ON reminders(fired_at, remind_at);
 CREATE TABLE IF NOT EXISTS memories (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, text TEXT NOT NULL,
   tags TEXT NOT NULL DEFAULT '', embedding TEXT
@@ -1958,6 +1964,122 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
             .execute("DELETE FROM workflows WHERE id=?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------ reminders
+
+    fn reminder_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?,
+            "text": r.get::<_, String>(1)?,
+            "remindAt": r.get::<_, i64>(2)?,
+            "repeat": r.get::<_, String>(3)?,
+            "sessionId": r.get::<_, Option<String>>(4)?,
+            "createdAt": r.get::<_, i64>(5)?,
+            "firedAt": r.get::<_, Option<i64>>(6)?,
+            "nextAt": r.get::<_, Option<i64>>(7)?,
+        }))
+    }
+
+    pub fn reminder_add(
+        &self,
+        text: &str,
+        remind_at: i64,
+        repeat: &str,
+        session_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Texte du rappel vide.".into());
+        }
+        let repeat = match repeat {
+            "daily" | "weekly" => repeat,
+            _ => "once",
+        };
+        let id = format!("rem_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let now = now_ms();
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO reminders(id,text,remind_at,repeat,session_id,created_at,next_at) VALUES(?1,?2,?3,?4,?5,?6,?3)",
+            params![id, text, remind_at, repeat, session_id, now],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+        self.reminder_get(&id)
+            .ok_or_else(|| "Rappel introuvable.".into())
+    }
+
+    pub fn reminder_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row(
+            "SELECT id,text,remind_at,repeat,session_id,created_at,fired_at,next_at FROM reminders WHERE id=?1",
+            params![id],
+            Self::reminder_row,
+        )
+        .ok()
+    }
+
+    pub fn reminders_list(&self, all: bool) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let sql = if all {
+            "SELECT id,text,remind_at,repeat,session_id,created_at,fired_at,next_at FROM reminders WHERE fired_at IS NULL ORDER BY remind_at ASC LIMIT 100"
+        } else {
+            "SELECT id,text,remind_at,repeat,session_id,created_at,fired_at,next_at FROM reminders WHERE fired_at IS NULL ORDER BY remind_at ASC LIMIT 100"
+        };
+        let Ok(mut st) = conn.prepare(sql) else {
+            return Vec::new();
+        };
+        let _ = all;
+        st.query_map([], Self::reminder_row)
+            .map(|rows| rows.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn reminders_due(&self, now: i64) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut st) = conn.prepare(
+            "SELECT id,text,remind_at,repeat,session_id,created_at,fired_at,next_at FROM reminders WHERE fired_at IS NULL AND remind_at <= ?1 ORDER BY remind_at ASC LIMIT 20",
+        ) else {
+            return Vec::new();
+        };
+        st.query_map(params![now], Self::reminder_row)
+            .map(|rows| rows.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn reminder_mark_fired(
+        &self,
+        id: &str,
+        next_at: Option<i64>,
+        now: i64,
+    ) -> Result<(), String> {
+        let conn = self.conn()?;
+        if let Some(next) = next_at {
+            conn.execute(
+                "UPDATE reminders SET remind_at=?2, next_at=?2 WHERE id=?1 AND fired_at IS NULL",
+                params![id, next],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "UPDATE reminders SET fired_at=?2 WHERE id=?1 AND fired_at IS NULL",
+                params![id, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn reminder_delete(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute("DELETE FROM reminders WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
     }
 
     pub fn workflow_set_state(&self, id: &str, state: &Value) {

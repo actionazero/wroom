@@ -2748,6 +2748,52 @@ pub fn chat_needs_tools(prompt: &str) -> bool {
     true
 }
 
+/// Extrait des sources affichables (titre, URL) depuis le résultat d'un outil.
+fn collect_sources_from_tool(
+    name: &str,
+    args: &Value,
+    value: &Value,
+    out: &mut Vec<(String, String)>,
+) {
+    let push = |label: String, url: String, out: &mut Vec<(String, String)>| {
+        let url = url.trim().to_string();
+        let label = label.trim().to_string();
+        if !url.is_empty() && !out.iter().any(|(_, u)| u == &url) {
+            out.push((if label.is_empty() { url.clone() } else { label }, url));
+        }
+    };
+    match name {
+        "web_search" => {
+            if let Some(items) = value.get("items").and_then(|v| v.as_array()) {
+                for it in items.iter().take(5) {
+                    let title = it["title"].as_str().unwrap_or("").to_string();
+                    let url = it["url"].as_str().unwrap_or("").to_string();
+                    push(title, url, out);
+                }
+            }
+        }
+        "places_search" => {
+            if let Some(items) = value.get("items").and_then(|v| v.as_array()) {
+                for it in items.iter().take(5) {
+                    let label = format!(
+                        "{} ({})",
+                        it["name"].as_str().unwrap_or("Lieu"),
+                        it["address"].as_str().unwrap_or("OpenStreetMap")
+                    );
+                    let url = it["mapUrl"].as_str().unwrap_or("").to_string();
+                    push(label, url, out);
+                }
+            }
+        }
+        "web_fetch" | "browser_open" | "browser_new_tab" => {
+            if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
+                push(url.to_string(), url.to_string(), out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Boucle agentique pour le mode Discuter/Auto : outils réels, streaming des deltas, étapes
 /// visibles (`job.step`) et approbations comme l'Agent. Retourne (texte final, modèle utilisé).
 pub async fn run_chat_agent_loop(
@@ -2782,6 +2828,7 @@ pub async fn run_chat_agent_loop(
     let mut model = job.model.clone();
     let mut used_model = model.clone().unwrap_or_default();
     let audit_ref = format!("chat:{}", job.id);
+    let mut sources: Vec<(String, String)> = Vec::new();
     for _ in 0..max_steps {
         {
             let db = state.db.lock().await;
@@ -2806,9 +2853,16 @@ pub async fn run_chat_agent_loop(
         used_model = used;
         model = Some(used_model.clone());
         if reply.tool_calls.is_empty() {
-            let text = reply.content.trim().to_string();
+            let mut text = reply.content.trim().to_string();
             if text.is_empty() {
                 return Err("Le fournisseur a renvoyé une réponse vide.".into());
+            }
+            if !sources.is_empty() {
+                text.push_str("\n\n**Sources :**\n");
+                for (label, url) in &sources {
+                    let safe_label = label.replace('[', "(").replace(']', ")");
+                    text.push_str(&format!("- [{safe_label}]({url})\n"));
+                }
             }
             return Ok((text, used_model));
         }
@@ -2894,6 +2948,9 @@ pub async fn run_chat_agent_loop(
                     json!({"error": "Outil interrompu : délai dépassé (200 s)."}),
                 ),
             };
+            if ok {
+                collect_sources_from_tool(&call.name, &call.arguments, &value, &mut sources);
+            }
             let text = if ok {
                 value.to_string()
             } else {
@@ -3501,6 +3558,7 @@ pub fn spawn_scheduler(app: AppHandle) {
         loop {
             tick_maintenance(&app).await;
             tick_workflows(&app).await;
+            tick_reminders(&app).await;
             tick_spaces(&app).await;
             tick_telegram(&app).await;
             tick_heartbeat(&app).await;
@@ -3692,6 +3750,64 @@ async fn launch_workflow(
     }
     if let Err(e) = start_run(app, &input).await {
         store.workflow_mark_run(id, "error", Some(&e), None);
+    }
+}
+
+async fn tick_reminders(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let store = state.agent.clone();
+    let now = now_ms();
+    for rem in store.reminders_due(now) {
+        let id = rem["id"].as_str().unwrap_or("").to_string();
+        let text = rem["text"].as_str().unwrap_or("").to_string();
+        let repeat = rem["repeat"].as_str().unwrap_or("once");
+        let remind_at = rem["remindAt"].as_i64().unwrap_or(now);
+        let next = match repeat {
+            "daily" => {
+                let mut n = remind_at + 86_400_000;
+                while n <= now {
+                    n += 86_400_000;
+                }
+                Some(n)
+            }
+            "weekly" => {
+                let mut n = remind_at + 7 * 86_400_000;
+                while n <= now {
+                    n += 7 * 86_400_000;
+                }
+                Some(n)
+            }
+            _ => None,
+        };
+        if store.reminder_mark_fired(&id, next, now).is_err() {
+            continue;
+        }
+        let sid = match store
+            .kv_get("remindersSessionId")
+            .filter(|s| store.session_get(s).is_some())
+        {
+            Some(s) => s,
+            None => {
+                let s = store.session_create("Rappels", None).unwrap_or_default();
+                let _ = store.kv_set("remindersSessionId", &s);
+                s
+            }
+        };
+        if !sid.is_empty() {
+            let content = format!("⏰ Rappel : {text}");
+            let _ = store.message_add(&sid, None, "assistant", &content, None, None, None);
+            let _ = store.session_touch(&sid, Some("Rappels"));
+            emit_agent(
+                app,
+                "agent.run",
+                json!({"run": {"id": format!("reminder_{id}"), "sessionId": sid, "status": "completed"}}),
+            );
+        }
+        emit_agent(
+            app,
+            "notice",
+            json!({"kind": "info", "title": "Rappel Wroom", "body": text, "route": "/agent"}),
+        );
     }
 }
 
