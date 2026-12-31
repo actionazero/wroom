@@ -350,16 +350,29 @@ async fn health(State(ctx): State<Arc<ApiCtx>>) -> Response {
     let st = ctx.app.state::<crate::store::AppState>();
     let db_ok = st.agent.conn().is_ok();
     let ws = crate::workspace::status(&st.paths.data_dir);
-    let worker = match tokio::time::timeout(
+    let ping = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         crate::worker::request("ping", json!({}), 2),
     )
-    .await
-    {
-        Ok(Ok(v)) => json!({"running": true, "pid": v["pid"], "version": v["version"]}),
-        Ok(Err(e)) => json!({"running": false, "error": e}),
-        Err(_) => json!({"running": false, "error": "timeout"}),
-    };
+    .await;
+    let mut worker = crate::worker::status().await;
+    if let Some(obj) = worker.as_object_mut() {
+        match ping {
+            Ok(Ok(v)) => {
+                obj.insert("pingOk".into(), json!(true));
+                obj.insert("pid".into(), v["pid"].clone());
+                obj.insert("running".into(), json!(true));
+            }
+            Ok(Err(e)) => {
+                obj.insert("pingOk".into(), json!(false));
+                obj.insert("error".into(), json!(e));
+            }
+            Err(_) => {
+                obj.insert("pingOk".into(), json!(false));
+                obj.insert("error".into(), json!("timeout"));
+            }
+        }
+    }
     let audit_ok = st
         .agent
         .audit_verify()
@@ -379,7 +392,7 @@ async fn health(State(ctx): State<Arc<ApiCtx>>) -> Response {
             "version": env!("CARGO_PKG_VERSION"),
             "uptimeSecs": st.started.elapsed().as_secs(),
             "pid": std::process::id(),
-            "database": {"ok": db_ok},
+            "database": {"ok": db_ok, "pool": crate::agent_db::connection_pool_stats()},
             "workspace": ws,
             "worker": worker,
             "egress": crate::egress::status(),

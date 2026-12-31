@@ -34,6 +34,7 @@ const SETTINGS = {
   notifications: false,
   launchAtLogin: false,
   displayMode: "auto",
+  theme: "system",
   lastRoute: "/studio",
   closeToTrayExplained: true,
   apiEnabled: true,
@@ -764,6 +765,36 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           };
           return ok({ asset: derived });
         }
+        case "image.batchEdit": {
+          const assets = (inp.assetIds ?? []).map((id: string) => {
+            const a = (state.assets as Any[]).find((x) => x.id === id) ?? {};
+            const edited = { ...clone(a), id: `ast_batch_${seq++}`, prompt: `Lot — ${a.prompt ?? ""}`, width: inp.width ?? a.width ?? 100, height: a.height ?? a.height ?? 100, parentAssetId: a.id };
+            state.assets.push(edited);
+            emit("asset", clone(edited));
+            return clone(edited);
+          });
+          return ok({ assets, failed: [], processed: assets.length });
+        }
+        case "video.extractAudio":
+          return ok({ path: "uploads/audio-test.mp3", absolute: "/tmp/audio-test.mp3", format: inp.format ?? "mp3", bytes: 2048, durationMs: 4000 });
+        case "video.replaceAudio": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
+          const derived = { ...clone(a), id: `ast_audio_${seq++}`, prompt: "Bande-son remplacée", parentAssetId: a.id };
+          state.assets.push(derived);
+          emit("asset", clone(derived));
+          return ok({ asset: clone(derived) });
+        }
+        case "video.subtitles": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
+          const srt = "1\n00:00:00,000 --> 00:00:01,000\nBonjour Wroom\n";
+          if (inp.burn) {
+            const derived = { ...clone(a), id: `ast_subs_${seq++}`, prompt: "Sous-titres incrustés", parentAssetId: a.id };
+            state.assets.push(derived);
+            emit("asset", clone(derived));
+            return ok({ srt, srtPath: "/tmp/video.srt", language: inp.language ?? "auto", burned: true, asset: clone(derived) });
+          }
+          return ok({ srt, srtPath: "/tmp/video.srt", language: inp.language ?? "auto", burned: false, asset: null });
+        }
         case "video.timeline":
         case "video.frames": {
           if (command === "video.frames" && Array.isArray(inp.times)) {
@@ -866,8 +897,12 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
               { name: "workspace_chiffre", ok: true, detail: "Workspace lisible, synchronisé et chiffré", critical: true },
             ],
           });
-        case "settings.set":
+        case "settings.set": {
+          const snap = state.snapshot as Any;
+          if (snap?.settings && inp.key) snap.settings[inp.key] = inp.value;
+          if (snap?.settings) emit("settings", clone(snap.settings));
           return ok(clone(state.snapshot));
+        }
         default:
           return ok({});
       }

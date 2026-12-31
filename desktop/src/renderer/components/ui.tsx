@@ -7,7 +7,7 @@ import { HelpButton } from "./HelpButton";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "quiet";
 const VARIANT: Record<Variant, string> = {
-  primary: "bg-ink text-on-ink hover:bg-ink/90 active:bg-ink/80",
+  primary: "bg-ink text-on-ink shadow-[0_8px_22px_-12px_rgb(0_0_0/0.55)] hover:bg-ink/90 active:bg-ink/80",
   secondary: "glass-card text-ink hover:bg-surface",
   ghost: "text-ink hover:bg-ink/5 active:bg-ink/10",
   danger: "bg-danger text-on-ink hover:bg-danger/90",

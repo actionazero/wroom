@@ -1,4 +1,4 @@
-# Wroom 0.32.0
+# Wroom 0.33.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,10 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Lot local 0.33.0** :
+  - **Moteur plus rapide et robuste** : **pool de connexions SQLCipher** par base (réutilisation des connexions, `busy_timeout` 10 s, `synchronous=NORMAL`, vidé automatiquement à chaque rotation de clé, restauration live ou auto-réparation) ; **supervision du worker connecteurs** (détection de crash, redémarrage automatique toutes les 5 s, compteurs redémarrages/crashes et état dans Diagnostics et `/v1/health`, nouvelle tentative transparente des requêtes interrompues par un crash) ; **checkpoints exacts d'exécution agent** persistés après chaque étape outil (messages, étapes, tokens, modèle, fournisseur, effort de raisonnement) et reprise depuis le dernier checkpoint sur `agent.runResume` (indiqué dans l'UI et la réponse).
+  - **Médias professionnels** : **sous-titres automatiques Whisper locaux** (`video.subtitles` : extraction audio temporaire, transcription `-osrt` avec whisper.cpp, fichier `.srt` à côté de la vidéo, incrustation optionnelle ffmpeg dans un nouveau MP4, aperçu et copie du SRT dans la visionneuse) ; **édition audio** (`video.extractAudio` vers MP3/WAV/M4A dans le workspace, `video.replaceAudio` avec volume et fondus entrée/sortie, pistes audio de timeline avec options `volume=0.8 | fadeIn=1 | fadeOut=2` par ligne) ; **traitement d'images par lot** (`image.batchEdit` : redimensionnement proportionnel, conversion PNG/JPEG/WebP et qualité sur toute la sélection, originaux conservés, rapport succès/échecs).
+  - **Interface premium & thème sombre** : **thème Système / Clair / Sombre** persisté dans les réglages et appliqué instantanément (tokens CSS complets, verre, halos, scintillement, panneaux, menus natifs, contraste élevé sombre) ; **relooking** de la barre latérale (indicateur d'écran actif, recherche, identité), de l'accueil Studio (titre dégradé, tuiles d'icônes, cartes avec élévation) et de la Bibliothèque (cartes arrondies, survol) ; micro-interactions désactivées par les préférences de mouvement.
 - **Lot local 0.32.0** :
   - **Outillage local sans GitHub** : `scripts/check-all.sh` (fmt, clippy, tests Rust, typecheck, Vitest, build, Playwright, shellcheck, smoke + E2E Tauri WebDriver réels) et `packaging/local/build-all.sh` (paquet Arch, `.deb`, `.rpm`, **AppImage**, archive tar.gz et `SHA256SUMS.txt` construits localement).
   - **Studio & médias** : **assemblage automatique du storyboard en timeline** (suivi scène par scène, relance des scènes échouées, transition/durée/pistes audio choisies, création du film final dans la Bibliothèque) ; **édition d'images locale** (rotation, miroirs, recadrage, redimensionnement, conversion PNG/JPEG/WebP, qualité, aperçu avant application) ; **collections & tags** (création/suppression de collections, filtres collection/tag, édition des tags dans la visionneuse, déplacement en masse) ; **détection de doublons SHA-256** avec nettoyage ; **métadonnées EXIF** (`kamadak-exif`) et informations fichier ; **comparaison côte à côte** ; **export multi-sélection en ZIP** avec manifeste.
@@ -147,9 +151,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.32.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.32.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.32.0-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.33.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.33.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.33.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

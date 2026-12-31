@@ -158,10 +158,14 @@ fn is_known_command(c: &str) -> bool {
             | "library.metadata"
             | "library.exportZip"
             | "image.edit"
+            | "image.batchEdit"
             | "video.trim"
             | "video.frame"
             | "video.frames"
             | "video.timeline"
+            | "video.extractAudio"
+            | "video.replaceAudio"
+            | "video.subtitles"
             | "asset.provenance"
             | "settings.set"
             | "settings.pickLibraryDir"
@@ -497,24 +501,64 @@ async fn cmd_video_timeline(
         .get("transitionS")
         .and_then(|v| v.as_f64())
         .unwrap_or(0.5);
-    let mut audio_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut tracks: Vec<crate::media::AudioTrack> = Vec::new();
     let ws = crate::sandbox::workspace_dir(data_dir);
-    if let Some(arr) = input.get("audioPaths").and_then(|v| v.as_array()) {
-        for a in arr {
-            if let Some(rel) = a.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                audio_paths
-                    .push(crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?);
+    if let Some(arr) = input.get("audioTracks").and_then(|v| v.as_array()) {
+        for a in arr.iter().take(8) {
+            let rel = a.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if rel.is_empty() {
+                continue;
+            }
+            let path = crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?;
+            tracks.push(crate::media::AudioTrack {
+                path,
+                volume: a
+                    .get("volume")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 2.0),
+                fade_in_s: a
+                    .get("fadeInS")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 60.0),
+                fade_out_s: a
+                    .get("fadeOutS")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 60.0),
+            });
+        }
+    }
+    if tracks.is_empty() {
+        if let Some(arr) = input.get("audioPaths").and_then(|v| v.as_array()) {
+            for a in arr {
+                if let Some(rel) = a.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let path = crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?;
+                    tracks.push(crate::media::AudioTrack {
+                        path,
+                        volume: 1.0,
+                        fade_in_s: 0.0,
+                        fade_out_s: 0.0,
+                    });
+                }
             }
         }
     }
-    if audio_paths.is_empty() {
+    if tracks.is_empty() {
         if let Some(rel) = input
             .get("audioPath")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            audio_paths.push(crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?);
+            let path = crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?;
+            tracks.push(crate::media::AudioTrack {
+                path,
+                volume: 1.0,
+                fade_in_s: 0.0,
+                fade_out_s: 0.0,
+            });
         }
     }
     let src_path = std::path::PathBuf::from(&source.path);
@@ -523,7 +567,7 @@ async fn cmd_video_timeline(
         .and_then(|s| s.to_str())
         .unwrap_or("video");
     let out = src_path.with_file_name(format!("{stem}-timeline-{}.mp4", now_ms()));
-    crate::media::compose_timeline(&clips, transition, transition_s, &audio_paths, &out)
+    crate::media::compose_timeline_tracks(&clips, transition, transition_s, &tracks, &out)
         .await
         .map_err(CmdError::validation)?;
     let duration = crate::media::probe_duration_ms(&out);
@@ -535,6 +579,211 @@ async fn cmd_video_timeline(
     );
     let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+async fn cmd_video_extract_audio(
+    db: &mut Db,
+    _events: &mut Vec<EventItem>,
+    input: &Value,
+    data_dir: &Path,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "video")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Vidéo introuvable."))?;
+    let src_path = std::path::PathBuf::from(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::not_found(
+            "Fichier vidéo introuvable sur le disque.",
+        ));
+    }
+    let format = match input
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("mp3")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "wav" => "wav",
+        "m4a" | "aac" => "m4a",
+        _ => "mp3",
+    };
+    let ws = crate::sandbox::workspace_dir(data_dir);
+    let uploads = ws.join("uploads");
+    fs::create_dir_all(&uploads)
+        .map_err(|e| CmdError::validation(format!("Dossier audio : {e}")))?;
+    let stem: String = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    let stem = if stem.is_empty() {
+        "video".to_string()
+    } else {
+        stem
+    };
+    let out = uploads.join(format!("audio-{stem}-{}.{format}", now_ms()));
+    crate::media::extract_audio(&src_path, &out, format)
+        .await
+        .map_err(CmdError::validation)?;
+    let rel = out
+        .strip_prefix(&ws)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| out.to_string_lossy().to_string());
+    let bytes = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    let duration_ms = crate::media::probe_duration_ms(&out);
+    Ok(json!({
+        "path": rel,
+        "absolute": out.to_string_lossy(),
+        "format": format,
+        "bytes": bytes,
+        "durationMs": duration_ms
+    }))
+}
+
+async fn cmd_video_replace_audio(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+    data_dir: &Path,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "video")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Vidéo introuvable."))?;
+    let src_path = std::path::PathBuf::from(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::not_found(
+            "Fichier vidéo introuvable sur le disque.",
+        ));
+    }
+    let rel = input
+        .get("audioPath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if rel.is_empty() {
+        return Err(CmdError::validation(
+            "Indiquez une piste audio du workspace (ex. uploads/audio.mp3).",
+        ));
+    }
+    let ws = crate::sandbox::workspace_dir(data_dir);
+    let audio = crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?;
+    let volume = input
+        .get("volume")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0)
+        .clamp(0.0, 2.0);
+    let fade_in = input
+        .get("fadeInS")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .clamp(0.0, 60.0);
+    let fade_out = input
+        .get("fadeOutS")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .clamp(0.0, 60.0);
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let out = src_path.with_file_name(format!("{stem}-audio-{}.mp4", now_ms()));
+    crate::media::replace_video_audio(&src_path, &audio, &out, volume, fade_in, fade_out)
+        .await
+        .map_err(CmdError::validation)?;
+    let duration = crate::media::probe_duration_ms(&out);
+    let prompt = format!(
+        "Bande-son remplacée ({rel}, volume {volume:.2}, fondu {fade_in:.1}/{fade_out:.1} s) — {}",
+        source.prompt
+    );
+    let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
+    Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+async fn cmd_video_subtitles(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+    data_dir: &Path,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "video")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Vidéo introuvable."))?;
+    let src_path = std::path::PathBuf::from(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::not_found(
+            "Fichier vidéo introuvable sur le disque.",
+        ));
+    }
+    let language: String = input
+        .get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(8)
+        .collect();
+    let language = if language.is_empty() {
+        "auto".to_string()
+    } else {
+        language
+    };
+    let burn = get_b(input, "burn");
+    let store = crate::agent_db::AgentStore::new(data_dir);
+    let model = store.kv_get("voiceModelPath");
+    let tmp_dir =
+        std::env::temp_dir().join(format!("wroom-subs-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&tmp_dir)
+        .map_err(|e| CmdError::validation(format!("Dossier temporaire : {e}")))?;
+    let wav = tmp_dir.join("audio.wav");
+    let extract = crate::media::extract_audio(&src_path, &wav, "wav").await;
+    if let Err(e) = extract {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(CmdError::validation(e));
+    }
+    let srt_res =
+        crate::voice::transcribe_to_srt(&wav, data_dir, model.as_deref(), &language).await;
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let srt = srt_res.map_err(CmdError::validation)?;
+    let srt_path = crate::media::write_srt_sidecar(&src_path, &srt, &language)
+        .map_err(CmdError::validation)?;
+    let mut asset_value = Value::Null;
+    if burn {
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
+        let out = src_path.with_file_name(format!("{stem}-subtitled-{}.mp4", now_ms()));
+        crate::media::burn_subtitles(&src_path, &srt_path, &out)
+            .await
+            .map_err(CmdError::validation)?;
+        let duration = crate::media::probe_duration_ms(&out);
+        let prompt = format!("Sous-titres incrustés ({language}) — {}", source.prompt);
+        let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
+        asset_value = serde_json::to_value(&asset).unwrap_or(json!({}));
+    }
+    Ok(json!({
+        "srt": srt,
+        "srtPath": srt_path.to_string_lossy(),
+        "language": language,
+        "burned": burn,
+        "asset": asset_value
+    }))
 }
 
 fn cmd_image_edit(
@@ -618,6 +867,104 @@ fn cmd_image_edit(
     let prompt = format!("{summary} — {}", source.prompt);
     let asset = derived_asset(db, events, &source, "image", &out, prompt, None);
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+fn cmd_image_batch_edit(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let ids: Vec<String> = input
+        .get("assetIds")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .take(100)
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return Err(CmdError::validation("Sélectionnez au moins une image."));
+    }
+    let width = input
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .filter(|v| *v > 0)
+        .map(|v| v.min(16384) as u32);
+    let height = input
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .filter(|v| *v > 0)
+        .map(|v| v.min(16384) as u32);
+    let requested_format = input
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "png" | "jpeg" | "jpg" | "webp" | "keep"));
+    let quality = input
+        .get("quality")
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as u8).clamp(10, 100));
+    let sources: Vec<Asset> = db
+        .assets
+        .iter()
+        .filter(|a| ids.contains(&a.id) && a.kind == "image" && !a.missing)
+        .cloned()
+        .collect();
+    if sources.is_empty() {
+        return Err(CmdError::validation(
+            "Aucune image valide parmi les éléments sélectionnés.",
+        ));
+    }
+    let stamp = now_ms();
+    let mut assets: Vec<Value> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    for (i, source) in sources.iter().enumerate() {
+        let src_path = Path::new(&source.path);
+        let format = match requested_format.as_deref() {
+            Some("png") => "png".to_string(),
+            Some("webp") => "webp".to_string(),
+            Some("jpeg") | Some("jpg") => "jpeg".to_string(),
+            _ => src_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png")
+                .to_ascii_lowercase(),
+        };
+        let ext = if format == "jpeg" {
+            "jpg"
+        } else {
+            format.as_str()
+        };
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image");
+        let out = src_path.with_file_name(format!("{stem}-batch-{stamp}-{i}.{ext}"));
+        let opts = crate::media::ImageEdit {
+            rotate: 0,
+            flip_h: false,
+            flip_v: false,
+            crop: None,
+            width,
+            height,
+            format: Some(format.clone()),
+            quality,
+        };
+        match crate::media::transform_image(src_path, &out, &opts) {
+            Ok(()) => {
+                let dims = image::image_dimensions(&out)
+                    .map(|(w, h)| format!("{w}x{h}"))
+                    .unwrap_or_else(|_| "?".into());
+                let prompt = format!("Traitement par lot ({dims}, {format}) — {}", source.prompt);
+                let asset = derived_asset(db, events, source, "image", &out, prompt, None);
+                assets.push(serde_json::to_value(&asset).unwrap_or(json!({})));
+            }
+            Err(e) => failed.push(json!({"assetId": source.id, "error": e})),
+        }
+    }
+    Ok(json!({"assets": assets, "failed": failed, "processed": sources.len()}))
 }
 
 fn cmd_asset_provenance(db: &Db, input: &Value) -> Result<Value, CmdError> {
@@ -873,6 +1220,13 @@ async fn run(
                     }
                     db.settings.computer_scope = v.into();
                 }
+                "theme" => {
+                    let v = value.as_str().unwrap_or("system");
+                    if !matches!(v, "system" | "light" | "dark") {
+                        return Err(CmdError::validation("Giá trị cài đặt không hợp lệ"));
+                    }
+                    db.settings.theme = v.into();
+                }
                 _ => return Err(CmdError::validation("Giá trị cài đặt không hợp lệ")),
             }
             let s = serde_json::to_value(&db.settings).unwrap_or(json!({}));
@@ -1023,10 +1377,18 @@ async fn run(
         "library.metadata" => cmd_library_metadata(db, input),
         "library.exportZip" => cmd_library_export_zip(db, input, &state.paths.data_dir),
         "image.edit" => cmd_image_edit(db, events, input),
+        "image.batchEdit" => cmd_image_batch_edit(db, events, input),
         "video.trim" => cmd_video_trim(db, events, input).await,
         "video.frame" => cmd_video_frame(db, events, input).await,
         "video.frames" => cmd_video_frames(db, events, input).await,
         "video.timeline" => cmd_video_timeline(db, events, input, &state.paths.data_dir).await,
+        "video.extractAudio" => {
+            cmd_video_extract_audio(db, events, input, &state.paths.data_dir).await
+        }
+        "video.replaceAudio" => {
+            cmd_video_replace_audio(db, events, input, &state.paths.data_dir).await
+        }
+        "video.subtitles" => cmd_video_subtitles(db, events, input, &state.paths.data_dir).await,
         "asset.provenance" => cmd_asset_provenance(db, input),
 
         // ------------------------------------------------------------ api
@@ -1823,3 +2185,72 @@ fn cmd_skill_save_zip() -> Result<Value, CmdError> {
 
 #[allow(dead_code)]
 fn _keep_path(_p: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_image_edit_resizes_and_converts_selected_images() {
+        let base = std::env::temp_dir().join(format!("wroom-batch-{}", now_ms()));
+        std::fs::create_dir_all(&base).unwrap();
+        let make = |name: &str| {
+            let p = base.join(name);
+            let img =
+                image::RgbaImage::from_fn(120, 80, |x, y| image::Rgba([x as u8, y as u8, 90, 255]));
+            img.save(&p).unwrap();
+            p
+        };
+        let p1 = make("a.png");
+        let p2 = make("b.png");
+        let mut db = Db::default();
+        let mut events = Vec::new();
+        let mk_asset = |id: &str, path: &std::path::Path| Asset {
+            id: id.into(),
+            job_id: "j".into(),
+            batch_id: None,
+            path: path.to_string_lossy().to_string(),
+            sha256: String::new(),
+            kind: "image".into(),
+            mime: "image/png".into(),
+            width: 120,
+            height: 80,
+            duration_ms: None,
+            filename: None,
+            bytes: 10,
+            favorite: false,
+            trashed_at: None,
+            missing: false,
+            account_alias: None,
+            prompt: "test".into(),
+            site: "local".into(),
+            parent_asset_id: None,
+            chain_id: None,
+            step_index: None,
+            source_status: None,
+            source_owner_id: None,
+            source_via: None,
+            tags: vec![],
+            collection_id: None,
+            created_at: 1,
+            rev: 1,
+        };
+        db.assets.push(mk_asset("a1", &p1));
+        db.assets.push(mk_asset("a2", &p2));
+        let out = cmd_image_batch_edit(
+            &mut db,
+            &mut events,
+            &json!({"assetIds": ["a1", "a2"], "width": 60, "format": "webp", "quality": 80}),
+        )
+        .unwrap();
+        let assets = out["assets"].as_array().unwrap();
+        assert_eq!(assets.len(), 2);
+        assert!(out["failed"].as_array().unwrap().is_empty());
+        for a in assets {
+            let path = a["path"].as_str().unwrap();
+            assert!((image::image_dimensions(path).unwrap()) == (60, 40));
+            assert!(path.ends_with(".webp"));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

@@ -1184,6 +1184,55 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
     Ok(json!({"runId": run_id, "sessionId": session_id, "run": run}))
 }
 
+/// Follows `resume:` origin links to find the most recent persisted checkpoint.
+pub fn find_resume_checkpoint(store: &AgentStore, run_id: &str) -> Option<Value> {
+    let mut current = run_id.to_string();
+    for _ in 0..8 {
+        if let Some(cp) = store.run_checkpoint_get(&current) {
+            return Some(cp);
+        }
+        let run = store.run_get(&current)?;
+        let origin = run["origin"].as_str().unwrap_or("");
+        let prev = origin.strip_prefix("resume:")?;
+        if prev.is_empty() || prev == current {
+            return None;
+        }
+        current = prev.to_string();
+    }
+    None
+}
+
+fn persist_run_checkpoint(
+    store: &AgentStore,
+    run_id: &str,
+    messages: &[Value],
+    steps: i64,
+    tokens: i64,
+    model: Option<&str>,
+    provider_id: Option<&str>,
+    reasoning_effort: Option<&str>,
+) {
+    let mut msgs: Vec<Value> = messages.to_vec();
+    let mut cp = json!({
+        "version": 1,
+        "ts": now_ms(),
+        "messages": msgs,
+        "steps": steps,
+        "tokens": tokens,
+        "model": model,
+        "providerId": provider_id,
+        "reasoningEffort": reasoning_effort
+    });
+    while serde_json::to_string(&cp).map(|s| s.len()).unwrap_or(0) > 1_500_000 && msgs.len() > 4 {
+        let mut next = Vec::with_capacity(msgs.len() - 1);
+        next.push(msgs[0].clone());
+        next.extend(msgs.iter().skip(2).cloned());
+        msgs = next;
+        cp["messages"] = json!(msgs);
+    }
+    let _ = store.run_checkpoint_set(run_id, &cp);
+}
+
 pub async fn execute_run(app: AppHandle, run_id: String) {
     let (store, paths, providers, notifications, language, computer_enabled) = {
         let state = app.state::<AppState>();
@@ -1211,14 +1260,18 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     let goal = run["goal"].as_str().unwrap_or("").to_string();
     let session = store.session_get(&session_id).unwrap_or(Value::Null);
     let employee_id = session["employeeId"].as_str().map(|s| s.to_string());
-    let provider_id = run["providerId"].as_str().map(|s| s.to_string());
+    let mut provider_id = run["providerId"].as_str().map(|s| s.to_string());
     let mut model = run["model"].as_str().map(|s| s.to_string());
-    let reasoning_effort = run["reasoningEffort"].as_str().map(|s| s.to_string());
+    let mut reasoning_effort = run["reasoningEffort"].as_str().map(|s| s.to_string());
     let run_origin = run["origin"].as_str().unwrap_or("").to_string();
     let is_resume_run = run_origin.starts_with("resume:");
+    let resume_source_id = run_origin.strip_prefix("resume:").map(String::from);
+    let resume_checkpoint = resume_source_id
+        .as_deref()
+        .and_then(|old| find_resume_checkpoint(&store, old));
     let resume_previous_error = if is_resume_run {
-        run_origin
-            .strip_prefix("resume:")
+        resume_source_id
+            .as_deref()
             .and_then(|old| store.run_get(old))
             .and_then(|old| old["error"].as_str().map(String::from))
     } else {
@@ -1236,35 +1289,59 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         );
     }
 
-    let all_rows = store.messages_list(&session_id, None).unwrap_or_default();
-    let mut llm_messages = to_llm_history(&all_rows, &run_id);
     let mut defs = crate::agent_tools::all_defs(&store);
     if !computer_enabled {
         defs.retain(|d| !d["name"].as_str().unwrap_or("").starts_with("computer_"));
     }
     let tool_specs: Vec<Value> = defs.iter().map(crate::agent_llm::tool_to_openai).collect();
-    let system = build_system_prompt(
-        &paths,
-        &store,
-        employee_id.as_deref(),
-        computer_enabled,
-        &defs,
-    );
-    llm_messages.insert(0, json!({"role": "system", "content": system}));
-    if is_resume_run {
-        let mut nudge = String::from(
-            "Reprise automatique de l'exécution précédente : poursuis l'objectif à partir de l'état actuel de la conversation et des outils. Ne répète pas le travail déjà effectué ; termine la tâche ou explique précisément ce qui bloque.",
-        );
-        if let Some(err) = &resume_previous_error {
-            nudge.push_str(&format!(" Erreur précédente : {err}"));
+    let mut resumed_from_checkpoint = false;
+    let mut llm_messages: Vec<Value> = Vec::new();
+    if let Some(cp) = &resume_checkpoint {
+        if let Some(msgs) = cp["messages"].as_array() {
+            llm_messages = msgs.clone();
         }
-        llm_messages.push(json!({"role": "user", "content": nudge}));
-    } else {
-        llm_messages.push(json!({"role": "user", "content": goal}));
+        if !llm_messages.is_empty() {
+            resumed_from_checkpoint = true;
+            if model.is_none() {
+                model = cp["model"].as_str().map(String::from);
+            }
+            if provider_id.is_none() {
+                provider_id = cp["providerId"].as_str().map(String::from);
+            }
+            if reasoning_effort.is_none() {
+                reasoning_effort = cp["reasoningEffort"].as_str().map(String::from);
+            }
+        }
+    }
+    if !resumed_from_checkpoint {
+        let all_rows = store.messages_list(&session_id, None).unwrap_or_default();
+        llm_messages = to_llm_history(&all_rows, &run_id);
+        let system = build_system_prompt(
+            &paths,
+            &store,
+            employee_id.as_deref(),
+            computer_enabled,
+            &defs,
+        );
+        llm_messages.insert(0, json!({"role": "system", "content": system}));
+        if is_resume_run {
+            let mut nudge = String::from(
+                "Reprise automatique de l'exécution précédente : poursuis l'objectif à partir de l'état actuel de la conversation et des outils. Ne répète pas le travail déjà effectué ; termine la tâche ou explique précisément ce qui bloque.",
+            );
+            if let Some(err) = &resume_previous_error {
+                nudge.push_str(&format!(" Erreur précédente : {err}"));
+            }
+            llm_messages.push(json!({"role": "user", "content": nudge}));
+        } else {
+            llm_messages.push(json!({"role": "user", "content": goal}));
+        }
     }
 
     // Automatic context compaction for long conversations before burning the context window.
-    if kv_bool(&store, "contextCompaction", true) && llm_messages.len() > 7 {
+    if !resumed_from_checkpoint
+        && kv_bool(&store, "contextCompaction", true)
+        && llm_messages.len() > 7
+    {
         let threshold = kv_i64(&store, "contextMaxTokens", 24_000).clamp(4_000, 200_000);
         let total_tokens: i64 = llm_messages
             .iter()
@@ -1358,7 +1435,22 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     }
 
     let max_steps = kv_i64(&store, "maxSteps", 30).clamp(1, 100);
-    let mut steps_done: i64 = 0;
+    let mut steps_done: i64 = if resumed_from_checkpoint {
+        resume_checkpoint
+            .as_ref()
+            .and_then(|c| c["steps"].as_i64())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let tokens_base: i64 = if resumed_from_checkpoint {
+        resume_checkpoint
+            .as_ref()
+            .and_then(|c| c["tokens"].as_i64())
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let mut final_result: Option<String> = None;
     let mut final_error: Option<String> = None;
     let mut cancelled = false;
@@ -1370,7 +1462,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         .unwrap_or(0.0)
         .clamp(0.0, 1_000_000.0);
     let (session_tokens_before, session_cost_before) = store.session_usage(&session_id);
-    let mut tokens_used: i64 = 0;
+    let mut tokens_used: i64 = tokens_base;
     let purchase_guard = kv_bool(&store, "purchaseGuard", true);
     let pricing_overrides = kv_str(&store, "pricingOverrides", "");
     let inj_extra_patterns = kv_str(&store, "injectionExtraPatterns", "");
@@ -1385,7 +1477,8 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         run["origin"].as_str(),
     );
 
-    for _ in 0..max_steps {
+    let remaining_steps = (max_steps - steps_done).max(0);
+    for _ in 0..remaining_steps {
         if max_tokens > 0 && tokens_used >= max_tokens {
             final_error = Some(format!(
                 "Budget de tokens atteint ({tokens_used} / {max_tokens})."
@@ -1564,6 +1657,16 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             if reply.content.trim().is_empty() && empty_retries < 2 {
                 empty_retries += 1;
                 llm_messages.push(json!({"role": "user", "content": "Ta réponse précédente était vide. Poursuis la tâche avec les outils nécessaires (mets à jour le plan si utile) ou donne ta réponse finale."}));
+                persist_run_checkpoint(
+                    &store,
+                    &run_id,
+                    &llm_messages,
+                    steps_done,
+                    tokens_used,
+                    model.as_deref(),
+                    provider_id.as_deref(),
+                    reasoning_effort.as_deref(),
+                );
                 continue;
             }
             if reply.content.trim().is_empty() {
@@ -1758,6 +1861,16 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                         "agent.tool_result",
                         json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": ok, "durationMs": dur, "result": crate::sandbox::truncate_chars(&result_text, 6000)}),
                     );
+                    persist_run_checkpoint(
+                        &store,
+                        &run_id,
+                        &llm_messages,
+                        steps_done,
+                        tokens_used,
+                        model.as_deref(),
+                        provider_id.as_deref(),
+                        reasoning_effort.as_deref(),
+                    );
                 }
             }
             if cancelled {
@@ -1847,6 +1960,16 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                     &app,
                     "agent.tool_result",
                     json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": false, "error": reason}),
+                );
+                persist_run_checkpoint(
+                    &store,
+                    &run_id,
+                    &llm_messages,
+                    steps_done,
+                    tokens_used,
+                    model.as_deref(),
+                    provider_id.as_deref(),
+                    reasoning_effort.as_deref(),
                 );
                 continue;
             }
@@ -1943,6 +2066,16 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                 &app,
                 "agent.tool_result",
                 json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "ok": ok, "durationMs": dur, "result": crate::sandbox::truncate_chars(&result_text, 6000)}),
+            );
+            persist_run_checkpoint(
+                &store,
+                &run_id,
+                &llm_messages,
+                steps_done,
+                tokens_used,
+                model.as_deref(),
+                provider_id.as_deref(),
+                reasoning_effort.as_deref(),
             );
             if call.name == "update_plan" && ok {
                 if let Some(plan) = value.get("plan") {
@@ -2050,10 +2183,18 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             ("ended_at", json!(ended)),
         ],
     );
-    if tokens_used > 0 {
+    if status == "completed" {
+        store.run_checkpoint_clear(&run_id);
+    }
+    let new_tokens = if resumed_from_checkpoint {
+        (tokens_used - tokens_base).max(0)
+    } else {
+        tokens_used.max(0)
+    };
+    if new_tokens > 0 {
         let used_model = model.clone().unwrap_or_default();
-        let prompt_tokens = estimate_tokens(&goal);
-        let completion_tokens = (tokens_used - prompt_tokens).max(0);
+        let prompt_tokens = estimate_tokens(&goal).min(new_tokens);
+        let completion_tokens = (new_tokens - prompt_tokens).max(0);
         let cost = estimate_usage_cost_with_override(
             &used_model,
             prompt_tokens,
@@ -3934,6 +4075,7 @@ pub fn auto_repair_agent_db(data_dir: &std::path::Path) -> Result<Value, String>
             let _ = std::fs::remove_dir_all(&tmp_dir);
             continue;
         }
+        crate::agent_db::clear_connection_pool(Some(&data_dir.join("agent.db")));
         let stamp = now_ms();
         let old = data_dir.join("agent.db");
         let mut preserved: Option<String> = None;
@@ -4048,6 +4190,7 @@ pub fn restore_backup_live(
         }
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
+    crate::agent_db::clear_connection_pool(Some(&data_dir.join("agent.db")));
     let pending_ws = pending.join("workspace");
     let mut ws_files = 0usize;
     if pending_ws.is_dir() {
@@ -4475,11 +4618,13 @@ pub async fn handle_command(
                 {
                     next["model"] = json!(m);
                 }
+                let has_checkpoint = find_resume_checkpoint(&store, &run_id).is_some();
                 let res = start_run(&app, &next).await?;
                 Ok(json!({
                     "runId": res["runId"],
                     "sessionId": session_id,
                     "resumedFrom": run_id,
+                    "fromCheckpoint": has_checkpoint,
                     "run": res["run"]
                 }))
             }
@@ -4716,16 +4861,30 @@ pub async fn handle_command(
             crate::workspace::diff_versions(&data_dir, path, from_id, to_id)
         })())),
         "diagnostics.status" => Some(ok({
-            let worker = match tokio::time::timeout(
+            let ping = tokio::time::timeout(
                 Duration::from_secs(3),
                 crate::worker::request("ping", json!({}), 3),
             )
-            .await
-            {
-                Ok(Ok(v)) => json!({"running": true, "pid": v["pid"], "version": v["version"]}),
-                Ok(Err(e)) => json!({"running": false, "error": e}),
-                Err(_) => json!({"running": false, "error": "Délai dépassé"}),
-            };
+            .await;
+            let mut worker = crate::worker::status().await;
+            if let Some(obj) = worker.as_object_mut() {
+                match ping {
+                    Ok(Ok(v)) => {
+                        obj.insert("pingOk".into(), json!(true));
+                        obj.insert("pid".into(), v["pid"].clone());
+                        obj.insert("version".into(), v["version"].clone());
+                        obj.insert("running".into(), json!(true));
+                    }
+                    Ok(Err(e)) => {
+                        obj.insert("pingOk".into(), json!(false));
+                        obj.insert("error".into(), json!(e));
+                    }
+                    Err(_) => {
+                        obj.insert("pingOk".into(), json!(false));
+                        obj.insert("error".into(), json!("Délai dépassé"));
+                    }
+                }
+            }
             let backups = list_backups(&data_dir);
             let latest = backups.first().cloned().unwrap_or(Value::Null);
             let audit_integrity = store
@@ -4752,7 +4911,7 @@ pub async fn handle_command(
                 "worker": worker,
                 "egress": crate::egress::status(),
                 "vault": crate::vault::status(&data_dir),
-                "agentDb": {"ok": db_ok, "bytes": db_bytes, "path": data_dir.join("agent.db").to_string_lossy()},
+                "agentDb": {"ok": db_ok, "bytes": db_bytes, "path": data_dir.join("agent.db").to_string_lossy(), "pool": crate::agent_db::connection_pool_stats()},
                 "workspace": crate::workspace::status(&data_dir),
                 "backups": {
                     "count": backups.len(),
@@ -6819,6 +6978,76 @@ mod safety_tests {
             b"avant restauration"
         );
         crate::workspace::unmount(&base);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn run_checkpoint_chain_is_discoverable_across_resumes() {
+        let base = std::env::temp_dir().join(format!("wroom-cp-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        let sid = store.session_create("Checkpoint", None).unwrap();
+        let r1 = store
+            .run_create(
+                &sid,
+                "Objectif",
+                "ui",
+                Some("openrouter"),
+                Some("m1"),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let msgs = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({"role": "user", "content": "go"}),
+            json!({"role": "assistant", "content": "step"}),
+        ];
+        persist_run_checkpoint(
+            &store,
+            &r1,
+            &msgs,
+            3,
+            250,
+            Some("m1"),
+            Some("openrouter"),
+            None,
+        );
+        assert_eq!(store.run_get(&r1).unwrap()["hasCheckpoint"], true);
+        let origin = format!("resume:{r1}");
+        let r2 = store
+            .run_create(
+                &sid,
+                "Objectif",
+                "resume",
+                None,
+                None,
+                None,
+                Some(&origin),
+                None,
+            )
+            .unwrap();
+        let cp = find_resume_checkpoint(&store, &r2).expect("checkpoint hérité");
+        assert_eq!(cp["steps"], 3);
+        assert_eq!(cp["tokens"], 250);
+        assert_eq!(cp["messages"].as_array().unwrap().len(), 3);
+        let origin2 = format!("resume:{r2}");
+        let r3 = store
+            .run_create(
+                &sid,
+                "Objectif",
+                "resume",
+                None,
+                None,
+                None,
+                Some(&origin2),
+                None,
+            )
+            .unwrap();
+        assert!(find_resume_checkpoint(&store, &r3).is_some());
+        store.run_checkpoint_clear(&r1);
+        assert!(find_resume_checkpoint(&store, &r2).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

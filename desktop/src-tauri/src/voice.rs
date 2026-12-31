@@ -890,6 +890,73 @@ pub async fn transcribe_file(
     Ok(cleaned.join(" "))
 }
 
+/// Transcribes an audio/video file to SubRip (.srt) using whisper.cpp (`-osrt`). Returns the SRT
+/// text with timestamps; temporary whisper output files are always cleaned up.
+pub async fn transcribe_to_srt(
+    file: &Path,
+    data_dir: &Path,
+    configured_model: Option<&str>,
+    language: &str,
+) -> Result<String, String> {
+    let bin = whisper_binary().ok_or_else(|| "whisper-cli introuvable : installez whisper-cpp (pacman -S whisper-cpp) et un modèle ggml.".to_string())?;
+    let model = resolve_model(data_dir, configured_model).ok_or_else(|| {
+        format!(
+            "Modèle Whisper introuvable. Téléchargez par exemple ggml-base.bin dans {} ou renseignez son chemin dans Réglages voix.",
+            default_model_path(data_dir).to_string_lossy()
+        )
+    })?;
+    if !file.is_file() {
+        return Err(format!("Fichier audio introuvable : {}", file.display()));
+    }
+    let lang: String = language
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(8)
+        .collect();
+    let lang = if lang.is_empty() {
+        "auto".to_string()
+    } else {
+        lang
+    };
+    let tmp_dir =
+        std::env::temp_dir().join(format!("wroom-whisper-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Dossier temporaire : {e}"))?;
+    let prefix = tmp_dir.join("subs");
+    let mut cmd = Command::new(bin);
+    cmd.args(["-m"])
+        .arg(&model)
+        .arg("-f")
+        .arg(file)
+        .arg("-l")
+        .arg(&lang)
+        .args(["-osrt", "-of"])
+        .arg(&prefix)
+        .args(["-np"]);
+    let out = run_with_timeout(cmd, 300).await;
+    let srt_path = prefix.with_extension("srt");
+    let res = match out {
+        Err(e) => Err(e),
+        Ok(o) if !o.status.success() => {
+            let detail = tail_chars(&String::from_utf8_lossy(&o.stderr), 700);
+            Err(format!(
+                "{bin} a échoué : {}",
+                if detail.trim().is_empty() {
+                    "aucun détail fourni".to_string()
+                } else {
+                    detail
+                }
+            ))
+        }
+        Ok(_) => match std::fs::read_to_string(&srt_path) {
+            Ok(txt) if txt.trim().is_empty() => Err("Aucune parole détectée.".into()),
+            Ok(txt) => Ok(txt.trim().to_string() + "\n"),
+            Err(_) => Err("Aucune parole détectée.".into()),
+        },
+    };
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    res
+}
+
 pub async fn record_and_transcribe(
     seconds: u32,
     data_dir: &Path,

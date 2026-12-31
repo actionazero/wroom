@@ -1,6 +1,6 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, Archive, ArrowRightToLine, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Play, RefreshCw, RotateCw, Scissors, Search, ShieldCheck, Tag, Trash2, Wand2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRightToLine, Captions, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Music, Play, RefreshCw, RotateCw, Scissors, Search, ShieldCheck, SlidersHorizontal, Tag, Trash2, Wand2, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes, formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
@@ -20,6 +20,35 @@ import { t } from "@shared/i18n";
 // S06 library grid (virtualized rows) + S06b lightbox. Files live on disk; the app only indexes them (R13).
 
 const memory: { kind: JobKind | "all"; batchId: string; account: string; collection: string; tag: string; fav: boolean; search: string; scroll: number } = { kind: "all", batchId: "", account: "", collection: "", tag: "", fav: false, search: "", scroll: 0 };
+
+type AudioLine = { path: string; volume: number; fadeInS: number; fadeOutS: number };
+
+/** Parses timeline audio lines: `uploads/music.mp3 | volume=0.8 | fadeIn=1 | fadeOut=2`. */
+function parseAudioLines(input: string): AudioLine[] {
+  return input
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((line) => {
+      const parts = line.split("|").map((x) => x.trim());
+      const path = parts[0] ?? "";
+      let volume = 1;
+      let fadeInS = 0;
+      let fadeOutS = 0;
+      for (const opt of parts.slice(1)) {
+        const [rawKey, rawVal] = opt.split("=");
+        const key = (rawKey ?? "").trim().toLowerCase();
+        const val = Number((rawVal ?? "").trim().replace(",", "."));
+        if (!Number.isFinite(val)) continue;
+        if (key === "volume" || key === "vol") volume = Math.max(0, Math.min(2, val));
+        else if (key === "fadein" || key === "fade-in" || key === "in" || key === "entree" || key === "entrée") fadeInS = Math.max(0, val);
+        else if (key === "fadeout" || key === "fade-out" || key === "out" || key === "sortie") fadeOutS = Math.max(0, val);
+      }
+      return { path, volume, fadeInS, fadeOutS };
+    })
+    .filter((x) => x.path.length > 0);
+}
 
 export function Library() {
   const [kind, setKind] = useState<JobKind | "all">(memory.kind);
@@ -45,6 +74,12 @@ export function Library() {
   const [dupOpen, setDupOpen] = useState(false);
   const [dups, setDups] = useState<{ groups: { sha256: string; count: number; items: Asset[] }[]; duplicateCount: number } | null>(null);
   const [busyZip, setBusyZip] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchWidth, setBatchWidth] = useState("");
+  const [batchHeight, setBatchHeight] = useState("");
+  const [batchFormat, setBatchFormat] = useState("keep");
+  const [batchQuality, setBatchQuality] = useState("90");
+  const [busyBatch, setBusyBatch] = useState(false);
   const [compareAssets, setCompareAssets] = useState<Asset[]>([]);
   const req = useRef(0);
   const parent = useRef<HTMLDivElement | null>(null);
@@ -142,7 +177,33 @@ export function Library() {
 
   const ids = items.map((x) => x.id);
   const selAssets = items.filter((a) => selected.has(a.id));
+  const selectedImages = selAssets.filter((a) => a.kind === "image" && !a.missing);
   const allImages = selAssets.length > 0 && selAssets.every((a) => a.kind === "image" && !a.missing);
+  const runBatchEdit = async () => {
+    if (!selectedImages.length || busyBatch) return;
+    setBusyBatch(true);
+    try {
+      const r = await call<{ assets: Asset[]; failed: { assetId: string; error: string }[] }>("image.batchEdit", {
+        assetIds: selectedImages.map((a) => a.id),
+        width: batchWidth.trim() ? Number(batchWidth) : undefined,
+        height: batchHeight.trim() ? Number(batchHeight) : undefined,
+        format: batchFormat === "keep" ? undefined : batchFormat,
+        quality: Number(batchQuality) || 90,
+      });
+      setBatchOpen(false);
+      setSelected(new Set());
+      const failed = r.failed?.length ?? 0;
+      pushToast({
+        tone: failed ? "attention" : "ok",
+        title: failed ? t("{ok} image(s) traitée(s), {failed} en échec", { ok: r.assets?.length ?? 0, failed }) : t("{count} image(s) traitée(s) par lot", { count: r.assets?.length ?? 0 }),
+      }, 4000);
+      void load(false, null);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyBatch(false);
+    }
+  };
   // AC-LIB-06: say exactly what to change instead of a silent disabled button.
   const videoBlock = selAssets.some((a) => a.kind === "video") ? t("Bỏ chọn video") : selAssets.some((a) => a.missing) ? t("Bỏ chọn tệp không còn trên máy") : caps && !caps["video.reference"] ? t("Muse chưa hỗ trợ video từ ảnh") : null;
   const videoFromImages = async () => {
@@ -334,7 +395,7 @@ export function Library() {
                 {items.slice(vr.index * cols, vr.index * cols + cols).map((a) => {
                   const sel = selected.has(a.id);
                   return (
-                    <div key={a.id} className={cx("group relative overflow-hidden rounded-md bg-canvas-deep ring-1 transition-shadow", sel ? "ring-2 ring-accent" : "ring-line")} style={{ width: cell, height: cell }}>
+                    <div key={a.id} className={cx("group relative overflow-hidden rounded-[16px] bg-canvas-deep ring-1 transition-all duration-200 hover:shadow-lg", sel ? "ring-2 ring-accent" : "ring-line hover:ring-line-strong")} style={{ width: cell, height: cell }}>
                       <button type="button" className="block size-full" onClick={(e) => (e.ctrlKey || e.shiftKey || selected.size ? toggle(a.id, e) : setState({ lightbox: { assetId: a.id, ids } }))} aria-label={`${a.kind === "video" ? t("Video") : t("Ảnh")}: ${a.prompt.slice(0, 80)}`}>
                         {a.missing ? (
                           <span className="flex size-full flex-col items-center justify-center gap-2 text-sm text-ink-2">
@@ -382,6 +443,16 @@ export function Library() {
               {videoBlock}
             </span>
           )}
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Images className="size-4" />}
+            disabled={!selectedImages.length}
+            title={t("Redimensionner, convertir ou compresser toutes les images sélectionnées")}
+            onClick={() => setBatchOpen(true)}
+          >
+            {t("Traiter par lot ({count})", { count: selectedImages.length })}
+          </Button>
           <Button size="sm" variant="ghost" icon={<Columns2 className="size-4" />} disabled={selected.size < 2} onClick={() => void openCompare()}>
             {t("Comparer")}
           </Button>
@@ -407,6 +478,30 @@ export function Library() {
             {t("Bỏ chọn")}
           </Button>
         </div>
+      )}
+      {batchOpen && (
+        <Dialog
+          open
+          onClose={() => setBatchOpen(false)}
+          title={t("Traitement d'images par lot")}
+          width={520}
+          footer={<><Button variant="ghost" onClick={() => setBatchOpen(false)} disabled={busyBatch}>{t("Annuler")}</Button><Button variant="primary" loading={busyBatch} disabled={!selectedImages.length} onClick={() => void runBatchEdit()}>{t("Traiter {count} image(s)", { count: selectedImages.length })}</Button></>}
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <p className="text-ink-2">{t("Les images sélectionnées sont redimensionnées (proportions conservées), converties et compressées dans la Bibliothèque sans modifier les originaux.")}</p>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Largeur max (px)")}<input type="number" min={1} max={16384} value={batchWidth} onChange={(e) => setBatchWidth(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Hauteur max (px)")}<input type="number" min={1} max={16384} value={batchHeight} onChange={(e) => setBatchHeight(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format de sortie")}
+                <select value={batchFormat} onChange={(e) => setBatchFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="keep">{t("Conserver le format")}</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité (10–100)")}<input type="number" min={10} max={100} value={batchQuality} onChange={(e) => setBatchQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+            </div>
+            <p className="text-xs text-ink-3">{t("Laissez largeur et hauteur vides pour conserver les dimensions d'origine.")}</p>
+          </div>
+        </Dialog>
       )}
       {collectionDialog && (
         <Dialog open onClose={() => setCollectionDialog(false)} title={t("Collections")} width={480} footer={<Button onClick={() => setCollectionDialog(false)}>{t("Fermer")}</Button>}>
@@ -518,6 +613,18 @@ export function Lightbox() {
   const [imgFormat, setImgFormat] = useState("png");
   const [imgQuality, setImgQuality] = useState("90");
   const [busyImageEdit, setBusyImageEdit] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [audioFormat, setAudioFormat] = useState("mp3");
+  const [replacePath, setReplacePath] = useState("");
+  const [audioVolume, setAudioVolume] = useState("1");
+  const [audioFadeIn, setAudioFadeIn] = useState("0");
+  const [audioFadeOut, setAudioFadeOut] = useState("0");
+  const [busyAudio, setBusyAudio] = useState(false);
+  const [subsOpen, setSubsOpen] = useState(false);
+  const [subsLang, setSubsLang] = useState("auto");
+  const [subsBurn, setSubsBurn] = useState(true);
+  const [busySubs, setBusySubs] = useState(false);
+  const [subsResult, setSubsResult] = useState<{ srt: string; srtPath: string; burned: boolean } | null>(null);
   const [metaOpen, setMetaOpen] = useState(false);
   const [metadata, setMetadata] = useState<{ file?: Record<string, unknown>; exif?: { tag: string; value: string }[] } | null>(null);
   const [tagsDraft, setTagsDraft] = useState("");
@@ -530,7 +637,7 @@ export function Lightbox() {
   }, [lb]);
   useEffect(() => {
     if (!timelineOpen) return;
-    const path = audioPaths.split(/[\n,]/).map((x) => x.trim()).find(Boolean) ?? "";
+    const path = parseAudioLines(audioPaths)[0]?.path ?? "";
     if (!path) {
       setWavePeaks([]);
       return;
@@ -565,6 +672,9 @@ export function Lightbox() {
     setEditOpen(false);
     setProvOpen(false);
     setProv(null);
+    setAudioOpen(false);
+    setSubsOpen(false);
+    setSubsResult(null);
     void call<Asset | null>("library.get", { assetId: lb.assetId }, { quiet: true }).then(setAsset, () => setAsset(null));
   }, [lb]);
   const openVideoEditor = () => {
@@ -618,12 +728,14 @@ export function Lightbox() {
     if (!asset || busyTimeline) return;
     setBusyTimeline(true);
     try {
-      const paths = audioPaths.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+      const lines = parseAudioLines(audioPaths);
+      const advanced = lines.some((x) => x.volume !== 1 || x.fadeInS > 0 || x.fadeOutS > 0);
       const r = await call<{ asset: Asset }>("video.timeline", {
         segments: segments.map((s) => ({ assetId: asset.id, startS: s.startS, endS: s.endS })),
         transition,
         transitionS,
-        audioPaths: paths.length ? paths : undefined,
+        audioPaths: !advanced && lines.length ? lines.map((x) => x.path) : undefined,
+        audioTracks: advanced ? lines : undefined,
       });
       setTimelineOpen(false);
       followDerived(r.asset);
@@ -776,6 +888,72 @@ export function Lightbox() {
       /* toast */
     } finally {
       setBusyImageEdit(false);
+    }
+  };
+  const openAudioEditor = () => {
+    setAudioFormat("mp3");
+    setReplacePath("");
+    setAudioVolume("1");
+    setAudioFadeIn("0");
+    setAudioFadeOut("0");
+    setAudioOpen(true);
+  };
+  const runExtractAudio = async () => {
+    if (!asset || busyAudio) return;
+    setBusyAudio(true);
+    try {
+      const r = await call<{ path: string; bytes: number; durationMs?: number }>("video.extractAudio", { assetId: asset.id, format: audioFormat });
+      setReplacePath(r.path);
+      pushToast({ tone: "ok", title: t("Audio extrait dans le workspace"), body: r.path }, 6000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyAudio(false);
+    }
+  };
+  const runReplaceAudio = async () => {
+    if (!asset || busyAudio || !replacePath.trim()) return;
+    setBusyAudio(true);
+    try {
+      const r = await call<{ asset: Asset }>("video.replaceAudio", {
+        assetId: asset.id,
+        audioPath: replacePath.trim(),
+        volume: Number(audioVolume.replace(",", ".")) || 1,
+        fadeInS: Number(audioFadeIn.replace(",", ".")) || 0,
+        fadeOutS: Number(audioFadeOut.replace(",", ".")) || 0,
+      });
+      setAudioOpen(false);
+      followDerived(r.asset);
+      pushToast({ tone: "ok", title: t("Bande-son remplacée") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyAudio(false);
+    }
+  };
+  const openSubtitles = () => {
+    setSubsLang("auto");
+    setSubsBurn(true);
+    setSubsResult(null);
+    setSubsOpen(true);
+  };
+  const runSubtitles = async () => {
+    if (!asset || busySubs) return;
+    setBusySubs(true);
+    try {
+      const r = await call<{ srt: string; srtPath: string; burned: boolean; asset?: Asset | null }>("video.subtitles", { assetId: asset.id, language: subsLang, burn: subsBurn });
+      if (r.burned && r.asset?.id) {
+        setSubsOpen(false);
+        followDerived(r.asset);
+        pushToast({ tone: "ok", title: t("Sous-titres générés et incrustés"), body: r.srtPath }, 5000);
+      } else {
+        setSubsResult({ srt: r.srt, srtPath: r.srtPath, burned: false });
+        pushToast({ tone: "ok", title: t("Sous-titres générés"), body: r.srtPath }, 5000);
+      }
+    } catch {
+      /* toast */
+    } finally {
+      setBusySubs(false);
     }
   };
   const openMetadata = async () => {
@@ -966,6 +1144,8 @@ export function Lightbox() {
               )}
               {asset.kind === "video" && <Button icon={<Scissors className="size-4" />} onClick={openVideoEditor}>{t("Découper / image clé")}</Button>}
               {asset.kind === "video" && <Button icon={<Film className="size-4" />} onClick={openTimeline}>{t("Timeline multi-scènes")}</Button>}
+              {asset.kind === "video" && <Button icon={<Music className="size-4" />} onClick={openAudioEditor}>{t("Éditer l'audio (extraire / remplacer)")}</Button>}
+              {asset.kind === "video" && <Button icon={<Captions className="size-4" />} onClick={openSubtitles}>{t("Sous-titres (Whisper)")}</Button>}
               {asset.kind === "video" && <Button icon={<Wand2 className="size-4" />} onClick={() => { close(); void useAsReference(asset, "video"); }}>{t("Sửa video")}</Button>}
               <Button icon={<ShieldCheck className="size-4" />} onClick={() => void openProvenance()}>{t("Provenance C2PA")}</Button>
               <Button variant="ghost" icon={<Trash2 className="size-4" />} onClick={() => setConfirmTrash(true)}>
@@ -1162,11 +1342,83 @@ export function Lightbox() {
                 </select>
               </label>
               <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Durée transition (s)")}<input type="number" min={0.1} max={2} step={0.1} value={transitionS} onChange={(e) => setTransitionS(Number(e.target.value))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-              <label className="flex min-w-[220px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Pistes audio du workspace (une par ligne, mixées)")}<textarea value={audioPaths} onChange={(e) => setAudioPaths(e.target.value)} rows={2} placeholder="uploads/musique.mp3\nuploads/voix.mp3" className="w-full rounded-[8px] border border-line-strong bg-surface px-2 py-1 text-sm text-ink" /></label>
+              <label className="flex min-w-[220px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Pistes audio du workspace (une par ligne ; options : volume=0.8 | fadeIn=1 | fadeOut=2)")}<textarea value={audioPaths} onChange={(e) => setAudioPaths(e.target.value)} rows={2} placeholder="uploads/musique.mp3 | volume=0.8 | fadeIn=1 | fadeOut=2" className="w-full rounded-[8px] border border-line-strong bg-surface px-2 py-1 text-sm text-ink" /></label>
             </div>
             <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Timestamps des images clés (séparés par des virgules)")}
               <input value={keyTimes} onChange={(e) => setKeyTimes(e.target.value)} placeholder="0.5, 1, 2" className="h-8 w-full rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" />
             </label>
+          </div>
+        </Dialog>
+      )}
+      {audioOpen && asset && (
+        <Dialog open onClose={() => setAudioOpen(false)} title={t("Éditer l'audio de la vidéo")} width={560}>
+          <div className="flex flex-col gap-4 text-sm">
+            <section className="flex flex-col gap-2 rounded-[12px] border border-line/70 p-3">
+              <div className="text-sm font-semibold text-ink">{t("1. Extraire une piste audio")}</div>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
+                  <select value={audioFormat} onChange={(e) => setAudioFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                    <option value="mp3">MP3</option><option value="wav">WAV</option><option value="m4a">M4A (AAC)</option>
+                  </select>
+                </label>
+                <Button size="sm" variant="secondary" loading={busyAudio} icon={<Download className="size-3.5" />} onClick={() => void runExtractAudio()}>{t("Extraire l'audio")}</Button>
+              </div>
+              <p className="text-xs text-ink-3">{t("Le fichier extrait est enregistré dans le workspace (uploads/) et préremplit le champ ci-dessous.")}</p>
+            </section>
+            <section className="flex flex-col gap-2 rounded-[12px] border border-line/70 p-3">
+              <div className="text-sm font-semibold text-ink">{t("2. Remplacer la bande-son")}</div>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Piste audio du workspace (chemin relatif)")}
+                <input value={replacePath} onChange={(e) => setReplacePath(e.target.value)} placeholder="uploads/audio.mp3" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 font-mono text-xs text-ink" />
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Volume (0–2)")}<input type="number" min={0} max={2} step={0.05} value={audioVolume} onChange={(e) => setAudioVolume(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Fondu entrée (s)")}<input type="number" min={0} max={60} step={0.1} value={audioFadeIn} onChange={(e) => setAudioFadeIn(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Fondu sortie (s)")}<input type="number" min={0} max={60} step={0.1} value={audioFadeOut} onChange={(e) => setAudioFadeOut(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+              </div>
+              <div className="flex justify-end">
+                <Button variant="primary" loading={busyAudio} disabled={!replacePath.trim()} onClick={() => void runReplaceAudio()}>{t("Remplacer la bande-son")}</Button>
+              </div>
+            </section>
+          </div>
+        </Dialog>
+      )}
+      {subsOpen && asset && (
+        <Dialog
+          open
+          onClose={() => setSubsOpen(false)}
+          title={t("Sous-titres automatiques (Whisper local)")}
+          width={600}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setSubsOpen(false)} disabled={busySubs}>{t("Fermer")}</Button>
+              <Button variant="primary" loading={busySubs} disabled={!!subsResult && !subsBurn} onClick={() => void runSubtitles()}>{subsBurn ? t("Générer et incruster") : t("Générer le fichier SRT")}</Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <p className="text-ink-2">{t("La transcription utilise whisper-cli installé sur cette machine et le modèle configuré dans Réglages voix. Aucune donnée ne quitte l'appareil.")}</p>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Langue")}
+                <select value={subsLang} onChange={(e) => setSubsLang(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="auto">{t("Détection automatique")}</option><option value="fr">Français</option><option value="en">English</option><option value="es">Español</option><option value="de">Deutsch</option><option value="vi">Tiếng Việt</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Sortie")}
+                <select value={subsBurn ? "burn" : "srt"} onChange={(e) => setSubsBurn(e.target.value === "burn")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="burn">{t("Fichier SRT + incrustation vidéo")}</option>
+                  <option value="srt">{t("Fichier SRT seul")}</option>
+                </select>
+              </label>
+            </div>
+            {subsResult && (
+              <div className="flex flex-col gap-2 rounded-[12px] border border-line/70 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-ok-ink">{t("Sous-titres générés :")} {subsResult.srtPath}</span>
+                  <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} onClick={() => void navigator.clipboard?.writeText(subsResult.srt)}>{t("Copier le SRT")}</Button>
+                </div>
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-[10px] bg-ink/5 p-2 font-mono text-xs text-ink-2" data-selectable>{subsResult.srt}</pre>
+              </div>
+            )}
           </div>
         </Dialog>
       )}

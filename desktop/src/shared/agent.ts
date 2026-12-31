@@ -45,6 +45,7 @@ export interface AgentRun {
   error?: string | null;
   steps: number;
   reasoningEffort?: string | null;
+  hasCheckpoint?: boolean;
   createdAt: number;
   endedAt?: number | null;
 }

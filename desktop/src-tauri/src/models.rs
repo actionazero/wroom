@@ -47,10 +47,16 @@ pub struct Settings {
     pub computer_enabled: bool,
     #[serde(default = "default_computer_scope")]
     pub computer_scope: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 fn default_computer_scope() -> String {
     "ask".into()
+}
+
+fn default_theme() -> String {
+    "system".into()
 }
 
 impl Default for Settings {
@@ -87,6 +93,7 @@ impl Settings {
             update_check: true,
             computer_enabled: false,
             computer_scope: "ask".into(),
+            theme: "system".into(),
         }
     }
 }

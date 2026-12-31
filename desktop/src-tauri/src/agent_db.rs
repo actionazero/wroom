@@ -4,11 +4,84 @@
 use crate::models::now_ms;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
 pub struct AgentStore {
     pub path: PathBuf,
+}
+
+const POOL_MAX_IDLE_PER_PATH: usize = 8;
+static DB_CONNECTIONS_OPENED: AtomicUsize = AtomicUsize::new(0);
+
+fn connection_pool() -> &'static Mutex<HashMap<PathBuf, Vec<Connection>>> {
+    static POOL: OnceLock<Mutex<HashMap<PathBuf, Vec<Connection>>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Clears idle pooled SQLCipher connections (all paths, or one path). Must be called after a key
+/// rotation, a live restore or an auto-repair that replaces the database file.
+pub fn clear_connection_pool(path: Option<&Path>) {
+    if let Ok(mut pool) = connection_pool().lock() {
+        if let Some(p) = path {
+            pool.remove(p);
+        } else {
+            pool.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+fn pooled_idle_for(path: &Path) -> usize {
+    connection_pool()
+        .lock()
+        .ok()
+        .and_then(|pool| pool.get(path).map(|v| v.len()))
+        .unwrap_or(0)
+}
+
+pub fn connection_pool_stats() -> Value {
+    let idle: usize = connection_pool()
+        .lock()
+        .map(|p| p.values().map(|v| v.len()).sum())
+        .unwrap_or(0);
+    json!({"opened": DB_CONNECTIONS_OPENED.load(Ordering::Relaxed), "idle": idle})
+}
+
+/// Pooled SQLCipher connection: returned to the per-path pool on drop.
+pub struct PooledConnection {
+    conn: Option<Connection>,
+    path: PathBuf,
+}
+
+impl Deref for PooledConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("pooled connection")
+    }
+}
+
+impl DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("pooled connection")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            if let Ok(mut pool) = connection_pool().lock() {
+                let list = pool.entry(self.path.clone()).or_default();
+                if list.len() < POOL_MAX_IDLE_PER_PATH {
+                    list.push(conn);
+                }
+            }
+        }
+    }
 }
 
 fn s(v: Value) -> String {
@@ -210,6 +283,7 @@ pub(crate) fn set_cached_db_key(key: &str) {
     if let Ok(mut guard) = db_key_cache().lock() {
         *guard = Some(key.trim().to_string());
     }
+    clear_connection_pool(None);
 }
 
 pub(crate) fn current_db_key() -> Result<String, String> {
@@ -302,14 +376,28 @@ impl AgentStore {
         }
     }
 
-    pub fn conn(&self) -> Result<Connection, String> {
-        let conn = Connection::open(&self.path).map_err(|e| format!("SQLite : {e}"))?;
-        apply_db_key(&conn)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;",
-        )
-        .map_err(|e| format!("SQLite : {e}"))?;
-        Ok(conn)
+    pub fn conn(&self) -> Result<PooledConnection, String> {
+        let cached = connection_pool()
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.get_mut(&self.path).and_then(|v| v.pop()));
+        let conn = match cached {
+            Some(c) => c,
+            None => {
+                let conn = Connection::open(&self.path).map_err(|e| format!("SQLite : {e}"))?;
+                apply_db_key(&conn)?;
+                conn.execute_batch(
+                    "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
+                )
+                .map_err(|e| format!("SQLite : {e}"))?;
+                DB_CONNECTIONS_OPENED.fetch_add(1, Ordering::Relaxed);
+                conn
+            }
+        };
+        Ok(PooledConnection {
+            conn: Some(conn),
+            path: self.path.clone(),
+        })
     }
 
     pub fn init(&self) -> Result<(), String> {
@@ -597,6 +685,20 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
             let _ = audit_rechain(&conn);
             let _ = conn.execute_batch("PRAGMA user_version = 8;");
         }
+        if version < 9 {
+            let has_checkpoint = conn
+                .prepare("PRAGMA table_info(runs)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).any(|c| c == "checkpoint"))
+                })
+                .unwrap_or(false);
+            if !has_checkpoint {
+                let _ = conn.execute("ALTER TABLE runs ADD COLUMN checkpoint TEXT", []);
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 9;");
+        }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
             .query_row(
@@ -644,6 +746,7 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
                 "Nouvelle clé SQLCipher invalide (hexadécimal 32+ caractères attendu).".into(),
             );
         }
+        clear_connection_pool(Some(&self.path));
         let conn = Connection::open(&self.path).map_err(|e| format!("SQLite : {e}"))?;
         conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", old_key_hex))
             .map_err(|e| format!("Clé SQLCipher actuelle : {e}"))?;
@@ -653,6 +756,7 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         .map_err(|e| format!("Base chiffrée illisible avant rotation : {e}"))?;
         conn.execute_batch(&format!("PRAGMA rekey = \"x'{}'\";", new_key_hex))
             .map_err(|e| format!("Rotation de clé SQLCipher : {e}"))?;
+        clear_connection_pool(Some(&self.path));
         Ok(())
     }
 
@@ -1035,7 +1139,7 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
 
     pub fn run_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort FROM runs WHERE id=?1", params![id], |r| {
+        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort,(checkpoint IS NOT NULL) FROM runs WHERE id=?1", params![id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "sessionId": r.get::<_, String>(1)?, "goal": r.get::<_, String>(2)?,
                 "status": r.get::<_, String>(3)?, "source": r.get::<_, String>(4)?,
@@ -1044,9 +1148,41 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
                 "origin": r.get::<_, Option<String>>(8)?, "plan": r.get::<_, Option<String>>(9)?.map(parse).unwrap_or(Value::Null),
                 "result": r.get::<_, Option<String>>(10)?, "error": r.get::<_, Option<String>>(11)?,
                 "steps": r.get::<_, i64>(12)?, "tokens": r.get::<_, i64>(13)?, "createdAt": r.get::<_, i64>(14)?, "endedAt": r.get::<_, Option<i64>>(15)?,
-                "reasoningEffort": r.get::<_, Option<String>>(16)?
+                "reasoningEffort": r.get::<_, Option<String>>(16)?,
+                "hasCheckpoint": r.get::<_, i64>(17)? != 0
             }))
         }).optional().ok().flatten()
+    }
+
+    pub fn run_checkpoint_set(&self, id: &str, checkpoint: &Value) -> Result<(), String> {
+        let conn = self.conn()?;
+        let raw = serde_json::to_string(checkpoint).map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE runs SET checkpoint=?2 WHERE id=?1",
+            params![id, raw],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn run_checkpoint_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT checkpoint FROM runs WHERE id=?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    pub fn run_checkpoint_clear(&self, id: &str) {
+        if let Ok(conn) = self.conn() {
+            let _ = conn.execute("UPDATE runs SET checkpoint=NULL WHERE id=?1", params![id]);
+        }
     }
 
     pub fn runs_list(
@@ -3207,5 +3343,43 @@ mod tests {
         assert_eq!(store.usage_for_project("Alpha").0, 150);
         assert_eq!(store.usage_for_workflow("wf_demo").0, 150);
         assert!((store.usage_for_workflow("wf_demo").1 - 0.01).abs() < 1e-9);
+    }
+    #[test]
+    fn connection_pool_reuses_connections_and_checkpoint_roundtrips() {
+        let store = temp_store("pool-checkpoint");
+        let first = store.conn().unwrap();
+        drop(first);
+        assert!(
+            pooled_idle_for(&store.path) >= 1,
+            "la connexion doit retourner au pool"
+        );
+        let held = store.conn().unwrap();
+        let idle_while_held = pooled_idle_for(&store.path);
+        drop(held);
+        assert!(
+            idle_while_held + 1 <= pooled_idle_for(&store.path),
+            "une connexion en cache doit être réutilisée"
+        );
+        for _ in 0..10 {
+            let _ = store.kv_get("missing-key");
+        }
+        assert!(pooled_idle_for(&store.path) >= 1);
+        let sid = store.session_create("Checkpoint", None).unwrap();
+        let rid = store
+            .run_create(&sid, "But", "ui", None, None, None, None, None)
+            .unwrap();
+        assert_eq!(store.run_get(&rid).unwrap()["hasCheckpoint"], false);
+        store
+            .run_checkpoint_set(
+                &rid,
+                &json!({"version": 1, "ts": now_ms(), "messages": [{"role": "user", "content": "x"}], "steps": 2, "tokens": 42}),
+            )
+            .unwrap();
+        let cp = store.run_checkpoint_get(&rid).unwrap();
+        assert_eq!(cp["steps"], 2);
+        assert_eq!(store.run_get(&rid).unwrap()["hasCheckpoint"], true);
+        store.run_checkpoint_clear(&rid);
+        assert!(store.run_checkpoint_get(&rid).is_none());
+        assert_eq!(store.run_get(&rid).unwrap()["hasCheckpoint"], false);
     }
 }

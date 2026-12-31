@@ -241,10 +241,15 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const staffDot = useUi((s) => (s.snap?.employees ?? []).some((e) => e.openTasks > 0 && (e.status === "needs_account" || e.accountTrouble !== null)));
   const active = (route: string) => r.path === route || (route === "/studio" && r.name === "agent") || r.path.startsWith(route.replace("/general", "") + "/") || (route === "/settings/general" && r.path.startsWith("/settings"));
   return (
-    <nav aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col rounded-lg pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
+    <nav aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col overflow-hidden rounded-[22px] pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
       <div className={cx("drag flex h-12 items-center gap-2.5", collapsed ? "justify-center" : "px-5")}>
-        <img src={logo} alt="" width={30} height={30} className="size-[30px] rounded-[9px]" />
-        {!collapsed && <span className="text-md font-semibold tracking-tight text-ink">Wroom</span>}
+        <img src={logo} alt="" width={30} height={30} className="size-[30px] rounded-[10px] shadow-sm ring-1 ring-line" />
+        {!collapsed && (
+          <span className="flex flex-col leading-none">
+            <span className="text-md font-semibold tracking-tight text-ink">Wroom</span>
+            <span className="mt-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-ink-3">Studio local</span>
+          </span>
+        )}
       </div>
       <div className={cx("mb-1", collapsed ? "px-2" : "px-3")}>
         <button
@@ -252,7 +257,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
           onClick={() => window.dispatchEvent(new CustomEvent("wroom:command-palette"))}
           aria-label={t("Recherche globale")}
           title={t("Recherche globale (Ctrl+K)")}
-          className={cx("flex h-9 w-full items-center gap-2 rounded-[12px] bg-ink/5 text-sm text-ink-2 hover:bg-ink/8 hover:text-ink", collapsed ? "justify-center px-0" : "px-3")}
+          className={cx("flex h-9 w-full items-center gap-2 rounded-[12px] border border-line bg-ink/[0.035] text-sm text-ink-2 transition-colors hover:border-line-strong hover:bg-ink/8 hover:text-ink", collapsed ? "justify-center px-0" : "px-3")}
         >
           <Search className="size-4 shrink-0" aria-hidden />
           {!collapsed && <span className="flex-1 text-left">{t("Recherche globale")}</span>}
@@ -275,12 +280,15 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
                 aria-keyshortcuts={n.key ? `Control+${n.key}` : undefined}
                 title={collapsed ? `${tc("nav", n.label)}${n.key ? ` (Ctrl+${n.key})` : ""}` : n.key ? `Ctrl+${n.key}` : undefined}
                 className={cx(
-                  "relative flex h-11 items-center gap-3 rounded-[14px] text-base transition-colors duration-150",
+                  "relative flex h-11 items-center gap-3 rounded-[14px] text-base transition-all duration-150",
                   collapsed ? "w-11 justify-center" : "w-full px-3.5",
-                  on ? "bg-surface font-semibold text-ink shadow-sm" : "text-ink-2 hover:bg-surface/60 hover:text-ink",
+                  on
+                    ? "bg-gradient-to-r from-accent/15 via-surface to-surface font-semibold text-ink shadow-sm ring-1 ring-line"
+                    : "text-ink-2 hover:bg-surface/60 hover:text-ink",
                 )}
               >
-                <Icon className="size-[19px] shrink-0" aria-hidden />
+                {on && !collapsed && <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-accent" aria-hidden />}
+                <Icon className={cx("size-[19px] shrink-0", on && "text-accent-ink")} aria-hidden />
                 {!collapsed && <span className="flex-1 text-left">{tc("nav", n.label)}</span>}
                 {badge > 0 && !collapsed && (
                   <span className="min-w-6 rounded-full bg-ink/8 px-2 py-0.5 text-center text-xs font-semibold text-ink" aria-label={t("{badge} lượt chưa xong", { badge })}>

@@ -123,6 +123,18 @@ function General() {
         </div>
         <p className="text-sm text-ink-2">{t("Đổi thư mục chỉ áp dụng cho tệp mới; tệp cũ giữ nguyên chỗ. Còn trống {diskFreeBytes}.", { diskFreeBytes: formatBytes(engine.diskFreeBytes ?? 0) })}</p>
       </Card>
+      <Card title={t("Thème")} sub={t("Choisissez l'apparence de Wroom ou suivez le réglage du système.")}>
+        <Segmented
+          label={t("Thème de l'interface")}
+          value={s.theme ?? "system"}
+          onChange={(v) => void setSetting("theme", v)}
+          options={[
+            { value: "system", label: t("Système") },
+            { value: "light", label: t("Clair") },
+            { value: "dark", label: t("Sombre") },
+          ]}
+        />
+      </Card>
       <Card title={t("Hiển thị")} sub={t("Đang dùng: {effective}", { effective })}>
         <Segmented
           label={t("Chế độ kính")}

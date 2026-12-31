@@ -285,6 +285,8 @@ export function Diagnostics() {
               <Metric label={t("Version")} value={status.version} />
               <Metric label={t("Uptime")} value={`${Math.floor((status.uptimeSecs ?? 0) / 60)} min`} />
               <Metric label={t("Worker connecteurs")} value={worker.running ? t("Actif (PID {pid})", { pid: worker.pid ?? "?" }) : t("Arrêté")} tone={worker.running ? "ok" : "attention"} />
+              <Metric label={t("Worker — redémarrages / crashes")} value={`${worker.restarts ?? 0} / ${worker.crashes ?? 0}`} tone={(worker.crashes ?? 0) > 0 ? "attention" : "ok"} />
+              <Metric label={t("Connexions SQLCipher (ouvertes / en cache)")} value={`${status.agentDb?.pool?.opened ?? 0} / ${status.agentDb?.pool?.idle ?? 0}`} />
               <Metric label={t("API locale")} value={status.api?.enabled ? `http://127.0.0.1:${status.api.port}/v1` : t("Désactivée")} />
               <Metric label={t("Proxy egress")} value={status.egress?.running ? status.egress?.url : t("Inactif")} tone={status.egress?.running ? "ok" : "attention"} />
               <Metric label={t("Espace disque données")} value={status.diskFreeBytes != null ? formatBytes(status.diskFreeBytes) : t("Inconnu")} />

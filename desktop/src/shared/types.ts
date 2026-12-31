@@ -416,6 +416,8 @@ export interface Settings {
   notifications: boolean;
   launchAtLogin: boolean;
   displayMode: DisplayMode | "auto";
+  /** Color theme: follow the OS, or force light/dark. Missing in older saved states → system. */
+  theme?: "system" | "light" | "dark";
   lastRoute: string;
   closeToTrayExplained: boolean;
   /** R23 — API off by default; these three persist across restarts. */

@@ -53,6 +53,47 @@ test.describe("Bibliothèque 0.32", () => {
     await expect.poll(async () => (await lastCall(page, "library.trash"))?.input.assetIds).toEqual(["ast_2"]);
   });
 
+  test("traitement d'images par lot, audio vidéo et sous-titres Whisper", async ({ page }) => {
+    const video = {
+      ...img("ast_vid", "Vidéo démo", "sha-vid", { kind: "video", mime: "video/mp4", width: 1280, height: 720, durationMs: 8000 }),
+    };
+    await installMock(page, {
+      route: "/library",
+      assets: [img("ast_b1", "Image un", "sha-1"), img("ast_b2", "Image deux", "sha-2"), video],
+    });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Bibliothèque" })).toBeVisible();
+    const checks = page.locator('input[type="checkbox"][aria-label]');
+    await checks.nth(0).check();
+    await checks.nth(1).check();
+    await page.getByRole("button", { name: "Traiter par lot (2)" }).click();
+    const batch = page.getByRole("dialog");
+    await expect(batch.getByText("Traitement d'images par lot")).toBeVisible();
+    await batch.locator('input[type="number"]').first().fill("50");
+    await batch.locator("select").selectOption("webp");
+    await batch.getByRole("button", { name: "Traiter 2 image(s)" }).click();
+    await expect.poll(async () => (await lastCall(page, "image.batchEdit"))?.input).toMatchObject({ width: 50, format: "webp" });
+    await expect.poll(async () => ((await lastCall(page, "image.batchEdit"))?.input as { assetIds?: string[] } | undefined)?.assetIds?.length ?? 0).toBe(2);
+
+    await page.getByRole("button", { name: /Vidéo: Vidéo démo/ }).click();
+    await page.getByRole("button", { name: "Éditer l'audio (extraire / remplacer)" }).click();
+    const audio = page.getByRole("dialog");
+    await audio.getByRole("button", { name: "Extraire l'audio" }).click();
+    await expect.poll(async () => (await lastCall(page, "video.extractAudio"))?.input.format).toBe("mp3");
+    await expect(audio.locator('input[placeholder="uploads/audio.mp3"]')).toHaveValue("uploads/audio-test.mp3");
+    await audio.locator('input[type="number"]').first().fill("0.8");
+    await audio.getByRole("button", { name: "Remplacer la bande-son" }).click();
+    await expect.poll(async () => (await lastCall(page, "video.replaceAudio"))?.input).toMatchObject({ audioPath: "uploads/audio-test.mp3", volume: 0.8 });
+
+    await page.getByRole("button", { name: "Sous-titres (Whisper)" }).click();
+    const subs = page.getByRole("dialog");
+    await subs.locator("select").first().selectOption("fr");
+    await subs.locator("select").nth(1).selectOption("srt");
+    await subs.getByRole("button", { name: "Générer le fichier SRT" }).click();
+    await expect.poll(async () => (await lastCall(page, "video.subtitles"))?.input).toMatchObject({ language: "fr", burn: false });
+    await expect(subs.getByText("Bonjour Wroom")).toBeVisible();
+  });
+
   test("comparaison côte à côte et export ZIP multi-sélection", async ({ page }) => {
     await installMock(page, {
       route: "/library",
@@ -97,6 +138,16 @@ test.describe("Agent, accessibilité, mémoire et automatisations 0.32", () => {
     await page.keyboard.press("?");
     await expect(page.getByRole("dialog").getByText("Raccourcis clavier et accessibilité")).toBeVisible();
     await expect(page.getByRole("dialog").getByText("Palette de commandes et recherche globale")).toBeVisible();
+  });
+
+  test("thème sombre appliqué instantanément et mémorisé", async ({ page }) => {
+    await installMock(page, { route: "/settings/general" });
+    await page.goto("/");
+    await page.getByRole("radio", { name: "Sombre", exact: true }).click();
+    await expect.poll(async () => (await lastCall(page, "settings.set"))?.input).toMatchObject({ key: "theme", value: "dark" });
+    await expect.poll(async () => page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
+    await page.getByRole("radio", { name: "Clair", exact: true }).click();
+    await expect.poll(async () => page.evaluate(() => document.documentElement.dataset.theme)).toBe("light");
   });
 
   test("mémoire V2 : recherche, export, nettoyage ; automatisation : test à blanc et historique", async ({ page }) => {

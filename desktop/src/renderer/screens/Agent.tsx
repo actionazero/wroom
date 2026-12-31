@@ -523,8 +523,11 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   };
   const resumeRun = async (runId: string) => {
     try {
-      await call("agent.runResume", { runId });
-      pushToast({ tone: "info", title: t("Reprise de l'exécution demandée") }, 2500);
+      const r = await call<{ fromCheckpoint?: boolean }>("agent.runResume", { runId });
+      pushToast({
+        tone: "info",
+        title: r.fromCheckpoint ? t("Reprise exacte depuis le dernier checkpoint") : t("Reprise de l'exécution demandée"),
+      }, 3000);
       if (sessionId) await loadSession(sessionId);
     } catch {
       /* toast */
@@ -851,7 +854,13 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                     <div className="flex flex-wrap items-center gap-2 rounded-[12px] bg-danger/10 px-3 py-2 text-sm text-danger-ink">
                       <span className="min-w-0 flex-1">{activeRun?.error ?? runs[0]?.error}</span>
                       {runs[0] && ["failed", "cancelled"].includes(runs[0].status) && (
-                        <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} onClick={() => void resumeRun(runs[0].id)}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<RefreshCw className="size-3.5" />}
+                          title={runs[0].hasCheckpoint ? t("Reprise exacte depuis le dernier checkpoint") : t("Reprise de l'exécution demandée")}
+                          onClick={() => void resumeRun(runs[0].id)}
+                        >
                           {t("Reprendre l'exécution")}
                         </Button>
                       )}

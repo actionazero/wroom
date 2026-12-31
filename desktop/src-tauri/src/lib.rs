@@ -419,6 +419,14 @@ pub fn run() {
                     .ok();
             }
             engine::spawn_worker(app.handle().clone());
+            {
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        crate::worker::supervise_once().await;
+                    }
+                });
+            }
             agent::spawn_scheduler(app.handle().clone());
             update::spawn_checker(app.handle().clone());
             let handle = app.handle().clone();

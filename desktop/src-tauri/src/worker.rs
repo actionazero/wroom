@@ -11,8 +11,8 @@ use crate::agent_db::AgentStore;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use tokio::process::ChildStdin;
 use tokio::sync::{oneshot, Mutex};
@@ -24,12 +24,50 @@ struct WorkerHandle {
     stdin: Mutex<ChildStdin>,
     pending: PendingMap,
     next_id: AtomicU64,
-    #[allow(dead_code)]
+    closing: Arc<AtomicBool>,
     pid: u32,
 }
 
+#[derive(Clone, Default)]
+struct WorkerStats {
+    ever_started: bool,
+    restarts: u64,
+    crashes: u64,
+    last_exit_code: Option<i32>,
+    last_error: Option<String>,
+    last_start_at: i64,
+    last_crash_at: i64,
+}
+
 static WORKER: OnceLock<Mutex<Option<Arc<WorkerHandle>>>> = OnceLock::new();
-static WORKER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WORKER_STATS: OnceLock<StdMutex<WorkerStats>> = OnceLock::new();
+
+fn worker_stats() -> &'static StdMutex<WorkerStats> {
+    WORKER_STATS.get_or_init(|| StdMutex::new(WorkerStats::default()))
+}
+
+fn record_crash(error: &str, exit_code: Option<i32>) {
+    if let Ok(mut st) = worker_stats().lock() {
+        st.crashes += 1;
+        st.last_error = Some(error.to_string());
+        st.last_crash_at = crate::models::now_ms();
+        if exit_code.is_some() {
+            st.last_exit_code = exit_code;
+        }
+    }
+}
+
+fn transport_error(e: &str) -> bool {
+    e.starts_with("WRITE_FAILED:") || e.starts_with("WORKER_DOWN:")
+}
+
+fn display_worker_error(e: String) -> String {
+    e.strip_prefix("WORKER_DOWN:")
+        .or_else(|| e.strip_prefix("WRITE_FAILED:"))
+        .unwrap_or(&e)
+        .to_string()
+}
 
 /// True only inside the dedicated worker process (or during unit tests). Connector execution
 /// and connector secret reads refuse to run in the main application process outside this context.
@@ -72,6 +110,18 @@ async fn spawn_worker() -> Result<Arc<WorkerHandle>, String> {
         .ok_or("Worker connecteurs : sortie standard indisponible")?;
     let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let pending_reader = pending.clone();
+    let closing = Arc::new(AtomicBool::new(false));
+    let closing_reader = closing.clone();
+    {
+        if let Ok(mut st) = worker_stats().lock() {
+            if st.ever_started {
+                st.restarts += 1;
+            }
+            st.ever_started = true;
+            st.last_start_at = crate::models::now_ms();
+            st.last_error = None;
+        }
+    }
     tokio::spawn(async move {
         use tokio::io::{AsyncBufReadExt, BufReader};
         let mut lines = BufReader::new(stdout).lines();
@@ -96,10 +146,15 @@ async fn spawn_worker() -> Result<Arc<WorkerHandle>, String> {
                 let _ = tx.send(res);
             }
         }
-        // Worker disappeared: fail all in-flight requests.
+        // Worker disappeared: fail all in-flight requests so the caller can restart and retry.
+        if !closing_reader.load(Ordering::SeqCst) {
+            record_crash("Worker connecteurs arrêté de façon inattendue", None);
+        }
         let mut map = pending_reader.lock().await;
         for (_, tx) in map.drain() {
-            let _ = tx.send(Err("Worker connecteurs arrêté de façon inattendue.".into()));
+            let _ = tx.send(Err(
+                "WORKER_DOWN:Worker connecteurs arrêté de façon inattendue.".into(),
+            ));
         }
     });
     Ok(Arc::new(WorkerHandle {
@@ -107,6 +162,7 @@ async fn spawn_worker() -> Result<Arc<WorkerHandle>, String> {
         stdin: Mutex::new(stdin),
         pending,
         next_id: AtomicU64::new(1),
+        closing,
         pid,
     }))
 }
@@ -114,7 +170,21 @@ async fn spawn_worker() -> Result<Arc<WorkerHandle>, String> {
 async fn get_worker() -> Result<Arc<WorkerHandle>, String> {
     let mut slot = worker_slot().lock().await;
     if let Some(handle) = slot.as_ref() {
-        return Ok(handle.clone());
+        let alive = {
+            let mut child = handle.child.lock().await;
+            matches!(child.try_wait(), Ok(None))
+        };
+        if alive {
+            return Ok(handle.clone());
+        }
+        let dead = slot.take();
+        if let Some(h) = dead {
+            if !h.closing.load(Ordering::SeqCst) {
+                let mut child = h.child.lock().await;
+                let code = child.try_wait().ok().flatten().and_then(|s| s.code());
+                record_crash("Worker connecteurs arrêté de façon inattendue", code);
+            }
+        }
     }
     let handle = spawn_worker().await?;
     *slot = Some(handle.clone());
@@ -124,10 +194,93 @@ async fn get_worker() -> Result<Arc<WorkerHandle>, String> {
 async fn reset_worker() {
     let handle = { worker_slot().lock().await.take() };
     if let Some(handle) = handle {
-        let mut child = handle.child.lock().await;
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+        handle.closing.store(true, Ordering::SeqCst);
+        {
+            let mut child = handle.child.lock().await;
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        let mut pending = handle.pending.lock().await;
+        for (_, tx) in pending.drain() {
+            let _ = tx.send(Err("WORKER_DOWN:Worker connecteurs redémarré.".into()));
+        }
     }
+}
+
+/// Proactive supervision: if the connector worker died, records the exit and starts a fresh
+/// process. Called periodically by the main app; never spawns a worker that was never started.
+pub async fn supervise_once() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    let mut slot = worker_slot().lock().await;
+    let mut need_spawn = false;
+    if let Some(handle) = slot.as_ref() {
+        let state = {
+            let mut child = handle.child.lock().await;
+            child.try_wait().ok().flatten()
+        };
+        if let Some(status) = state {
+            let dead = slot.take();
+            if let Some(h) = dead {
+                if !h.closing.load(Ordering::SeqCst) {
+                    record_crash(
+                        "Worker connecteurs arrêté de façon inattendue",
+                        status.code(),
+                    );
+                }
+            }
+            need_spawn = true;
+        }
+    } else {
+        let ever = worker_stats()
+            .lock()
+            .map(|s| s.ever_started)
+            .unwrap_or(false);
+        need_spawn = ever;
+    }
+    if !need_spawn {
+        return false;
+    }
+    match spawn_worker().await {
+        Ok(handle) => {
+            *slot = Some(handle);
+            true
+        }
+        Err(e) => {
+            record_crash(&format!("Redémarrage worker impossible : {e}"), None);
+            false
+        }
+    }
+}
+
+/// Supervision status for diagnostics and health endpoints.
+pub async fn status() -> Value {
+    let slot = worker_slot().lock().await;
+    let (running, pid, pending) = if let Some(handle) = slot.as_ref() {
+        let alive = {
+            let mut child = handle.child.lock().await;
+            matches!(child.try_wait(), Ok(None))
+        };
+        let pending = handle.pending.lock().await.len();
+        (alive, if alive { handle.pid } else { 0 }, pending)
+    } else {
+        (false, 0, 0)
+    };
+    drop(slot);
+    let st = worker_stats().lock().map(|s| s.clone()).unwrap_or_default();
+    json!({
+        "running": running,
+        "pid": if running { json!(pid) } else { Value::Null },
+        "pending": pending,
+        "restarts": st.restarts,
+        "crashes": st.crashes,
+        "lastExitCode": st.last_exit_code,
+        "lastError": st.last_error,
+        "lastStartAt": st.last_start_at,
+        "lastCrashAt": st.last_crash_at,
+        "version": env!("CARGO_PKG_VERSION")
+    })
 }
 
 async fn send_once(req: &Value, timeout_s: u64) -> Result<Value, String> {
@@ -176,12 +329,18 @@ pub async fn request(op: &str, mut payload: Value, timeout_s: u64) -> Result<Val
     if cfg!(test) {
         return handle_request(payload).await;
     }
-    match send_once(&payload, timeout_s).await {
-        Err(e) if e.starts_with("WRITE_FAILED:") => {
-            reset_worker().await;
-            send_once(&payload, timeout_s).await
+    let mut attempt = 0u8;
+    loop {
+        match send_once(&payload, timeout_s).await {
+            Ok(v) => return Ok(v),
+            Err(e) if transport_error(&e) && attempt < 2 => {
+                attempt += 1;
+                reset_worker().await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                continue;
+            }
+            Err(e) => return Err(display_worker_error(e)),
         }
-        other => other,
     }
 }
 
@@ -691,5 +850,23 @@ mod tests {
     async fn request_roundtrip_in_tests_uses_handler() {
         let res = request("ping", json!({}), 5).await.unwrap();
         assert_eq!(res["pong"], true);
+    }
+    #[test]
+    fn transport_errors_are_identified_for_retry() {
+        assert!(transport_error("WRITE_FAILED:broken pipe"));
+        assert!(transport_error("WORKER_DOWN:crashed"));
+        assert!(!transport_error(
+            "Worker connecteurs : délai dépassé (20 s)."
+        ));
+        assert!(!transport_error("Outil inconnu"));
+        assert_eq!(display_worker_error("WORKER_DOWN:boom".into()), "boom");
+    }
+
+    #[tokio::test]
+    async fn supervision_status_is_available_without_spawning_in_tests() {
+        let st = status().await;
+        assert!(st["running"].is_boolean());
+        assert!(st["restarts"].is_number());
+        assert!(!supervise_once().await);
     }
 }

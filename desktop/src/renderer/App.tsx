@@ -94,6 +94,24 @@ function applyUiPrefs() {
   else delete document.documentElement.dataset.contrast;
 }
 
+function useTheme() {
+  const theme = useUi((s) => s.snap?.settings.theme ?? "system");
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const effective = theme === "dark" || (theme === "system" && mq.matches) ? "dark" : "light";
+      document.documentElement.dataset.theme = effective;
+      document.documentElement.style.colorScheme = effective;
+    };
+    apply();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", apply);
+      return () => mq.removeEventListener("change", apply);
+    }
+    return undefined;
+  }, [theme]);
+}
+
 function useDisplayMode() {
   const mode = useUi((s) => s.snap?.settings.displayMode ?? "auto");
   const gpu = useUi((s) => s.snap?.engine.gpuCompositing ?? true);
@@ -135,6 +153,7 @@ function useLanguage(): Locale {
 export function App() {
   useBoot();
   useDisplayMode();
+  useTheme();
   const lang = useLanguage();
   const ready = useUi((s) => s.ready);
   const bootError = useUi((s) => s.bootError);

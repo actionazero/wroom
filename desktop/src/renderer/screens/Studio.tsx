@@ -128,7 +128,7 @@ export function Studio({ agent = false }: { agent?: boolean } = {}) {
       <div className="relative flex h-full flex-col items-center justify-center px-8 pb-10" {...dropProps}>
         <HelpButton className="absolute right-6 top-4 text-ink-2 hover:text-ink" />
         <div className="flex w-full max-w-[760px] flex-col items-center">
-          <h1 className="text-center text-2xl font-semibold tracking-tight text-ink">{t("Hôm nay anh muốn tạo gì?")}</h1>
+          <h1 className="text-gradient text-center text-2xl font-semibold tracking-tight">{t("Hôm nay anh muốn tạo gì?")}</h1>
           <p className="mt-3 text-center text-md text-ink-2">
             {readyProviders > 0
               ? t("Fournisseurs prêts : {count} · images ~15 s, vidéos ~1 min", { count: readyProviders })
@@ -146,9 +146,11 @@ export function Studio({ agent = false }: { agent?: boolean } = {}) {
                   setDraft({ prompt: t(s.prompt), kind: s.kind, mode: "text", references: [] });
                   focusComposer();
                 }}
-                className="glass-card group flex flex-col gap-2 rounded-md p-4 text-left transition-transform duration-150 hover:-translate-y-0.5"
+                className="glass-card premium-lift group flex flex-col gap-2.5 rounded-[20px] p-4 text-left"
               >
-                <s.icon className="size-5 text-ink-2 group-hover:text-accent-ink" aria-hidden />
+                <span className="premium-icon-tile size-9 transition-transform duration-200 group-hover:scale-105">
+                  <s.icon className="size-[18px]" aria-hidden />
+                </span>
                 <span className="text-base font-medium text-ink">{t(s.title)}</span>
                 <span className="line-clamp-2 text-sm text-ink-2">{t(s.prompt)}</span>
               </button>

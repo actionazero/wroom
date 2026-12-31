@@ -409,11 +409,38 @@ pub fn transform_image(src: &Path, out: &Path, opts: &ImageEdit) -> Result<(), S
 
 /// Composes a multi-segment timeline with ffmpeg: trims each clip, joins with transition(s) and
 /// optionally muxes an audio track from the workspace. `cut` concatenates without transition.
+#[derive(Clone, Debug)]
+pub struct AudioTrack {
+    pub path: std::path::PathBuf,
+    pub volume: f64,
+    pub fade_in_s: f64,
+    pub fade_out_s: f64,
+}
+
 pub async fn compose_timeline(
     clips: &[(std::path::PathBuf, f64, f64)],
     transition: &str,
     transition_s: f64,
     audios: &[std::path::PathBuf],
+    output: &Path,
+) -> Result<(), String> {
+    let tracks: Vec<AudioTrack> = audios
+        .iter()
+        .map(|p| AudioTrack {
+            path: p.clone(),
+            volume: 1.0,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
+        })
+        .collect();
+    compose_timeline_tracks(clips, transition, transition_s, &tracks, output).await
+}
+
+pub async fn compose_timeline_tracks(
+    clips: &[(std::path::PathBuf, f64, f64)],
+    transition: &str,
+    transition_s: f64,
+    audios: &[AudioTrack],
     output: &Path,
 ) -> Result<(), String> {
     if clips.is_empty() {
@@ -459,14 +486,14 @@ pub async fn compose_timeline(
     }
     let mut audio_indices = Vec::new();
     for (j, a) in audios.iter().enumerate() {
-        if !a.is_file() {
+        if !a.path.is_file() {
             return Err(format!(
                 "Piste audio {} introuvable dans le workspace.",
                 j + 1
             ));
         }
         let idx = clips.len() + j;
-        args.extend(["-i".into(), a.to_string_lossy().to_string()]);
+        args.extend(["-i".into(), a.path.to_string_lossy().to_string()]);
         audio_indices.push(idx);
     }
     let mut filter = String::new();
@@ -501,11 +528,33 @@ pub async fn compose_timeline(
         if !filter.ends_with(';') {
             filter.push(';');
         }
+        let total_duration: f64 = match transition {
+            "cut" => durations.iter().sum(),
+            _ if durations.len() > 1 => {
+                (durations.iter().sum::<f64>() - t * (durations.len() - 1) as f64).max(0.1)
+            }
+            _ => durations.iter().sum(),
+        };
         let mut ins = String::new();
         for (j, idx) in audio_indices.iter().enumerate() {
-            filter.push_str(&format!(
-                "[{idx}:a]aresample=async=1,asetpts=PTS-STARTPTS[a{j}];"
-            ));
+            let track = &audios[j];
+            let mut af = format!("[{idx}:a]aresample=async=1,asetpts=PTS-STARTPTS");
+            if (track.volume - 1.0).abs() > 1e-3 {
+                af.push_str(&format!(",volume={:.3}", track.volume.clamp(0.0, 2.0)));
+            }
+            if track.fade_in_s > 0.0 {
+                af.push_str(&format!(
+                    ",afade=t=in:st=0:d={:.3}",
+                    track.fade_in_s.min(total_duration)
+                ));
+            }
+            if track.fade_out_s > 0.0 {
+                let d = track.fade_out_s.min(total_duration);
+                let st = (total_duration - d).max(0.0);
+                af.push_str(&format!(",afade=t=out:st={st:.3}:d={d:.3}"));
+            }
+            af.push_str(&format!("[a{j}];"));
+            filter.push_str(&af);
             ins.push_str(&format!("[a{j}]"));
         }
         if audio_indices.len() == 1 {
@@ -546,6 +595,178 @@ pub async fn compose_timeline(
         output.to_string_lossy().to_string(),
     ]);
     run_ff(&args, 360).await
+}
+
+/// Extracts the audio track of a video into a local file (m4a/aac, wav or mp3).
+pub async fn extract_audio(video: &Path, out: &Path, format: &str) -> Result<(), String> {
+    if !video.is_file() {
+        return Err("Vidéo introuvable.".into());
+    }
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let fmt = format.to_ascii_lowercase();
+    let codec_args: Vec<&str> = match fmt.as_str() {
+        "wav" => vec!["-vn", "-c:a", "pcm_s16le"],
+        "mp3" => vec!["-vn", "-c:a", "libmp3lame", "-q:a", "2"],
+        _ => vec!["-vn", "-c:a", "aac", "-b:a", "192k"],
+    };
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        video.to_string_lossy().to_string(),
+    ];
+    args.extend(codec_args.into_iter().map(String::from));
+    args.push(out.to_string_lossy().to_string());
+    run_ff(&args, 120).await?;
+    if !out.is_file() {
+        return Err("Extraction audio : fichier de sortie absent.".into());
+    }
+    Ok(())
+}
+
+/// Replaces the audio track of a video with another audio file, optionally applying volume/fades.
+pub async fn replace_video_audio(
+    video: &Path,
+    audio: &Path,
+    out: &Path,
+    volume: f64,
+    fade_in_s: f64,
+    fade_out_s: f64,
+) -> Result<(), String> {
+    if !video.is_file() {
+        return Err("Vidéo introuvable.".into());
+    }
+    if !audio.is_file() {
+        return Err("Piste audio introuvable dans le workspace.".into());
+    }
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let dur_s = probe_duration_ms(video)
+        .map(|ms| ms as f64 / 1000.0)
+        .unwrap_or(0.0);
+    let mut af = String::new();
+    if (volume - 1.0).abs() > 1e-3 {
+        af.push_str(&format!("volume={:.3}", volume.clamp(0.0, 2.0)));
+    }
+    if fade_in_s > 0.0 {
+        if !af.is_empty() {
+            af.push(',');
+        }
+        af.push_str(&format!("afade=t=in:st=0:d={:.3}", fade_in_s));
+    }
+    if fade_out_s > 0.0 && dur_s > 0.0 {
+        if !af.is_empty() {
+            af.push(',');
+        }
+        let d = fade_out_s.min(dur_s);
+        af.push_str(&format!(
+            "afade=t=out:st={:.3}:d={d:.3}",
+            (dur_s - d).max(0.0)
+        ));
+    }
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        video.to_string_lossy().to_string(),
+        "-i".into(),
+        audio.to_string_lossy().to_string(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "1:a:0".into(),
+    ];
+    if !af.is_empty() {
+        args.extend(["-filter:a".into(), af]);
+    }
+    args.extend([
+        "-c:v".into(),
+        "copy".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-shortest".into(),
+        out.to_string_lossy().to_string(),
+    ]);
+    run_ff(&args, 240).await?;
+    if !out.is_file() {
+        return Err("Remplacement audio : fichier de sortie absent.".into());
+    }
+    Ok(())
+}
+
+/// Burns an SRT subtitle file into a video (libx264 re-encode, original audio kept).
+pub async fn burn_subtitles(video: &Path, srt: &Path, out: &Path) -> Result<(), String> {
+    if !video.is_file() {
+        return Err("Vidéo introuvable.".into());
+    }
+    if !srt.is_file() {
+        return Err("Fichier de sous-titres introuvable.".into());
+    }
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let escaped = srt
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'");
+    let vf = format!(
+        "subtitles='{escaped}':force_style='FontName=DejaVu Sans,FontSize=20,Outline=1,Shadow=0'"
+    );
+    let args: Vec<String> = vec![
+        "-y".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        video.to_string_lossy().to_string(),
+        "-vf".into(),
+        vf,
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-crf".into(),
+        "22".into(),
+        "-c:a".into(),
+        "copy".into(),
+        out.to_string_lossy().to_string(),
+    ];
+    run_ff(&args, 360).await?;
+    if !out.is_file() {
+        return Err("Incrustation des sous-titres : fichier de sortie absent.".into());
+    }
+    Ok(())
+}
+
+/// Writes a sidecar `.srt` file next to the video (returns the path).
+pub fn write_srt_sidecar(
+    video: &Path,
+    srt: &str,
+    language: &str,
+) -> Result<std::path::PathBuf, String> {
+    let lang: String = language
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(12)
+        .collect();
+    let stem = video
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let path = if lang.is_empty() || lang == "auto" {
+        video.with_file_name(format!("{stem}.srt"))
+    } else {
+        video.with_file_name(format!("{stem}.{lang}.srt"))
+    };
+    std::fs::write(&path, srt).map_err(|e| format!("Écriture SRT : {e}"))?;
+    Ok(path)
 }
 
 pub fn probe_duration_ms(path: &Path) -> Option<i64> {
@@ -839,5 +1060,30 @@ mod tests {
         );
         assert!(bad.is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn srt_sidecar_names_auto_and_language_paths() {
+        let base = std::env::temp_dir().join(format!("wroom-srt-{}", uuid_like()));
+        std::fs::create_dir_all(&base).unwrap();
+        let video = base.join("clip.mp4");
+        std::fs::write(&video, b"x").unwrap();
+        let auto = write_srt_sidecar(
+            &video,
+            "1\n00:00:00,000 --> 00:00:01,000\nBonjour\n",
+            "auto",
+        )
+        .unwrap();
+        assert_eq!(auto.file_name().unwrap(), "clip.srt");
+        let fr =
+            write_srt_sidecar(&video, "1\n00:00:00,000 --> 00:00:01,000\nBonjour\n", "fr").unwrap();
+        assert_eq!(fr.file_name().unwrap(), "clip.fr.srt");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn uuid_like() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
     }
 }
