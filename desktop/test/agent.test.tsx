@@ -214,8 +214,8 @@ describe("Agent approval dialog", () => {
     expect(screen.getByText("Exécuter une commande")).toBeInTheDocument();
     expect(screen.getByTestId("computer-approval-args")).toHaveTextContent("ls -la");
     expect(screen.getByText(/sandbox/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Autoriser" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("computer.resolveApproval", { id: "apr_tool", allow: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Une fois" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("computer.resolveApproval", { id: "apr_tool", allow: true, scope: "once" }));
   });
 
   it("can always allow an agent tool from the dialog", async () => {
@@ -223,8 +223,7 @@ describe("Agent approval dialog", () => {
     setState({ approval: { id: "apr_always", kind: "agent", tool: "write_file", arguments: { path: "a.txt", content: "x" } } });
     render(<ComputerApprovalDialog />);
     fireEvent.click(screen.getByRole("button", { name: "Toujours autoriser cet outil" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent.policySet", { tool: "write_file", policy: "allow" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith("computer.resolveApproval", { id: "apr_always", allow: true }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("computer.resolveApproval", { id: "apr_always", allow: true, scope: "always" }));
   });
 
   it("clears the approval when the server signals resolution", async () => {

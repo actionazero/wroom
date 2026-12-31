@@ -77,6 +77,12 @@ pub struct AppState {
     pub approval_info: std::sync::Arc<tokio::sync::Mutex<HashMap<String, serde_json::Value>>>,
     /// Scoped tool grants: tool name -> expiry timestamp (None = until app exit).
     pub tool_grants: std::sync::Arc<tokio::sync::Mutex<HashMap<String, Option<i64>>>>,
+    /// « Pour cette tâche » : identifiant de tâche/exécution -> outils approuvés.
+    pub task_grants:
+        std::sync::Arc<tokio::sync::Mutex<HashMap<String, std::collections::HashSet<String>>>>,
+    /// « Pour ce site » : outil -> domaines approuvés (persistés dans agent.db).
+    pub site_grants:
+        std::sync::Arc<tokio::sync::Mutex<HashMap<String, std::collections::HashSet<String>>>>,
     pub run_cancels:
         std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub agent: crate::agent_db::AgentStore,
@@ -279,6 +285,15 @@ impl AppState {
                 }
             }
         }
+        let site_grants = agent
+            .kv_get("approvalSiteGrants")
+            .and_then(|raw| serde_json::from_str::<HashMap<String, Vec<String>>>(&raw).ok())
+            .map(|m| {
+                m.into_iter()
+                    .map(|(tool, sites)| (tool, sites.into_iter().collect()))
+                    .collect::<HashMap<String, std::collections::HashSet<String>>>()
+            })
+            .unwrap_or_default();
         AppState {
             db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
             paths,
@@ -289,6 +304,8 @@ impl AppState {
             approvals: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             approval_info: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             tool_grants: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            task_grants: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            site_grants: std::sync::Arc::new(tokio::sync::Mutex::new(site_grants)),
             run_cancels: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             agent,
             started: std::time::Instant::now(),

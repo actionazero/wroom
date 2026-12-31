@@ -1425,8 +1425,15 @@ async fn resolve_agent_approval(
         Err(r) => return r,
     };
     let allow = body.get("allow").and_then(|v| v.as_bool()).unwrap_or(false);
-    let resolved =
-        crate::agent::resolve_approval_with_info(&ctx.app, &ctx.approvals, &id, allow).await;
+    let scope = body.get("scope").and_then(|v| v.as_str());
+    let resolved = crate::agent::resolve_approval_scoped(
+        &ctx.app,
+        &ctx.approvals,
+        &id,
+        allow,
+        if allow { scope } else { None },
+    )
+    .await;
     log_request(
         &ctx,
         Some(key),

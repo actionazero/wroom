@@ -13,7 +13,7 @@ dans un audit local. Les données de l'agent vivent dans
    - puis fournisseurs compatibles OpenAI (`/chat/completions` : OpenRouter, DeepSeek, NVIDIA…).
 3. Le modèle peut appeler `update_plan` puis des outils ; chaque appel est :
    - vérifié par la **politique d'outil** (`allow`, `ask`, `deny`),
-   - approuvé dans la fenêtre Wroom si nécessaire : modale avec indice de risque, **aperçu d'écran** pour Computer Use, notification système critique + fenêtre ramenée au premier plan, et bouton **« Toujours autoriser cet outil »** (politique `allow`),
+   - approuvé dans la fenêtre Wroom si nécessaire : modale avec indice de risque, **aperçu d'écran** pour Computer Use, notification système critique + fenêtre ramenée au premier plan, et portées fines **« Une fois / Pour cette tâche / Pour ce site / Toujours autoriser cet outil »** mémorisées côté serveur (tâche en cours, domaine du site ou politique `allow` persistante),
    - exécuté avec timeout et **annulation immédiate** (`agent.cancel` / `POST /v1/agent/runs/{id}/cancel` coupe l'appel LLM ou l'outil en cours), puis journalisé dans `audit` (avec statut `ok/error` structuré) et renvoyé au modèle.
 4. Si la limite d'étapes (`maxSteps`, 30 par défaut, jusqu'à 100) est atteinte sans réponse finale, une dernière complétion sans outils demande au modèle une synthèse de ce qui a déjà été recueilli (confirmé / incertain).
 5. La boucle continue jusqu'à la réponse finale, l'annulation ou une erreur. Une réponse vide est relancée
@@ -129,7 +129,7 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 - **Dictée manuelle** : `voice.recordStart` démarre un enregistrement sans limite de durée, `voice.recordStop` l'arrête proprement et renvoie la transcription, `voice.recordCancel` l'annule (changement d'écran, fermeture de l'application). L'interface utilise un bouton bascule « Activer la dictée » / « Désactiver la dictée » dans le mode Agent et dans Connecteurs › Voix.
 
 ## Approbations distantes, sous-agents, sessions et sauvegardes (0.12.0)
-- **PWA / mobile** : `GET /v1/agent/approvals` (staff) liste les approbations en attente (outil, arguments, date) ; `POST /v1/agent/approvals/{id}` `{allow:true|false}` accepte ou refuse l'action (agent et Computer Use) depuis la PWA, avec journalisation.
+- **PWA / mobile** : `GET /v1/agent/approvals` (staff) liste les approbations en attente (outil, arguments, tâche, site, date) ; `POST /v1/agent/approvals/{id}` `{allow:true|false, scope?}` accepte ou refuse l'action (agent et Computer Use) depuis la PWA, avec journalisation ; `scope` accepte `once`, `task`, `site`, `always` (ou `session`/`hour`).
 - **Sous-agents** : outil `delegate_task {task, context?, tools?, max_steps?}` ; contexte isolé, outils restreints par liste, sous-agent sans récursion, mêmes politiques/approbations/audit (`subagent_tool`). Utile pour déléguer recherche/analyse en parallèle.
 - **Sessions** : chats latéraux et branches (`agent.sessionFork {sessionId, kind:"side"|"fork", messageId?}`), renommage (`agent.sessionRename`), recherche et export Markdown dans l'UI ; colonnes `sessions.parent_id`, `sessions.kind` (migration v5).
 - **Sauvegardes complètes** : `agent.backupCreate` archive `state.json`, `agent.db` et `workspace` dans `backups/wroom-backup-*.zip` (chiffrement AES-256 si mot de passe défini via `agent.setBackupPassphrase`, secret trousseau) ; automatique selon `autoBackup`/`backupIntervalHours`/`backupRetentionDays` dans le planificateur ; `agent.backupList` ; `agent.backupRestore` prépare `restore-pending/` appliqué au démarrage (état/base/workspace). Test de restauration manuel recommandé avant de compter dessus.
@@ -329,3 +329,4 @@ l'application arrêtent Chromium.
   (`tauri-driver` + `WebKitWebDriver` sous Xvfb).
 - Approbations et journal d'audit locaux ; aucune télémétrie.
 - Les clés API externes `staff` sont requises pour déclencher l'agent via REST/MCP.
+- **Lieux** : `places_search` interroge **Google Places** (clé `googlePlacesApiKey` dans le trousseau, Réglages › Fournisseurs) pour les notes, avis, « ouvert maintenant » et le niveau de prix, puis bascule automatiquement sur **OpenStreetMap** sans clé ou en cas d'erreur/quota.

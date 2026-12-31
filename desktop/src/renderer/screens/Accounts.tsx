@@ -1,6 +1,6 @@
-import { AlertTriangle, CheckCircle2, Cpu, Download, KeyRound, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Cpu, Download, KeyRound, MapPin, Pencil, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
 import { AVATARS } from "../lib/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ProviderView } from "@shared/types";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
@@ -391,6 +391,76 @@ function PullDialog({ provider, onClose }: { provider: ProviderView; onClose: ()
   );
 }
 
+function PlacesCard() {
+  const [status, setStatus] = useState<{ configured: boolean; keyHint: string | null; provider: string } | null>(null);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void call<{ configured: boolean; keyHint: string | null; provider: string }>("agent.placesStatus", {}, { quiet: true }).then(
+      (r) => live && setStatus(r),
+      () => live && setStatus({ configured: false, keyHint: null, provider: "openstreetmap" }),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const save = async (apiKey: string) => {
+    setBusy(true);
+    try {
+      const r = await call<{ configured: boolean; keyHint: string | null; provider: string }>("agent.placesSetKey", { apiKey });
+      setStatus(r);
+      setKey("");
+      pushToast({ tone: "ok", title: apiKey ? t("Clé Google Places enregistrée") : t("Clé Google Places retirée") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="glass-card mt-5 rounded-lg p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <MapPin className="size-4 text-ink-2" aria-hidden />
+            <h2 className="text-base font-semibold text-ink">{t("Lieux — Google Places (optionnel)")}</h2>
+            <Pill tone={status?.configured ? "ok" : "neutral"}>
+              {status?.configured ? t("Clé configurée") : t("OpenStreetMap (sans notes/avis)")}
+            </Pill>
+          </div>
+          <p className="mt-1 text-sm text-ink-2">
+            {t("Avec une clé Google Places, les recherches de lieux (Discuter, Auto et Agent) affichent la note, les avis, « ouvert maintenant » et le niveau de prix. Sans clé, Wroom utilise OpenStreetMap (gratuit, sans notes/avis). La clé reste dans le trousseau système.")}
+          </p>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <div className="min-w-[240px] flex-1">
+          <Field label={t("Clé API Google Places")} htmlFor="places-key">
+            <TextInput
+              id="places-key"
+              type="password"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={status?.configured && status.keyHint ? t("Clé configurée ({hint}) — laisser vide pour conserver", { hint: status.keyHint }) : "AIza…"}
+              autoComplete="off"
+            />
+          </Field>
+        </div>
+        <Button size="sm" icon={<Save className="size-3.5" />} loading={busy} disabled={!key.trim()} onClick={() => void save(key.trim())}>
+          {t("Enregistrer la clé")}
+        </Button>
+        {status?.configured && (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save("")}>
+            {t("Retirer la clé")}
+          </Button>
+        )}
+      </div>
+      <p className="mt-2 text-xs text-ink-3">{t("Activez « Places API (New) » dans Google Cloud et restreignez la clé à cette API. Repli automatique sur OpenStreetMap en cas d'erreur ou de quota.")}</p>
+    </section>
+  );
+}
+
 export function Accounts() {
   const providers = useUi((s) => s.snap?.providers ?? []);
   const [editing, setEditing] = useState<ProviderView | "new" | null>(null);
@@ -557,6 +627,8 @@ export function Accounts() {
           })}
         </div>
       )}
+
+      <PlacesCard />
 
       <p className="mt-5 flex items-center gap-2 text-xs text-ink-3">
         <Sparkles className="size-3.5" aria-hidden />

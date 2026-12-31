@@ -1436,6 +1436,91 @@ pub fn cmd_chat_create(
     job_detail(db, &j.id)
 }
 
+/// Comparateur de modèles : lance le même prompt (mêmes pièces jointes) sur deux fournisseurs/modèles
+/// dans deux conversations séparées partageant un identifiant de comparaison.
+pub fn cmd_chat_compare(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let prompt = get_s(input, "prompt");
+    if prompt.trim().is_empty() {
+        return Err(CmdError::validation("Thiếu câu hỏi"));
+    }
+    let reference_ids = get_strs(input, "referenceIds");
+    let account_pref = get_opt_s(input, "accountPref").unwrap_or_else(|| "auto".into());
+    let client_request_id = get_opt_s(input, "clientRequestId");
+    let provider_a = input
+        .get("providerIdA")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let model_a = input
+        .get("modelA")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let provider_b = input
+        .get("providerIdB")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let model_b = input
+        .get("modelB")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if provider_a.is_none() || model_a.is_none() || provider_b.is_none() || model_b.is_none() {
+        return Err(CmdError::validation(
+            "Deux fournisseurs/modèles doivent être choisis pour comparer.",
+        ));
+    }
+    let compare_id = format!("cmp_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let mut ids: Vec<(String, String)> = Vec::new();
+    for (pid, model, suffix) in [(provider_a, model_a, "a"), (provider_b, model_b, "b")] {
+        db.next_job_seq += 1;
+        let mut j = Job::new(
+            db.next_job_seq,
+            "chat",
+            if reference_ids.is_empty() {
+                "text"
+            } else {
+                "reference"
+            },
+            &prompt,
+            &account_pref,
+            reference_ids.clone(),
+            client_request_id
+                .as_ref()
+                .map(|id| format!("{id}:{suffix}")),
+            None,
+            None,
+        );
+        j.provider_id = pid.clone();
+        j.model = model.clone();
+        j.compare_id = Some(compare_id.clone());
+        let rev = db.bump();
+        j.rev = rev;
+        db.jobs.push(j.clone());
+        job_event(db, events, &j);
+        ids.push((j.id.clone(), suffix.to_string()));
+    }
+    emit_counts(db, events);
+    let (a, b) = (ids[0].0.clone(), ids[1].0.clone());
+    Ok(json!({"comparisonId": compare_id, "a": a, "b": b}))
+}
+
+pub fn cmd_chat_comparison(db: &Db, input: &Value) -> Result<Value, CmdError> {
+    let cid = get_s(input, "comparisonId");
+    let jobs: Vec<Value> = db
+        .jobs
+        .iter()
+        .filter(|j| j.compare_id.as_deref() == Some(cid.as_str()))
+        .map(job_public)
+        .collect();
+    Ok(json!({"comparisonId": cid, "jobs": jobs}))
+}
+
 pub fn cmd_chat_conversation(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let cid = get_s(input, "conversationId");
     let jobs: Vec<Value> = db
@@ -2578,6 +2663,48 @@ mod tests {
         let del = cmd_library_collection_delete(&mut db, &mut events, &json!({"id": cid})).unwrap();
         assert_eq!(del["assetsUpdated"], 2);
         assert!(db.assets.iter().all(|x| x.collection_id.is_none()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn chat_compare_creates_two_jobs_on_the_same_prompt() {
+        let base = std::env::temp_dir().join(format!("wroom-compare-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&base);
+        let mut db = Db::new(base.to_string_lossy().to_string());
+        let mut events = Vec::new();
+        let res = cmd_chat_compare(
+            &mut db,
+            &mut events,
+            &json!({
+                "prompt": "Explique la photosynthèse",
+                "providerIdA": "ollama",
+                "modelA": "gemma4:e2b",
+                "providerIdB": "deepseek",
+                "modelB": "deepseek-flash"
+            }),
+        )
+        .unwrap();
+        let cid = res["comparisonId"].as_str().unwrap().to_string();
+        assert_eq!(db.jobs.len(), 2);
+        assert_eq!(db.jobs[0].kind, "chat");
+        assert_eq!(db.jobs[1].kind, "chat");
+        assert_eq!(db.jobs[0].prompt, "Explique la photosynthèse");
+        assert_eq!(db.jobs[1].prompt, "Explique la photosynthèse");
+        assert_eq!(db.jobs[0].provider_id.as_deref(), Some("ollama"));
+        assert_eq!(db.jobs[1].provider_id.as_deref(), Some("deepseek"));
+        assert_eq!(db.jobs[0].model.as_deref(), Some("gemma4:e2b"));
+        assert_eq!(db.jobs[1].model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(db.jobs[0].compare_id.as_deref(), Some(cid.as_str()));
+        assert_eq!(db.jobs[1].compare_id.as_deref(), Some(cid.as_str()));
+        assert_ne!(db.jobs[0].conversation_id, db.jobs[1].conversation_id);
+        let list = cmd_chat_comparison(&db, &json!({"comparisonId": cid})).unwrap();
+        assert_eq!(list["jobs"].as_array().unwrap().len(), 2);
+        let bad = cmd_chat_compare(
+            &mut db,
+            &mut events,
+            &json!({"prompt": "Test", "providerIdA": "ollama"}),
+        );
+        assert!(bad.is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

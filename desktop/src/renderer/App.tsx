@@ -4,6 +4,7 @@ import type { Snapshot } from "@shared/types";
 import { CommandPalette, Sidebar, SystemBanners, TitleBar, Toasts } from "./components/Chrome";
 import { Confirm } from "./components/Overlay";
 import { ComputerApprovalDialog } from "./components/ComputerApproval";
+import { ChatCompareDialog } from "./components/ChatCompare";
 import { Dialog } from "./components/Overlay";
 import { Button, Spinner } from "./components/ui";
 import { cx } from "./lib/ui";
@@ -300,6 +301,7 @@ export function App() {
       </div>
       <Toasts />
       <ComputerApprovalDialog />
+      <ChatCompareDialog />
       <Dialog open={helpOpen} onClose={() => setHelpOpen(false)} title={t("Raccourcis clavier et accessibilité")} width={560} footer={<Button onClick={() => setHelpOpen(false)}>{t("Fermer")}</Button>}>
         <div className="flex flex-col gap-3 text-sm">
           <div className="grid grid-cols-[160px_1fr] gap-x-3 gap-y-2">

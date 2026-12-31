@@ -19,7 +19,7 @@ import { t } from "@shared/i18n";
 // Build 2.0 S02c/S03c — a Hỏi đáp answer: the text Muse wrote (verbatim) and the files it returned (R83–R85).
 
 /** R85 — why “Hỏi tiếp” is off: the conversation already has an unfinished turn. */
-export const CONVERSATION_BUSY = "Hội thoại đang có lượt chưa xong — chờ lượt đó xong rồi hỏi tiếp";
+export const CONVERSATION_BUSY = "Un tour est déjà en cours dans cette conversation — votre message sera mis en file et exécuté juste après.";
 
 /** Collapsed answers show this many characters; the full text is one click away. */
 const ANSWER_PREVIEW = 1_200;
@@ -283,14 +283,14 @@ export function ChatAnswer({ job, files, alias, compact = false }: { job: Job; f
       ) : (
         !files.length && <p className="text-sm text-ink-2">{t("Muse không viết câu trả lời nào.")}</p>
       )}
-      {!!job.choices?.length && <div className="flex flex-wrap gap-2">{job.choices.flatMap(c => c.options).map((option, i) => <Button key={i} size="sm" variant="secondary" disabled={convBusy || !!taskOf || !job.conversationId} onClick={() => continueConversation(job, alias, option)}>{option}</Button>)}</div>}
+      {!!job.choices?.length && <div className="flex flex-wrap gap-2">{job.choices.flatMap(c => c.options).map((option, i) => <Button key={i} size="sm" variant="secondary" disabled={!!taskOf || !job.conversationId} onClick={() => continueConversation(job, alias, option)}>{option}</Button>)}</div>}
       <ChatFiles assets={files} />
       {job.outputsTruncated && <p className="text-sm text-ink-2">{t("Muse trả nhiều tệp hơn giới hạn — app chỉ giữ 20 tệp đầu.")}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {taskOf && <OpenTaskButton code={taskOf} />}
         {!taskOf && job.conversationId && job.accountId && (
           <>
-            <Button size="sm" variant="secondary" icon={<MessageSquarePlus className="size-4" />} disabled={convBusy} title={convBusy ? t(CONVERSATION_BUSY) : undefined} aria-describedby={convBusy ? `busy-${job.id}` : undefined} onClick={() => continueConversation(job, alias)}>
+            <Button size="sm" variant="secondary" icon={<MessageSquarePlus className="size-4" />} title={convBusy ? t(CONVERSATION_BUSY) : undefined} aria-describedby={convBusy ? `busy-${job.id}` : undefined} onClick={() => continueConversation(job, alias)}>
               {t("Hỏi tiếp")}
             </Button>
             {convBusy && (

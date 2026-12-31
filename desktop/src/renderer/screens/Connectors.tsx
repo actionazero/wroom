@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
+import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Upload, Volume2, XCircle } from "lucide-react";
 import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, RagStatus, RoutingStatus, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
@@ -521,8 +521,56 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const [certPem, setCertPem] = useState("");
   const [keyPem, setKeyPem] = useState("");
   const [busyProv, setBusyProv] = useState(false);
+  const [profileBusy, setProfileBusy] = useState<string | null>(null);
 
   useEffect(() => setDraft(settings), [settings]);
+
+  const exportProfile = async (format: "zip" | "text") => {
+    setProfileBusy(`export-${format}`);
+    try {
+      const r = await call<{ filename: string; mime: string; dataBase64?: string; text?: string }>("agent.profileExport", { format });
+      const blob = format === "zip"
+        ? new Blob([Uint8Array.from(atob(r.dataBase64 ?? ""), (c) => c.charCodeAt(0))], { type: r.mime })
+        : new Blob([r.text ?? ""], { type: r.mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = r.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      pushToast({ tone: "ok", title: t("Profil exporté"), body: r.filename }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setProfileBusy(null);
+    }
+  };
+
+  const importProfileFile = async (file: File) => {
+    setProfileBusy("import");
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      const r = await call<{ imported: string[]; skipped: string[]; settings: AgentSettings }>("agent.profileImport", { filename: file.name, dataBase64 });
+      onSettings(r.settings);
+      setDraft(r.settings);
+      pushToast({
+        tone: "ok",
+        title: t("Profil importé : {files}", { files: r.imported.join(", ") }),
+        body: r.skipped.length ? t("Fichier(s) ignoré(s) : {files}", { files: r.skipped.join(", ") }) : undefined,
+      }, 5000);
+    } catch {
+      /* toast */
+    } finally {
+      setProfileBusy(null);
+    }
+  };
 
   const copyText = (text: string, label: string) => {
     void navigator.clipboard.writeText(text).then(
@@ -1395,6 +1443,33 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Intérêts et contexte personnel (mémoire)")} htmlFor="set-user-interests" hint={t("Vos centres d'intérêt, projets, habitudes et informations utiles que Wroom doit garder en tête.")}>
               <textarea id="set-user-interests" value={draft.userInterests ?? ""} onChange={(e) => setDraft({ ...draft, userInterests: e.target.value })} rows={3} placeholder={t("Ex. passionné de cuisine marocaine, projets web, aime les endroits calmes…")} maxLength={1500} className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:outline-none" />
             </Field>
+            <div className="rounded-[12px] border border-line/70 bg-surface/50 p-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-ink">{t("Profil mémoire (Identité, Âme, Mémoire, Intérêts)")}</div>
+                  <p className="mt-1 text-xs text-ink-2">{t("Exportez ces quatre volets en archive ZIP ou en texte Markdown, ou importez un fichier ZIP / Markdown / texte (IDENTITY.md, SOUL.md, MEMORY.md, INTERESTS.md). Les champs ci-dessus sont mis à jour automatiquement.")}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="secondary" icon={<Download className="size-3.5" />} loading={profileBusy === "export-zip"} disabled={!!profileBusy} onClick={() => void exportProfile("zip")}>{t("Exporter (ZIP)")}</Button>
+                  <Button size="sm" variant="ghost" icon={<Download className="size-3.5" />} loading={profileBusy === "export-text"} disabled={!!profileBusy} onClick={() => void exportProfile("text")}>{t("Exporter (.md)")}</Button>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line px-3 py-1.5 text-sm text-ink-2 hover:text-ink">
+                    <Upload className="size-3.5" aria-hidden />
+                    {t("Importer un profil")}
+                    <input
+                      type="file"
+                      accept=".zip,.md,.markdown,.txt,.json,application/zip,text/markdown,text/plain,application/json"
+                      className="sr-only"
+                      disabled={!!profileBusy}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        if (f) void importProfileFile(f);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
             <div className="flex items-end gap-3">
               <div className="flex-1">
                 <div className="text-sm font-medium text-ink">{t("Notifications push PWA (Web Push)")}</div>

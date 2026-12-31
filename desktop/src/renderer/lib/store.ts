@@ -50,6 +50,8 @@ export interface UiState {
   streamRunId: string | null;
   /** Live text streamed for running chat jobs, keyed by job id. */
   jobStreams: Record<string, string>;
+  /** Comparateur de modèles ouvert (deux jobs chat sur le même prompt). */
+  compare: { a: string; b: string; modelA: string; modelB: string; prompt: string } | null;
   /** Tool steps of running agentic chat jobs, keyed by job id. */
   jobSteps: Record<string, { name: string; status: string; durationMs?: number; detail?: string }[]>;
   live: string; // polite screen-reader announcement
@@ -94,6 +96,7 @@ let state: UiState = {
   streamText: "",
   streamRunId: null,
   jobStreams: {},
+  compare: null,
   jobSteps: {},
   live: "",
 };

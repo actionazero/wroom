@@ -172,7 +172,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("memory_save", "Enregistrer une information en mémoire long terme.", json!({"text": {"type": "string"}, "tags": {"type": "string"}}), &["text"]),
         spec("memory_search", "Rechercher dans la mémoire long terme.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
         spec("local_search", "Recherche locale hybride (sans réseau) dans le workspace, la bibliothèque de médias, les souvenirs, les conversations, les espaces, les objectifs et les automatisations. À utiliser pour retrouver des fichiers, documents ou informations déjà présents dans Wroom.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
-        spec("places_search", "Rechercher de vrais lieux autour de la position de l'utilisateur (restaurants, cafés, boulangeries, pharmacies, supermarchés, hôtels, etc.) via OpenStreetMap : nom, adresse, distance, horaires, téléphone, site et lien carte. À utiliser pour « j'ai faim », « près de moi », « où manger », « bon restaurant », etc. Ne fournit pas de notes/avis : vérifier les horaires avec web_search si besoin.", json!({"query": {"type": "string", "description": "Type de lieu ou besoin, ex. restaurant, café, boulangerie, pharmacie, restaurant marocain, pizza"}, "location": {"type": "string", "description": "Ville/quartier facultatif (sinon position enregistrée ou détection IP)"}, "radius_m": {"type": "number", "description": "Rayon en mètres (défaut 1500, max 10000)"}, "limit": {"type": "number", "description": "Nombre de résultats (défaut 5, max 10)"}}), &["query"]),
+        spec("places_search", "Rechercher de vrais lieux autour de la position de l'utilisateur (restaurants, cafés, boulangeries, pharmacies, supermarchés, hôtels, etc.). Utilise Google Places si une clé est configurée (nom, adresse, distance, note, avis, ouvert maintenant, prix, horaires, téléphone, site, lien carte), sinon repli OpenStreetMap (sans notes/avis). À utiliser pour « j'ai faim », « près de moi », « où manger », « bon restaurant », « ouvert maintenant », etc.", json!({"query": {"type": "string", "description": "Type de lieu ou besoin, ex. restaurant, café, boulangerie, pharmacie, restaurant marocain, pizza"}, "location": {"type": "string", "description": "Ville/quartier facultatif (sinon position enregistrée ou détection IP)"}, "radius_m": {"type": "number", "description": "Rayon en mètres (défaut 1500, max 10000)"}, "limit": {"type": "number", "description": "Nombre de résultats (défaut 5, max 10)"}, "open_now": {"type": "boolean", "description": "Filtre les lieux ouverts maintenant"}}), &["query"]),
         spec("reminder_create", "Créer un rappel naturel (« rappelle-moi de… »). Le champ when accepte : « demain à 10h », « dans 30 minutes », « ce soir à 20h30 », « lundi 9h », « 2026-12-31 18:00 ». Utiliser repeat pour daily/weekly, sinon once.", json!({"text": {"type": "string", "description": "Texte du rappel (quoi)"}, "when": {"type": "string", "description": "Quand, en langage naturel ou date ISO"}, "repeat": {"type": "string", "enum": ["once", "daily", "weekly"], "description": "Répétition (défaut once)"}}), &["text", "when"]),
         spec("reminder_list", "Lister les rappels actifs (non déclenchés).", json!({}), &[]),
         spec("reminder_delete", "Supprimer un rappel par son identifiant.", json!({"id": {"type": "string"}}), &["id"]),
@@ -657,13 +657,21 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
                 .store
                 .policy_get(&call.name)
                 .unwrap_or_else(|| default_policy(&call.name).to_string());
+            let approval_site =
+                crate::agent::approval_site_for_request(ctx.app, &call.name, &call.arguments).await;
             let purchase_forced = policy == "allow"
                 && purchase_guard
                 && crate::agent::looks_like_purchase(&call.name, &call.arguments);
             if purchase_forced {
                 policy = "ask".into();
             } else if policy == "ask"
-                && crate::agent::has_active_tool_grant(ctx.app, &call.name).await
+                && crate::agent::has_approval_grant(
+                    ctx.app,
+                    &call.name,
+                    ctx.run_id,
+                    approval_site.as_deref(),
+                )
+                .await
             {
                 policy = "allow".into();
             }
@@ -680,6 +688,8 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
                     &state.approvals,
                     &call.name,
                     &call.arguments,
+                    ctx.run_id,
+                    approval_site.as_deref(),
                 )
                 .await
                 {
@@ -1263,7 +1273,11 @@ pub fn execute<'a>(
                     .and_then(|v| v.as_i64())
                     .unwrap_or(5)
                     .clamp(1, 10) as usize;
-                places_search_query(ctx.store, query, location, radius, limit).await
+                let open_now = args
+                    .get("open_now")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                places_search_query(ctx.store, query, location, radius, limit, open_now).await
             }
             "reminder_create" => {
                 let text = args
@@ -1915,6 +1929,252 @@ fn place_tag<'a>(tags: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Opt
         .filter(|s| !s.is_empty())
 }
 
+/// Vrai si la demande évoque un lieu ouvert maintenant (« ouvert maintenant », « open now »…).
+pub fn query_wants_open_now(query: &str) -> bool {
+    let q = fold_text(query);
+    q.contains("ouvert")
+        || q.contains("open now")
+        || q.contains("open right now")
+        || q.contains("dispo maintenant")
+}
+
+fn parse_hhmm_token(raw: &str) -> Option<(u32, u32)> {
+    let raw = raw.trim().trim_end_matches('h');
+    let (h, m) = if let Some((h, m)) = raw.split_once(':') {
+        (h, m)
+    } else if let Some((h, m)) = raw.split_once('h') {
+        (h, m)
+    } else {
+        (raw, "0")
+    };
+    let h: u32 = h.trim().parse().ok()?;
+    let m: u32 = if m.trim().is_empty() {
+        0
+    } else {
+        m.trim().parse().ok()?
+    };
+    if h <= 24 && m < 60 && !(h == 24 && m > 0) {
+        Some((h, m))
+    } else {
+        None
+    }
+}
+
+fn parse_day_token(tok: &str) -> Option<Vec<i32>> {
+    fn one(tok: &str) -> Option<i32> {
+        match tok.to_lowercase().as_str() {
+            "mo" | "lu" | "mon" | "lun" => Some(0),
+            "tu" | "ma" | "mar" => Some(1),
+            "we" | "me" | "mer" | "wed" => Some(2),
+            "th" | "je" | "jeu" | "thu" => Some(3),
+            "fr" | "ve" | "ven" | "fri" => Some(4),
+            "sa" | "sam" | "sat" => Some(5),
+            "su" | "di" | "dim" | "sun" => Some(6),
+            _ => None,
+        }
+    }
+    let tok = tok.trim();
+    if let Some((a, b)) = tok.split_once('-') {
+        let (a, b) = (one(a)?, one(b)?);
+        let mut out = Vec::new();
+        let mut d = a;
+        loop {
+            out.push(d);
+            if d == b {
+                break;
+            }
+            d = (d + 1) % 7;
+            if out.len() > 7 {
+                return None;
+            }
+        }
+        return Some(out);
+    }
+    let mut out = Vec::new();
+    for part in tok.split(',') {
+        out.push(one(part)?);
+    }
+    Some(out)
+}
+
+/// Évalue une expression `opening_hours` OpenStreetMap simple (24/7, Mo-Fr 09:00-18:00,
+/// Mo,We 10:00-20:00, 09:00-12:00,14:00-18:00, …). Retourne None si le format n'est pas reconnu.
+pub fn parse_open_now(opening_hours: &str, now: chrono::DateTime<chrono::Local>) -> Option<bool> {
+    use chrono::{Datelike, Timelike};
+    let raw = opening_hours.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let compact = raw.to_ascii_lowercase();
+    if compact == "24/7" {
+        return Some(true);
+    }
+    let cur_day = now.weekday().num_days_from_monday() as i32;
+    let cur_min = now.hour() * 60 + now.minute();
+    let mut recognized = false;
+    let mut open = false;
+    for rule in raw.split(';') {
+        let rule = rule.trim();
+        if rule.is_empty() || rule.eq_ignore_ascii_case("PH") {
+            continue;
+        }
+        let mut parts = rule.split_whitespace();
+        let Some(days_tok) = parts.next() else {
+            continue;
+        };
+        let Some(days) = parse_day_token(days_tok) else {
+            continue;
+        };
+        let rest: String = parts.collect::<Vec<_>>().join(" ");
+        if rest.trim().is_empty() {
+            continue;
+        }
+        recognized = true;
+        if !days.contains(&cur_day) {
+            continue;
+        }
+        let rest_l = rest.trim().to_lowercase();
+        if rest_l == "off" || rest_l == "closed" {
+            continue;
+        }
+        if rest_l == "24/7" || rest_l == "00:00-24:00" {
+            open = true;
+            continue;
+        }
+        for seg in rest.split(',') {
+            let seg = seg.trim();
+            let Some((a, b)) = seg.split_once('-') else {
+                continue;
+            };
+            let (Some((h1, m1)), Some((h2, m2))) = (parse_hhmm_token(a), parse_hhmm_token(b))
+            else {
+                continue;
+            };
+            let start = h1 * 60 + m1;
+            let mut end = h2 * 60 + m2;
+            if end <= start {
+                end += 24 * 60;
+            }
+            if cur_min >= start && cur_min < end {
+                open = true;
+            }
+        }
+    }
+    if recognized {
+        Some(open)
+    } else {
+        None
+    }
+}
+
+/// Transforme le niveau de prix Google Places en libellé lisible (€ à €€€€).
+pub fn google_price_label(level: &Value) -> Option<String> {
+    let raw = match level {
+        Value::String(s) => s.trim().to_uppercase(),
+        Value::Number(n) => n.as_i64()?.to_string(),
+        _ => return None,
+    };
+    let key = raw.trim_start_matches("PRICE_LEVEL_");
+    match key {
+        "FREE" | "0" => Some("Gratuit".into()),
+        "INEXPENSIVE" | "1" => Some("€".into()),
+        "MODERATE" | "2" => Some("€€".into()),
+        "EXPENSIVE" | "3" => Some("€€€".into()),
+        "VERY_EXPENSIVE" | "4" => Some("€€€€".into()),
+        _ => None,
+    }
+}
+
+fn google_str<'a>(p: &'a Value, ptr: &str) -> Option<&'a str> {
+    p.pointer(ptr)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Transforme la réponse Google Places API (New) `places:searchText` en liste de lieux.
+pub fn extract_places_from_google(
+    payload: &Value,
+    lat: f64,
+    lon: f64,
+    query: &str,
+    limit: usize,
+    open_now_only: bool,
+) -> Vec<Value> {
+    let Some(arr) = payload.get("places").and_then(|p| p.as_array()) else {
+        return Vec::new();
+    };
+    let _ = query;
+    let mut list: Vec<Value> = Vec::new();
+    for p in arr {
+        if google_str(p, "/businessStatus") == Some("CLOSED_PERMANENTLY") {
+            continue;
+        }
+        let Some(name) = google_str(p, "/displayName/text") else {
+            continue;
+        };
+        let pl_lat = p.pointer("/location/latitude").and_then(|v| v.as_f64());
+        let pl_lon = p.pointer("/location/longitude").and_then(|v| v.as_f64());
+        let (Some(pl_lat), Some(pl_lon)) = (pl_lat, pl_lon) else {
+            continue;
+        };
+        let open_now = p
+            .pointer("/regularOpeningHours/openNow")
+            .and_then(|v| v.as_bool());
+        if open_now_only && open_now != Some(true) {
+            continue;
+        }
+        let dist = haversine_m(lat, lon, pl_lat, pl_lon);
+        let hours = p
+            .pointer("/regularOpeningHours/weekdayDescriptions")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ; ")
+            })
+            .filter(|s| !s.trim().is_empty());
+        let category = google_str(p, "/primaryTypeDisplayName/text")
+            .map(String::from)
+            .or_else(|| {
+                p.get("types")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|x| x.as_str())
+                    .map(String::from)
+            });
+        let price_label = p.get("priceLevel").and_then(google_price_label);
+        let map_url = google_str(p, "/googleMapsUri")
+            .map(String::from)
+            .unwrap_or_else(|| {
+                format!("https://www.google.com/maps/search/?api=1&query={pl_lat:.6},{pl_lon:.6}")
+            });
+        list.push(json!({
+            "name": name,
+            "category": category,
+            "cuisine": Value::Null,
+            "address": google_str(p, "/formattedAddress").unwrap_or(""),
+            "lat": pl_lat,
+            "lon": pl_lon,
+            "distanceM": dist.round() as i64,
+            "openingHours": hours,
+            "openNow": open_now,
+            "phone": google_str(p, "/nationalPhoneNumber"),
+            "website": google_str(p, "/websiteUri"),
+            "rating": p.get("rating").and_then(|v| v.as_f64()),
+            "reviewCount": p.get("userRatingCount").and_then(|v| v.as_i64()),
+            "priceLevel": p.get("priceLevel").cloned().unwrap_or(Value::Null),
+            "priceLabel": price_label,
+            "source": "google_places",
+            "mapUrl": map_url,
+        }));
+    }
+    list.sort_by_key(|v| v["distanceM"].as_i64().unwrap_or(i64::MAX));
+    list.truncate(limit.clamp(1, 10));
+    list
+}
+
 /// Transforme la réponse Overpass en liste de lieux triés par distance.
 pub fn extract_places_from_overpass(
     payload: &Value,
@@ -1922,6 +2182,7 @@ pub fn extract_places_from_overpass(
     lon: f64,
     query: &str,
     limit: usize,
+    open_now_only: bool,
 ) -> Vec<Value> {
     const STOP: &[&str] = &[
         "faim",
@@ -2078,6 +2339,11 @@ pub fn extract_places_from_overpass(
         let map_url = format!(
             "https://www.openstreetmap.org/?mlat={el_lat:.6}&mlon={el_lon:.6}#map=18/{el_lat:.5}/{el_lon:.5}"
         );
+        let opening = place_tag(tags, &["opening_hours"]);
+        let open_now = opening.and_then(|h| parse_open_now(h, chrono::Local::now()));
+        if open_now_only && open_now != Some(true) {
+            continue;
+        }
         let item = json!({
             "name": name,
             "category": category,
@@ -2086,9 +2352,15 @@ pub fn extract_places_from_overpass(
             "lat": el_lat,
             "lon": el_lon,
             "distanceM": dist.round() as i64,
-            "openingHours": place_tag(tags, &["opening_hours"]),
+            "openingHours": opening,
+            "openNow": open_now,
             "phone": place_tag(tags, &["phone", "contact:phone"]),
             "website": place_tag(tags, &["website", "contact:website"]),
+            "rating": Value::Null,
+            "reviewCount": Value::Null,
+            "priceLevel": Value::Null,
+            "priceLabel": Value::Null,
+            "source": "openstreetmap",
             "takeaway": place_tag(tags, &["takeaway"]),
             "outdoorSeating": place_tag(tags, &["outdoor_seating"]),
             "wheelchair": place_tag(tags, &["wheelchair"]),
@@ -2227,17 +2499,80 @@ pub async fn places_search_query(
     location: Option<&str>,
     radius_m: f64,
     limit: usize,
+    open_now_flag: bool,
 ) -> Result<Value, String> {
     let (label, lat, lon, source) = resolve_user_location(store, location).await?;
     let radius = radius_m.clamp(200.0, 10_000.0);
     let limit = limit.clamp(1, 10);
+    let open_now = open_now_flag || query_wants_open_now(query);
+    let allow_private = crate::net_guard::allow_private(store);
+    let google_key = crate::secrets::get_secret("googlePlacesApiKey")
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+    let mut google_error: Option<String> = None;
+    if let Some(key) = google_key {
+        let client = crate::net_guard::client(20, allow_private);
+        let mut body = json!({
+            "textQuery": query,
+            "languageCode": "fr",
+            "maxResultCount": (limit * 4).clamp(5, 20),
+            "locationBias": {"circle": {"center": {"latitude": lat, "longitude": lon}, "radius": radius}},
+        });
+        if open_now {
+            body["openNow"] = json!(true);
+        }
+        let field_mask = "places.id,places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount,places.regularOpeningHours,places.priceLevel,places.nationalPhoneNumber,places.websiteUri,places.googleMapsUri,places.types,places.primaryTypeDisplayName,places.businessStatus";
+        match client
+            .post("https://places.googleapis.com/v1/places:searchText")
+            .header("X-Goog-Api-Key", &key)
+            .header("X-Goog-FieldMask", field_mask)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(payload) => {
+                    let items =
+                        extract_places_from_google(&payload, lat, lon, query, limit, open_now);
+                    let mut notice = "Données Google Places : notes, avis et ouverture fournis par Google ; vérifiez avant de vous déplacer.".to_string();
+                    if open_now {
+                        notice.push_str(" Filtre « ouvert maintenant » appliqué.");
+                    }
+                    return Ok(json!({
+                        "location": {"label": label, "lat": lat, "lon": lon, "source": source},
+                        "query": query,
+                        "radiusM": radius.round() as i64,
+                        "openNowFilter": open_now,
+                        "provider": "google_places",
+                        "count": items.len(),
+                        "items": items,
+                        "notice": notice
+                    }));
+                }
+                Err(e) => google_error = Some(format!("réponse Google Places invalide ({e})")),
+            },
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                let msg = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| {
+                        v.pointer("/error/message")
+                            .and_then(|m| m.as_str())
+                            .map(String::from)
+                    })
+                    .unwrap_or_else(|| crate::sandbox::truncate_chars(&text, 140));
+                google_error = Some(format!("Google Places HTTP {status} : {msg}"));
+            }
+            Err(e) => google_error = Some(format!("Google Places indisponible ({e})")),
+        }
+    }
     let (key, regex) = places_osm_filter(query);
     let fetch = (limit * 8).clamp(30, 80);
     let ql = format!(
         "[out:json][timeout:20];nwr[\"{key}\"~\"^({regex})$\"](around:{},{lat:.6},{lon:.6});out center tags {fetch};",
         radius.round()
     );
-    let allow_private = crate::net_guard::allow_private(store);
     let client = crate::net_guard::client(25, allow_private);
     let mut last_err = String::new();
     for url in [
@@ -2254,14 +2589,28 @@ pub async fn places_search_query(
         {
             Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
                 Ok(payload) => {
-                    let items = extract_places_from_overpass(&payload, lat, lon, query, limit);
+                    let items =
+                        extract_places_from_overpass(&payload, lat, lon, query, limit, open_now);
+                    let mut notice = match &google_error {
+                        Some(err) => format!(
+                            "Google Places indisponible ({err}) — repli sur OpenStreetMap. Données OpenStreetMap : pas de notes/avis, horaires et fermetures à vérifier avant de se déplacer."
+                        ),
+                        None => "Données OpenStreetMap : pas de notes/avis, horaires et fermetures à vérifier avant de se déplacer. Configurez une clé Google Places dans Fournisseurs pour les notes/avis et « ouvert maintenant ».".to_string(),
+                    };
+                    if open_now {
+                        notice.push_str(
+                            " Filtre « ouvert maintenant » appliqué (horaires inconnus exclus).",
+                        );
+                    }
                     return Ok(json!({
                         "location": {"label": label, "lat": lat, "lon": lon, "source": source},
                         "query": query,
                         "radiusM": radius.round() as i64,
+                        "openNowFilter": open_now,
+                        "provider": "openstreetmap",
                         "count": items.len(),
                         "items": items,
-                        "notice": "Données OpenStreetMap : pas de notes/avis, horaires et fermetures à vérifier avant de se déplacer."
+                        "notice": notice
                     }));
                 }
                 Err(e) => last_err = format!("réponse Overpass invalide ({e})"),
@@ -2270,7 +2619,13 @@ pub async fn places_search_query(
             Err(e) => last_err = format!("Overpass indisponible ({e})"),
         }
     }
-    Err(format!("Recherche de lieux indisponible : {last_err}"))
+    let prefix = match &google_error {
+        Some(err) => format!("{err} ; "),
+        None => String::new(),
+    };
+    Err(format!(
+        "Recherche de lieux indisponible : {prefix}{last_err}"
+    ))
 }
 
 /// Contexte local injecté automatiquement dans une question de chat (« j'ai faim ») pour que le
@@ -2279,7 +2634,8 @@ pub async fn local_discovery_context(store: &AgentStore, prompt: &str) -> Option
     if !looks_like_local_query(prompt) {
         return None;
     }
-    match places_search_query(store, prompt, None, 1500.0, 5).await {
+    let open_now = query_wants_open_now(prompt);
+    match places_search_query(store, prompt, None, 1500.0, 5, open_now).await {
         Ok(v) => {
             let loc = v["location"]["label"].as_str().unwrap_or("votre position");
             let source = v["location"]["source"].as_str().unwrap_or("manual");
@@ -2288,14 +2644,22 @@ pub async fn local_discovery_context(store: &AgentStore, prompt: &str) -> Option
             } else {
                 "position enregistrée"
             };
+            let provider = v["provider"].as_str().unwrap_or("openstreetmap");
+            let from_google = provider == "google_places";
+            let provider_label = if from_google { "Google Places" } else { "OpenStreetMap" };
             let items = v["items"].as_array().cloned().unwrap_or_default();
             if items.is_empty() {
+                let filter_note = if open_now {
+                    " avec le filtre « ouvert maintenant »"
+                } else {
+                    ""
+                };
                 return Some(format!(
-                    "[Recherche locale automatique] Aucun lieu trouvé autour de {loc} ({source_label}) dans OpenStreetMap. Demande à l'utilisateur de préciser sa ville/quartier ou le type de lieu ; n'invente aucune adresse."
+                    "[Recherche locale automatique] Aucun lieu trouvé autour de {loc} ({source_label}) dans {provider_label}{filter_note}. Demande à l'utilisateur de préciser sa ville/quartier ou le type de lieu ; n'invente aucune adresse."
                 ));
             }
             let mut out = format!(
-                "Résultats locaux automatiques (OpenStreetMap, autour de {loc} — {source_label}) :\n"
+                "Résultats locaux automatiques ({provider_label}, autour de {loc} — {source_label}) :\n"
             );
             for (i, it) in items.iter().enumerate() {
                 let name = it["name"].as_str().unwrap_or("");
@@ -2318,6 +2682,23 @@ pub async fn local_discovery_context(store: &AgentStore, prompt: &str) -> Option
                     details.push(addr.to_string());
                 }
                 details.push(format!("{dist} m"));
+                if let Some(r) = it["rating"].as_f64() {
+                    let reviews = it["reviewCount"].as_i64().unwrap_or(0);
+                    let avis = if reviews > 0 {
+                        format!(" ({reviews} avis)")
+                    } else {
+                        String::new()
+                    };
+                    details.push(format!("note: {r:.1}/5{avis}"));
+                }
+                match it["openNow"].as_bool() {
+                    Some(true) => details.push("ouvert maintenant".into()),
+                    Some(false) => details.push("fermé actuellement".into()),
+                    None => {}
+                }
+                if let Some(price) = it["priceLabel"].as_str().filter(|s| !s.is_empty()) {
+                    details.push(format!("prix: {price}"));
+                }
                 if !hours.is_empty() {
                     details.push(format!("horaires: {hours}"));
                 }
@@ -2332,7 +2713,11 @@ pub async fn local_discovery_context(store: &AgentStore, prompt: &str) -> Option
                 }
                 out.push_str(&format!("{}. {name} — {}\n", i + 1, details.join(" | ")));
             }
-            out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, horaires, lien carte). Cite OpenStreetMap et précise que les notes/avis ne sont pas fournis et que les horaires doivent être vérifiés. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
+            if from_google {
+                out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, note/avis, ouvert maintenant, prix, horaires, lien carte). Cite Google Places et précise que les notes, avis et horaires peuvent changer : vérifie avant de te déplacer. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
+            } else {
+                out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, horaires, lien carte). Cite OpenStreetMap et précise que les notes/avis ne sont pas fournis et que les horaires doivent être vérifiés. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
+            }
             Some(out)
         }
         Err(e) => Some(format!(
@@ -2637,7 +3022,8 @@ mod tests {
             {"type": "way", "center": {"lat": 33.9750, "lon": -6.8400}, "tags": {"name": "Café Central", "amenity": "cafe"}},
             {"type": "node", "lat": 34.0, "lon": -6.85, "tags": {"name": "Sans categorie"}}
         ]});
-        let items = extract_places_from_overpass(&payload, 33.9716, -6.8498, "restaurant", 5);
+        let items =
+            extract_places_from_overpass(&payload, 33.9716, -6.8498, "restaurant", 5, false);
         assert_eq!(items.len(), 3);
         assert_eq!(items[0]["name"], "Chez Ali");
         assert!(items[0]["distanceM"].as_i64().unwrap() < 50);
@@ -2649,7 +3035,7 @@ mod tests {
             {"type": "node", "lat": 33.97, "lon": -6.85, "tags": {"name": "Pizza Roma", "amenity": "restaurant"}},
             {"type": "node", "lat": 33.98, "lon": -6.85, "tags": {"name": "Chez Ali", "amenity": "restaurant"}}
         ]});
-        let pi = extract_places_from_overpass(&pizza, 33.9716, -6.8498, "pizza", 5);
+        let pi = extract_places_from_overpass(&pizza, 33.9716, -6.8498, "pizza", 5, false);
         assert_eq!(pi.len(), 1);
         assert_eq!(pi[0]["name"], "Pizza Roma");
     }
@@ -2679,5 +3065,56 @@ mod tests {
         assert_eq!((d.day(), d.hour()), (2, 18));
         assert!(parse_reminder_when("bientôt", now).is_err());
         assert!(parse_reminder_when("2020-01-01 10:00", now).is_err());
+    }
+
+    #[test]
+    fn parses_opening_hours_and_google_places_payload() {
+        use chrono::TimeZone;
+        let mon = chrono::Local
+            .with_ymd_and_hms(2026, 12, 28, 12, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(parse_open_now("24/7", mon), Some(true));
+        assert_eq!(parse_open_now("Mo-Fr 09:00-18:00", mon), Some(true));
+        assert_eq!(
+            parse_open_now(
+                "Mo-Fr 09:00-18:00",
+                chrono::Local
+                    .with_ymd_and_hms(2026, 12, 28, 19, 0, 0)
+                    .single()
+                    .unwrap()
+            ),
+            Some(false)
+        );
+        assert_eq!(parse_open_now("Mo,We 10:00-20:00", mon), Some(true));
+        assert_eq!(parse_open_now("Tu 10:00-20:00", mon), Some(false));
+        assert_eq!(parse_open_now("unknown", mon), None);
+        assert!(query_wants_open_now("un restaurant ouvert maintenant"));
+        assert!(!query_wants_open_now("un restaurant près de moi"));
+        assert_eq!(
+            google_price_label(&json!("PRICE_LEVEL_MODERATE")).as_deref(),
+            Some("€€")
+        );
+        assert_eq!(
+            google_price_label(&json!("PRICE_LEVEL_VERY_EXPENSIVE")).as_deref(),
+            Some("€€€€")
+        );
+        let payload = json!({"places": [
+            {"displayName": {"text": "Chez Google"}, "formattedAddress": "12 rue Test, Rabat", "location": {"latitude": 33.9716, "longitude": -6.8498}, "rating": 4.6, "userRatingCount": 123, "regularOpeningHours": {"openNow": true, "weekdayDescriptions": ["lundi: 09:00–23:00"]}, "priceLevel": "PRICE_LEVEL_MODERATE", "nationalPhoneNumber": "+212500000000", "websiteUri": "https://example.com", "googleMapsUri": "https://maps.google.com/?cid=1", "primaryTypeDisplayName": {"text": "Restaurant"}, "types": ["restaurant"], "businessStatus": "OPERATIONAL"},
+            {"displayName": {"text": "Fermé"}, "formattedAddress": "Ailleurs", "location": {"latitude": 33.98, "longitude": -6.85}, "regularOpeningHours": {"openNow": false}},
+            {"displayName": {"text": "Définitivement fermé"}, "location": {"latitude": 33.97, "longitude": -6.85}, "businessStatus": "CLOSED_PERMANENTLY"}
+        ]});
+        let items = extract_places_from_google(&payload, 33.9716, -6.8498, "restaurant", 5, false);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["name"], "Chez Google");
+        assert_eq!(items[0]["source"], "google_places");
+        assert_eq!(items[0]["rating"], 4.6);
+        assert_eq!(items[0]["reviewCount"], 123);
+        assert_eq!(items[0]["openNow"], true);
+        assert_eq!(items[0]["priceLabel"], "€€");
+        let only_open =
+            extract_places_from_google(&payload, 33.9716, -6.8498, "restaurant", 5, true);
+        assert_eq!(only_open.len(), 1);
+        assert_eq!(only_open[0]["name"], "Chez Google");
     }
 }

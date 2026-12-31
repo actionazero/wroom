@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, Clapperboard, Clock, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
+import { ArrowUp, Bot, Clapperboard, Clock, Columns2, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasWorkingAccount } from "@shared/capabilities";
 import { CHAT_ATTACH_FILE_MAX, CHAT_ATTACH_MAX, CHAT_ATTACH_TOTAL_MAX, CHAT_PROMPT_MAX, validateChatPrompt } from "@shared/chat";
@@ -17,7 +17,7 @@ import { call } from "../lib/api";
 import { getDraft, setDraft, useDraft, type RefView } from "../lib/composer";
 import { sendAgentPrompt } from "../lib/agentBridge";
 import { navigate } from "../lib/router";
-import { pushToast, useUi } from "../lib/store";
+import { pushToast, setState, useUi } from "../lib/store";
 import { CONVERSATION_BUSY } from "./ChatResult";
 import { cx, museAccountLine, uid } from "../lib/ui";
 import { t } from "@shared/i18n";
@@ -174,6 +174,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [storyScenes, setStoryScenes] = useState(3);
   const [storyPlan, setStoryPlan] = useState<{ scenes: { index: number; title: string; prompt: string; durationS?: number; transition?: string }[]; summary?: string } | null>(null);
   const [storyBusy, setStoryBusy] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareA, setCompareA] = useState("");
+  const [compareB, setCompareB] = useState("");
+  const [compareBusy, setCompareBusy] = useState(false);
   const [storyUseModel, setStoryUseModel] = useState(false);
   const [storyJobs, setStoryJobs] = useState<{ jobId: string; status: string; assetId?: string; error?: string }[]>([]);
   const [storyAutoAssemble, setStoryAutoAssemble] = useState(true);
@@ -267,6 +271,53 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       });
     }
   };
+  const modelGroups = useMemo(
+    () => chatModelGroups.map((g) => ({ providerId: g.provider.id, providerLabel: g.provider.label, models: g.models })),
+    [chatModelGroups],
+  );
+  const allChoices = useMemo(() => {
+    const out: string[] = [];
+    for (const g of chatModelGroups) for (const m of g.models) out.push(`${g.provider.id}|||${m}`);
+    return out;
+  }, [chatModelGroups]);
+  const parseChoice = (v: string) => {
+    const sep = v.indexOf("|||");
+    if (sep < 0) return null;
+    return { providerId: v.slice(0, sep), model: v.slice(sep + 3) };
+  };
+  const openCompare = () => {
+    const current = effChatChoice ? `${effChatChoice.providerId}|||${effChatChoice.model}` : (allChoices[0] ?? "");
+    const other = allChoices.find((c) => c !== current) ?? current;
+    setCompareA(current);
+    setCompareB(other);
+    setCompareOpen(true);
+  };
+  const launchCompare = async () => {
+    const a = parseChoice(compareA);
+    const b = parseChoice(compareB);
+    if (!a || !b || !check.ok || !d.prompt.trim() || compareBusy) return;
+    setCompareBusy(true);
+    try {
+      const r = await call<{ comparisonId: string; a: string; b: string }>("chat.compare", {
+        prompt: d.prompt,
+        referenceIds: d.chatFiles.map((x) => x.id),
+        accountPref: d.accountPref,
+        clientRequestId: uid(),
+        providerIdA: a.providerId,
+        modelA: a.model,
+        providerIdB: b.providerId,
+        modelB: b.model,
+      });
+      setState({ compare: { a: r.a, b: r.b, modelA: a.model, modelB: b.model, prompt: d.prompt } });
+      setCompareOpen(false);
+      setDraft({ prompt: "", chatFiles: [] });
+      pushToast({ tone: "ok", title: t("Comparaison lancée sur deux modèles") }, 3000);
+    } catch {
+      /* toast shown */
+    } finally {
+      setCompareBusy(false);
+    }
+  };
 
   useEffect(() => {
     ta.current?.focus();
@@ -288,11 +339,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (!supported) return chat ? t("Hỏi đáp chưa được kiểm trên phiên bản Muse hiện tại") : t("Chưa hỗ trợ trên phiên bản Muse hiện tại");
     if (auto) return null;
     if (agent) return null;
-    if (chat) return convBusy ? t(CONVERSATION_BUSY) : null;
     if (d.mode === "reference" && !d.references.length) return editVideo ? t("Thêm video MP4") : t("Thêm ảnh tham chiếu");
     if (editVideo && !d.references.some((r) => r.mime === "video/mp4")) return t("Thêm video MP4");
     return null;
-  }, [d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, convBusy, agent, auto]);
+  }, [d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, agent, auto]);
 
   const consistencySuffix = (): string => {
     const parts: string[] = [];
@@ -571,6 +621,9 @@ export function Composer({ centered = false }: { centered?: boolean }) {
                 <X className="size-3.5" />
               </button>
             </span>
+            {convBusy && (
+              <span className="truncate text-xs text-ink-2" role="status">{t(CONVERSATION_BUSY)}</span>
+            )}
           </div>
         )}
         {(chat || auto) && d.chatFiles.length > 0 && (
@@ -682,12 +735,23 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               <span className="hidden shrink-0 sm:inline">{t("Modèle")}</span>
               <ModelSearchSelect
                 label={t("Modèle")}
-                groups={chatModelGroups.map((g) => ({ providerId: g.provider.id, providerLabel: g.provider.label, models: g.models }))}
+                groups={modelGroups}
                 value={effChatChoice ? `${effChatChoice.providerId}|||${effChatChoice.model}` : ""}
                 onChange={changeChatModel}
                 autoLabel={t("Automatique (local prioritaire)")}
               />
             </div>
+          )}
+          {(chat || auto) && allChoices.length >= 2 && (
+            <button
+              type="button"
+              onClick={openCompare}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8"
+              title={t("Comparer deux modèles côte à côte sur la même question")}
+            >
+              <Columns2 className="size-4" aria-hidden />
+              {t("Comparer")}
+            </button>
           )}
           {!chat && !agent && (
             <button
@@ -947,6 +1011,44 @@ export function Composer({ centered = false }: { centered?: boolean }) {
                 )}
               </div>
             )}
+          </div>
+        </Dialog>
+      )}
+      {compareOpen && (
+        <Dialog
+          open
+          onClose={() => !compareBusy && setCompareOpen(false)}
+          title={t("Comparateur de modèles")}
+          width={560}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setCompareOpen(false)} disabled={compareBusy}>{t("Annuler")}</Button>
+              <Button
+                variant="primary"
+                loading={compareBusy}
+                disabled={!d.prompt.trim() || !check.ok || !parseChoice(compareA) || !parseChoice(compareB)}
+                onClick={() => void launchCompare()}
+              >
+                {t("Lancer la comparaison")}
+              </Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-ink-2">{t("La même question et les mêmes pièces jointes sont envoyées à deux modèles dans deux conversations séparées ; les réponses s'affichent côte à côte en direct.")}</p>
+            <div className="rounded-[10px] bg-ink/5 px-3 py-2 text-sm text-ink" data-selectable>
+              {d.prompt.trim() || t("Écrivez d'abord votre question dans le composeur.")}
+            </div>
+            {!check.ok && <p className="text-sm text-danger-ink" role="alert">{t("reason" in check ? check.reason : check.error)}</p>}
+            <div className="flex flex-col gap-1 text-sm text-ink-2">
+              <span>{t("Modèle A")}</span>
+              <ModelSearchSelect label={t("Modèle A")} groups={modelGroups} value={compareA} onChange={setCompareA} autoLabel={t("Choisir un modèle")} />
+            </div>
+            <div className="flex flex-col gap-1 text-sm text-ink-2">
+              <span>{t("Modèle B")}</span>
+              <ModelSearchSelect label={t("Modèle B")} groups={modelGroups} value={compareB} onChange={setCompareB} autoLabel={t("Choisir un modèle")} />
+            </div>
+            {compareA && compareB && compareA === compareB && <p className="text-xs text-attention-ink">{t("Les deux modèles choisis sont identiques : la comparaison montrera deux fois le même modèle.")}</p>}
           </div>
         </Dialog>
       )}

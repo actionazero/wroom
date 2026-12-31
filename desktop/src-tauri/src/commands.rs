@@ -131,6 +131,8 @@ fn is_known_command(c: &str) -> bool {
             | "reference.fromAsset"
             | "bridge.checkNow"
             | "chat.create"
+            | "chat.compare"
+            | "chat.comparison"
             | "chat.pickAttachment"
             | "chat.attachPath"
             | "chat.attachBytes"
@@ -1761,9 +1763,21 @@ async fn run(
         "computer.resolveApproval" => {
             let id = get_s(input, "id");
             let allow = get_b(input, "allow");
-            let resolved =
-                crate::agent::resolve_approval_with_info(&app, &state.approvals, &id, allow).await;
-            Ok(json!({ "resolved": resolved }))
+            let scope = get_opt_s(input, "scope");
+            if let Some(s) = scope.as_deref() {
+                if !matches!(s, "once" | "task" | "site" | "always" | "session" | "hour") {
+                    return Err(CmdError::validation("Portée d'approbation invalide"));
+                }
+            }
+            let resolved = crate::agent::resolve_approval_scoped(
+                &app,
+                &state.approvals,
+                &id,
+                allow,
+                if allow { scope.as_deref() } else { None },
+            )
+            .await;
+            Ok(json!({ "resolved": resolved, "scope": scope }))
         }
         "settings.set" => {
             let key = get_s(input, "key");
@@ -1983,6 +1997,8 @@ async fn run(
         "reference.addBytes" => cmd_reference_add_bytes(db, paths, input),
         "reference.fromAsset" => cmd_reference_from_asset(db, paths, input),
         "chat.create" => cmd_chat_create(db, events, input),
+        "chat.compare" => cmd_chat_compare(db, events, input),
+        "chat.comparison" => cmd_chat_comparison(db, input),
         "chat.pickAttachment" => cmd_chat_pick_attachment(db, paths, input),
         "chat.attachPath" => cmd_chat_attach_path(db, paths, input),
         "chat.attachBytes" => cmd_chat_attach_bytes(db, paths, input),

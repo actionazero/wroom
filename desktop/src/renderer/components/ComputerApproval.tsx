@@ -112,25 +112,10 @@ export function ComputerApprovalDialog() {
     };
   }, [approval]);
 
-  const decide = async (current: AgentApproval, allow: boolean) => {
+  const decide = async (current: AgentApproval, allow: boolean, scope?: "once" | "task" | "site" | "always") => {
     setBusy(true);
-    await act("computer.resolveApproval", { id: current.id, allow });
-    setBusy(false);
-    setState((s) => (s.approval?.id === current.id ? { approval: null } : {}));
-  };
-
-  const allowScoped = async (current: AgentApproval, scope: "session" | "hour") => {
-    setBusy(true);
-    await call("agent.grantTool", { tool: current.tool, scope }, { quiet: true }).catch(() => undefined);
-    await act("computer.resolveApproval", { id: current.id, allow: true });
-    setBusy(false);
-    setState((s) => (s.approval?.id === current.id ? { approval: null } : {}));
-  };
-
-  const allowAlways = async (current: AgentApproval) => {
-    setBusy(true);
-    await call("agent.policySet", { tool: current.tool, policy: "allow" }, { quiet: true }).catch(() => undefined);
-    await act("computer.resolveApproval", { id: current.id, allow: true });
+    const payload = scope && allow ? { id: current.id, allow, scope } : { id: current.id, allow };
+    await act("computer.resolveApproval", payload);
     setBusy(false);
     setState((s) => (s.approval?.id === current.id ? { approval: null } : {}));
   };
@@ -158,13 +143,15 @@ export function ComputerApprovalDialog() {
         <>
           {isAgent && (
             <>
-              <Button variant="ghost" onClick={() => void allowScoped(approval, "session")} disabled={busy} title={t("Autoriser cet outil jusqu'à la fermeture de Wroom")}>
-                {t("Session")}
+              <Button variant="ghost" onClick={() => void decide(approval, true, "task")} disabled={busy} title={t("Autoriser cet outil pour la tâche en cours uniquement")}>
+                {t("Pour cette tâche")}
               </Button>
-              <Button variant="ghost" onClick={() => void allowScoped(approval, "hour")} disabled={busy} title={t("Autoriser cet outil pendant 1 heure")}>
-                {t("1 heure")}
-              </Button>
-              <Button variant="ghost" onClick={() => void allowAlways(approval)} disabled={busy} title={t("Autorise cet outil pour les prochaines exécutions de l'agent")}>
+              {approval.site && (
+                <Button variant="ghost" onClick={() => void decide(approval, true, "site")} disabled={busy} title={t("Autoriser cet outil pour {site} uniquement", { site: approval.site })}>
+                  {t("Pour ce site")}
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => void decide(approval, true, "always")} disabled={busy} title={t("Autorise cet outil pour les prochaines exécutions de l'agent")}>
                 {t("Toujours autoriser cet outil")}
               </Button>
             </>
@@ -173,8 +160,8 @@ export function ComputerApprovalDialog() {
           <Button variant="ghost" onClick={() => void decide(approval, false)} disabled={busy} data-autofocus>
             {t("Refuser")}
           </Button>
-          <Button variant="primary" onClick={() => void decide(approval, true)} loading={busy}>
-            {t("Autoriser")}
+          <Button variant="primary" onClick={() => void decide(approval, true, isAgent ? "once" : undefined)} loading={busy} title={isAgent ? t("Autoriser cette action une seule fois") : undefined}>
+            {isAgent ? t("Une fois") : t("Autoriser")}
           </Button>
         </>
       }
@@ -197,6 +184,12 @@ export function ComputerApprovalDialog() {
         </div>
       )}
       <dl className="mt-4 flex flex-col gap-3 text-sm">
+        {isAgent && approval.site && (
+          <div>
+            <dt className="text-ink-3">{t("Site concerné")}</dt>
+            <dd className="mt-1 font-mono text-xs text-ink">{approval.site}</dd>
+          </div>
+        )}
         <div>
           <dt className="text-ink-3">{t("Outil")}</dt>
           <dd className="mt-1 inline-flex items-center gap-2 font-semibold text-ink">

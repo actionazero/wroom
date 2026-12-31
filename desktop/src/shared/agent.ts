@@ -4,6 +4,10 @@ export interface AgentApproval {
   kind?: "computer" | "agent" | string;
   tool: string;
   arguments: Record<string, unknown>;
+  /** Tâche/exécution en cours (portée « pour cette tâche »). */
+  taskId?: string;
+  /** Domaine concerné (portée « pour ce site »), absent si inconnu. */
+  site?: string | null;
 }
 
 export interface AgentPlan {

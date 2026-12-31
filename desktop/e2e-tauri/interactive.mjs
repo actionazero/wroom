@@ -141,7 +141,7 @@ async function main() {
 
     // The real approval dialog must appear in the WebView; approve it for one hour.
     await waitText("Approbation d'outil", 30000);
-    await clickButtonText("1 heure");
+    await clickButtonText("Pour cette tâche");
     let run = null;
     const deadline = Date.now() + 45000;
     while (Date.now() < deadline) {

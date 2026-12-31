@@ -1323,6 +1323,40 @@ fn emit_counts(db: &mut Db, events: &mut Vec<EventItem>) {
 
 // ---------------------------------------------------------------- worker
 
+/// Choisit le prochain travail en file : priorité puis ordre d'arrivée, et une seule tâche active
+/// à la fois par conversation (les tours suivants attendent la fin du précédent ; les autres
+/// conversations avancent en parallèle dans la limite de la concurrence globale).
+pub fn pick_next_queued_index(jobs: &[Job], running: usize, max_conc: usize) -> Option<usize> {
+    if running >= max_conc {
+        return None;
+    }
+    let mut best: Option<(i64, i64, usize)> = None;
+    for (i, j) in jobs.iter().enumerate() {
+        if j.state != "queued" {
+            continue;
+        }
+        if let Some(cid) = j.conversation_id.as_deref() {
+            let blocked = jobs.iter().any(|o| {
+                o.id != j.id
+                    && o.kind == "chat"
+                    && o.conversation_id.as_deref() == Some(cid)
+                    && o.seq < j.seq
+                    && !is_job_terminal(&o.state)
+            });
+            if blocked {
+                continue;
+            }
+        }
+        if best
+            .map(|(bp, bs, _)| (j.priority > bp) || (j.priority == bp && j.seq < bs))
+            .unwrap_or(true)
+        {
+            best = Some((j.priority, j.seq, i));
+        }
+    }
+    best.map(|(_, _, i)| i)
+}
+
 pub fn spawn_worker(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -1334,40 +1368,25 @@ pub fn spawn_worker(app: AppHandle) {
                 let mut db = state.db.lock().await;
                 let running = db.jobs.iter().filter(|j| is_job_running(&j.state)).count();
                 let max_conc = db.settings.global_concurrency.clamp(1, 8) as usize;
-                if running < max_conc {
-                    let mut best: Option<(i64, i64, usize)> = None;
-                    for (i, j) in db.jobs.iter().enumerate() {
-                        if j.state == "queued" {
-                            if best
-                                .map(|(bp, bs, _)| {
-                                    (j.priority > bp) || (j.priority == bp && j.seq < bs)
-                                })
-                                .unwrap_or(true)
-                            {
-                                best = Some((j.priority, j.seq, i));
-                            }
-                        }
-                    }
-                    if let Some((_, _, i)) = best {
-                        let now = now_ms();
-                        db.jobs[i].state = "generating".into();
-                        db.jobs[i].started_at = Some(now);
-                        db.jobs[i].updated_at = now;
-                        db.jobs[i].attempt_no += 1;
-                        let rev = db.bump();
-                        db.jobs[i].rev = rev;
-                        let job = db.jobs[i].clone();
-                        let providers = db.providers.clone();
-                        emit(
-                            &mut db,
-                            &mut out_events,
-                            "job",
-                            serde_json::to_value(&job).unwrap_or(json!({})),
-                        );
-                        mark_task_started(&mut db, &job, &mut out_events);
-                        save_db(&state.paths, &db);
-                        picked = Some((job, providers));
-                    }
+                if let Some(i) = pick_next_queued_index(&db.jobs, running, max_conc) {
+                    let now = now_ms();
+                    db.jobs[i].state = "generating".into();
+                    db.jobs[i].started_at = Some(now);
+                    db.jobs[i].updated_at = now;
+                    db.jobs[i].attempt_no += 1;
+                    let rev = db.bump();
+                    db.jobs[i].rev = rev;
+                    let job = db.jobs[i].clone();
+                    let providers = db.providers.clone();
+                    emit(
+                        &mut db,
+                        &mut out_events,
+                        "job",
+                        serde_json::to_value(&job).unwrap_or(json!({})),
+                    );
+                    mark_task_started(&mut db, &job, &mut out_events);
+                    save_db(&state.paths, &db);
+                    picked = Some((job, providers));
                 }
             }
             if !out_events.is_empty() {
@@ -2418,5 +2437,31 @@ mod tests {
         let default_model = chat_plan(&providers, Some("deepseek"), None);
         assert_eq!(default_model[0].1, "deepseek-flash");
         assert!(chat_plan(&providers, Some("absent"), Some("x")).is_empty());
+    }
+
+    #[test]
+    fn scheduler_serializes_one_conversation_and_runs_others_in_parallel() {
+        let mk = |seq: i64, conv: Option<&str>, kind: &str| {
+            let mut j = Job::new(seq, kind, "text", "q", "auto", vec![], None, None, None);
+            j.conversation_id = conv.map(|c| c.to_string());
+            j
+        };
+        let mut jobs = vec![
+            mk(1, Some("mc_a"), "chat"),
+            mk(2, Some("mc_a"), "chat"),
+            mk(3, Some("mc_b"), "chat"),
+        ];
+        assert_eq!(pick_next_queued_index(&jobs, 0, 4), Some(0));
+        // Un tour de mc_a tourne : le tour suivant de mc_a attend, mc_b peut avancer.
+        jobs[0].state = "generating".into();
+        assert_eq!(pick_next_queued_index(&jobs, 1, 4), Some(2));
+        // Concurrence globale atteinte : plus rien n'est lancé.
+        assert_eq!(pick_next_queued_index(&jobs, 4, 4), None);
+        // Le premier tour est terminé : le deuxième de mc_a devient éligible.
+        jobs[0].state = "completed".into();
+        assert_eq!(pick_next_queued_index(&jobs, 0, 4), Some(1));
+        // Tant que le premier n'est pas terminé (needs_review compris), le suivant reste bloqué.
+        jobs[0].state = "needs_review".into();
+        assert_eq!(pick_next_queued_index(&jobs, 1, 4), Some(2));
     }
 }

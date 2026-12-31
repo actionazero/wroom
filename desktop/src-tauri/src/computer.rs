@@ -768,8 +768,8 @@ pub async fn request_approval(
         .approval_info
         .lock()
         .await
-        .insert(id.clone(), json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments, "createdAt": crate::models::now_ms()}));
-    let payload = json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments});
+        .insert(id.clone(), json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments, "taskId": "computer", "site": Value::Null, "createdAt": crate::models::now_ms()}));
+    let payload = json!({"id": id, "kind": "computer", "tool": tool, "arguments": arguments, "taskId": "computer", "site": Value::Null});
     crate::agent::alert_approval(app, tool, arguments);
     let _ = app.emit(
         "muse:events",

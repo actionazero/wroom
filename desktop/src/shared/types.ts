@@ -326,6 +326,8 @@ export interface Job {
   outputsTruncated: boolean;
   /** R85 — app conversation handle (`mc_…`) the job continues or created; never a Muse id. */
   conversationId: string | null;
+  /** Comparateur de modèles : identifiant partagé par les deux jobs lancés sur le même prompt. */
+  compareId?: string | null;
   /** Fournisseur / modèle choisis pour une question « Discuter » (absents = automatique local-first). */
   providerId?: string | null;
   model?: string | null;

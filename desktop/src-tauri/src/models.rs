@@ -287,6 +287,9 @@ pub struct Job {
     pub result_text_truncated: bool,
     pub outputs_truncated: bool,
     pub conversation_id: Option<String>,
+    /// Comparateur de modèles : les deux jobs lancés sur le même prompt partagent cet identifiant.
+    #[serde(default)]
+    pub compare_id: Option<String>,
     #[serde(default)]
     pub system_prompt: Option<String>,
     #[serde(default)]
@@ -366,6 +369,7 @@ impl Job {
             } else {
                 None
             },
+            compare_id: None,
             system_prompt: None,
             video_duration_s: None,
             video_resolution: None,

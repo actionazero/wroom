@@ -338,6 +338,9 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         resultTextTruncated: false,
         outputsTruncated: false,
         conversationId: null,
+        compareId: input.compareId ?? null,
+        providerId: input.providerId ?? null,
+        model: input.model ?? null,
         createdAt: now,
         updatedAt: now,
         startedAt: null,
@@ -488,6 +491,33 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           state.jobs.push(job);
           emit("job", job);
           return ok([job.id]);
+        }
+        case "chat.compare": {
+          const comparisonId = `cmp_e2e_${seq++}`;
+          const mk = (providerId: string, model: string) => {
+            const j = newJob({ ...inp, kind: "chat", providerId, model, compareId: comparisonId, conversationId: `mc_e2e_${seq++}` });
+            state.jobs.push(j);
+            emit("job", j);
+            return j;
+          };
+          const a = mk(String(inp.providerIdA ?? "ollama"), String(inp.modelA ?? "gemma4:e2b"));
+          const b = mk(String(inp.providerIdB ?? "openrouter"), String(inp.modelB ?? "google/gemini-3.5-flash-lite"));
+          return ok({ comparisonId, a: a.id, b: b.id });
+        }
+        case "chat.comparison":
+          return ok({ comparisonId: inp.comparisonId, jobs: clone((state.jobs as Any[]).filter((j) => j.compareId === inp.comparisonId)) });
+        case "agent.placesStatus":
+          return ok({ configured: !!state.placesKey, keyHint: state.placesKey ? `…${String(state.placesKey).slice(-4)}` : null, provider: state.placesKey ? "google_places" : "openstreetmap" });
+        case "agent.placesSetKey":
+          state.placesKey = String(inp.apiKey ?? "");
+          return ok({ configured: !!state.placesKey, keyHint: state.placesKey ? `…${state.placesKey.slice(-4)}` : null, provider: state.placesKey ? "google_places" : "openstreetmap" });
+        case "agent.profileExport":
+          if (inp.format === "text") return ok({ filename: "wroom-profil.md", mime: "text/markdown", text: "# Profil Wroom\n\n## Identité\nWroom\n", files: {} });
+          return ok({ filename: "wroom-profil.zip", mime: "application/zip", dataBase64: "UEsDBA==", files: {} });
+        case "agent.profileImport": {
+          const files = ["IDENTITY.md", "SOUL.md", "MEMORY.md", "INTERESTS.md"];
+          state.agentSettings.userPreferences = "Préférence importée";
+          return ok({ imported: files, skipped: [], settings: baseSettings() });
         }
         case "job.get":
           return ok({ job: state.jobs.find((j: Any) => j.id === inp.jobId) ?? null, attempts: [], events: [] });

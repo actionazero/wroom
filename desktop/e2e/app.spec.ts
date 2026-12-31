@@ -50,7 +50,7 @@ test.describe("Agent", () => {
     await expect.poll(async () => (await lastCall(page, "agent.sessionMeta"))?.input.project).toBe("Projet Alpha");
   });
 
-  test("approuve un outil agent avec portée 1 heure puis refuse une action Computer Use", async ({ page }) => {
+  test("approuve un outil agent pour la tâche puis refuse une action Computer Use", async ({ page }) => {
     await installMock(page, { route: "/studio" });
     await page.goto("/");
     await expect(page.locator("#composer-input")).toBeVisible();
@@ -60,19 +60,21 @@ test.describe("Agent", () => {
       kind: "agent",
       tool: "run_shell",
       arguments: { command: "echo bonjour" },
+      taskId: "run_e2e_agent",
+      site: null,
     });
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText("Approbation d'outil")).toBeVisible();
     await expect(dialog.getByTestId("computer-approval-args")).toContainText("echo bonjour");
     await clearCalls(page);
-    await dialog.getByRole("button", { name: "1 heure" }).click();
+    await dialog.getByRole("button", { name: "Pour cette tâche" }).click();
     await expect
-      .poll(async () => (await calls(page)).some((c) => c.command === "agent.grantTool" && c.input.tool === "run_shell" && c.input.scope === "hour"))
+      .poll(async () => (await calls(page)).some((c) => c.command === "computer.resolveApproval" && c.input.id === "apr_e2e_agent" && c.input.allow === true && c.input.scope === "task"))
       .toBe(true);
     await expect
-      .poll(async () => (await calls(page)).some((c) => c.command === "computer.resolveApproval" && c.input.id === "apr_e2e_agent" && c.input.allow === true))
-      .toBe(true);
+      .poll(async () => (await calls(page)).some((c) => c.command === "agent.grantTool"))
+      .toBe(false);
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
     await emitted(page, "computer.approval", {
