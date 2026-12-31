@@ -1,7 +1,7 @@
 {
   "name": "wroom",
   "productName": "Wroom",
-  "version": "0.35.0",
+  "version": "0.35.1",
   "private": true,
   "description": "Wroom — passerelle IA pour agents, compatible avec Muse",
   "type": "module",

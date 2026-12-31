@@ -129,7 +129,7 @@ async fn spawn_worker() -> Result<Arc<WorkerHandle>, String> {
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            let Some(id) = v.get("id").and_then(|x| x.as_u64()) else {
+            let Some(id) = v.get("_rpc").and_then(|x| x.as_u64()) else {
                 continue;
             };
             let sender = pending_reader.lock().await.remove(&id);
@@ -283,11 +283,18 @@ pub async fn status() -> Value {
     })
 }
 
+/// Wraps an operation payload with the RPC multiplex id in a dedicated `_rpc` field so
+/// operation fields named `id` (connector ids, secret ids, …) stay intact.
+fn rpc_envelope(req: &Value, id: u64) -> Value {
+    let mut full = req.clone();
+    full["_rpc"] = json!(id);
+    full
+}
+
 async fn send_once(req: &Value, timeout_s: u64) -> Result<Value, String> {
     let handle = get_worker().await?;
     let id = handle.next_id.fetch_add(1, Ordering::SeqCst);
-    let mut full = req.clone();
-    full["id"] = json!(id);
+    let full = rpc_envelope(req, id);
     let line = serde_json::to_string(&full).map_err(|e| format!("Worker connecteurs : {e}"))?;
     let (tx, rx) = oneshot::channel();
     handle.pending.lock().await.insert(id, tx);
@@ -694,7 +701,7 @@ pub fn run_worker() {
                     let tx = tx.clone();
                     if line.len() > 8 * 1024 * 1024 {
                         let resp = json!({
-                            "id": Value::Null,
+                            "_rpc": Value::Null,
                             "ok": false,
                             "error": "Requête worker trop volumineuse."
                         });
@@ -706,7 +713,7 @@ pub fn run_worker() {
                             Ok(v) => v,
                             Err(e) => {
                                 let resp = json!({
-                                    "id": Value::Null,
+                                    "_rpc": Value::Null,
                                     "ok": false,
                                     "error": format!("JSON invalide : {e}")
                                 });
@@ -714,10 +721,10 @@ pub fn run_worker() {
                                 return;
                             }
                         };
-                        let id = req.get("id").cloned().unwrap_or(Value::Null);
+                        let id = req.get("_rpc").cloned().unwrap_or(Value::Null);
                         let resp = match handle_request(req).await {
-                            Ok(result) => json!({"id": id, "ok": true, "result": result}),
-                            Err(error) => json!({"id": id, "ok": false, "error": error}),
+                            Ok(result) => json!({"_rpc": id, "ok": true, "result": result}),
+                            Err(error) => json!({"_rpc": id, "ok": false, "error": error}),
                         };
                         let _ = tx.send(serde_json::to_string(&resp).unwrap_or_default());
                     });
@@ -868,5 +875,12 @@ mod tests {
         assert!(st["running"].is_boolean());
         assert!(st["restarts"].is_number());
         assert!(!supervise_once().await);
+    }
+    #[test]
+    fn rpc_envelope_preserves_operation_id_field() {
+        let req = json!({"op": "secret_set", "id": "connector:con_123:token", "value": "v"});
+        let full = rpc_envelope(&req, 42);
+        assert_eq!(full["_rpc"], 42);
+        assert_eq!(full["id"], "connector:con_123:token");
     }
 }
