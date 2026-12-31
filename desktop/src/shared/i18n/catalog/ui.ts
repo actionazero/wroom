@@ -54,6 +54,8 @@ export default {
   "Ngôn ngữ giao diện": "Interface language",
   "Đổi ngôn ngữ sang {language}": "Change language to {language}",
   // renderer/components/Overlay.tsx
+  "Thu nhỏ": "Minimize",
+  "Phóng to": "Maximize",
   "Đóng": "Close",
   "Không": "No",
   "Chi tiết": "Details",

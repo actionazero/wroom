@@ -44,6 +44,8 @@ export default {
   "Chưa đổi được ngôn ngữ": "Impossible de changer de langue pour l'instant",
   "Ngôn ngữ giao diện": "Langue de l'interface",
   "Đổi ngôn ngữ sang {language}": "Changer la langue en {language}",
+  "Thu nhỏ": "Réduire",
+  "Phóng to": "Agrandir",
   "Đóng": "Fermer",
   "Không": "Non",
   "Chi tiết": "Détails",

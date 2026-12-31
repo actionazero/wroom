@@ -216,13 +216,13 @@ export function TitleBar() {
     <div className="drag pointer-events-auto fixed inset-x-0 top-0 z-30 flex h-11 items-center justify-end" aria-hidden>
       {window.muse?.platform !== "darwin" && (
         <div className="no-drag pointer-events-auto flex h-full items-stretch">
-          <button type="button" tabIndex={-1} aria-label="Thu nhỏ" onClick={() => void call("win.minimize", {}, { quiet: true }).catch(() => undefined)} className={winBtn}>
+          <button type="button" tabIndex={-1} aria-label={t("Thu nhỏ")} onClick={() => void call("win.minimize", {}, { quiet: true }).catch(() => undefined)} className={winBtn}>
             <Minus className="size-4" aria-hidden />
           </button>
-          <button type="button" tabIndex={-1} aria-label="Phóng to" onClick={() => void call("win.maximize", {}, { quiet: true }).catch(() => undefined)} className={winBtn}>
+          <button type="button" tabIndex={-1} aria-label={t("Phóng to")} onClick={() => void call("win.maximize", {}, { quiet: true }).catch(() => undefined)} className={winBtn}>
             <Square className="size-3.5" aria-hidden />
           </button>
-          <button type="button" tabIndex={-1} aria-label="Đóng" onClick={() => void call("win.close", {}, { quiet: true }).catch(() => undefined)} className={cx(winBtn, "hover:bg-danger hover:text-white")}>
+          <button type="button" tabIndex={-1} aria-label={t("Đóng")} onClick={() => void call("win.close", {}, { quiet: true }).catch(() => undefined)} className={cx(winBtn, "hover:bg-danger hover:text-white")}>
             <X className="size-4" aria-hidden />
           </button>
         </div>

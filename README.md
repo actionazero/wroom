@@ -1,4 +1,4 @@
-# Wroom 0.43.0
+# Wroom 0.44.0
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Lot 0.44.0** : stabilisation et finitions — audit i18n/accessibilité (boutons de fenêtre Réduire/Agrandir/Fermer traduits), validation complète de la CI locale après le lot 0.43.
 - **Lot 0.43.0** : lieux, approbations fines, conversations parallèles et mémoire — **Google Places** (clé API au trousseau dans Fournisseurs) enrichit `places_search` et Discuter/Auto avec notes, avis, « ouvert maintenant » et niveau de prix, avec repli automatique sur OpenStreetMap ; **approbations fines** « une fois / pour cette tâche / pour ce site / toujours » mémorisées côté serveur (tâche, domaine, politique persistante) ; **file par conversation** (les suites d'une même conversation attendent leur tour sans bloquer la saisie, les autres conversations avancent en parallèle) et **comparateur de 2 modèles** côte à côte en streaming ; **import/export du profil mémoire** (Identité, Âme, Mémoire, Intérêts) en ZIP ou Markdown dans Réglages agent.
 - **Lot 0.42.0** : mémoire et conversations — champs **Mémoire / Intérêts** éditables dans Réglages agent et injectés dans les prompts ; **modèle mémorisé par conversation** (Hỏi tiếp conserve le fournisseur/modèle utilisés, modifiables) ; souvenirs, préférences et intérêts pris en compte par Discuter/Auto et l'Agent.
 - **Lot 0.41.0** : rappels en langage naturel (« rappelle-moi demain à 10h », « dans 30 minutes », « ce soir à 20h30 », « lundi 9h », dates ISO ; répétition daily/weekly) avec outils `reminder_create`/`reminder_list`/`reminder_delete` et planificateur qui délivre les rappels (notification + message dans la session « Rappels ») ; **sources citées** sous les réponses de la discussion agentique (recherche web, lieux OpenStreetMap, pages consultées).
@@ -173,9 +174,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.43.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.43.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.43.0-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.44.0_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.44.0-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.44.0-1-x86_64.pkg.tar.zst`
 
 ## Structure
 
