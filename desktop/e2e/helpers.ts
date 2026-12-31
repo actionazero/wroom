@@ -115,6 +115,7 @@ const AGENT_SETTINGS = {
   assistantName: "Wroom",
   assistantPersonality: "",
   userLocation: "",
+  userPreferences: "",
   notifyPush: true,
   notifyTelegram: false,
   notifyWhatsapp: false,

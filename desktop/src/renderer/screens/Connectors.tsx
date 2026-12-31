@@ -1389,6 +1389,9 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
             <Field label={t("Ma position (ville / quartier pour les recherches locales)")} htmlFor="set-user-location" hint={t("Utilisée pour « j'ai faim », « près de moi », etc. Vide = détection automatique approximative par IP au premier besoin.")}>
               <TextInput id="set-user-location" value={draft.userLocation ?? ""} onChange={(e) => setDraft({ ...draft, userLocation: e.target.value })} placeholder={t("Ex. Rabat, Maroc")} maxLength={200} />
             </Field>
+            <Field label={t("Préférences personnelles (mémoire)")} htmlFor="set-user-preferences" hint={t("Aliments, budget, style, habitudes… utilisés dans les réponses et recherches locales. Wroom y ajoute aussi automatiquement vos préférences exprimées en discussion.")}>
+              <textarea id="set-user-preferences" value={draft.userPreferences ?? ""} onChange={(e) => setDraft({ ...draft, userPreferences: e.target.value })} rows={3} placeholder={t("Ex. j'aime les restos calmes, budget 150 MAD, pas d'épicé…")} maxLength={2000} className="w-full rounded-[10px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink focus:outline-none" />
+            </Field>
             <div className="flex items-end gap-3">
               <div className="flex-1">
                 <div className="text-sm font-medium text-ink">{t("Notifications push PWA (Web Push)")}</div>

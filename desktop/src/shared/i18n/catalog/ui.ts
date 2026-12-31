@@ -317,6 +317,8 @@ export default {
   "Décrivez ce que vous voulez créer…": "Describe what you want to create…",
   "Demandez, créez une image ou une vidéo…": "Ask, create an image or a video…",
   "Détection automatique : discussion, image ou vidéo": "Automatic detection: chat, image or video",
+  "Étapes en cours": "Steps in progress",
+  "non autorisé": "not authorized",
   "Réponse en cours…": "Answer streaming…",
   "Modèle ayant répondu": "Model that answered",
   "Chép câu trả lời": "Copy answer",

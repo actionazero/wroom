@@ -106,6 +106,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "assistantName": kv_str(store, "assistantName", "Wroom"),
         "assistantPersonality": kv_str(store, "assistantPersonality", ""),
         "userLocation": kv_str(store, "userLocation", ""),
+        "userPreferences": kv_str(store, "userPreferences", ""),
         "notifyPush": kv_bool(store, "notifyPush", true),
         "notifyTelegram": kv_bool(store, "notifyTelegram", false),
         "notifyWhatsapp": kv_bool(store, "notifyWhatsapp", false),
@@ -1081,6 +1082,13 @@ Règles :\n\
         sys.push_str(&format!(
             "\nStyle et personnalité demandés par l'utilisateur : {}\n",
             crate::sandbox::truncate_chars(personality.trim(), 1500)
+        ));
+    }
+    let prefs = kv_str(store, "userPreferences", "");
+    if !prefs.trim().is_empty() {
+        sys.push_str(&format!(
+            "\nPréférences et mémoire personnelle de l'utilisateur (à respecter) :\n{}\n",
+            crate::sandbox::truncate_chars(prefs.trim(), 2000)
         ));
     }
     let names: Vec<String> = tools
@@ -2598,6 +2606,326 @@ pub async fn run_employee_loop(
                 if ok { "ok" } else { "error" },
                 Some(&text),
                 Some(started.elapsed().as_millis() as i64),
+            );
+            let wrapped = for_llm_tool(&call.name, &text);
+            messages.push(json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": wrapped}));
+        }
+    }
+    Err(format!("Nombre maximal d'étapes atteint ({max_steps})."))
+}
+
+/// Vrai si une demande de discussion nécessite des outils (action réelle, web, fichiers, connecteurs…).
+/// Les demandes purement locales (« j'ai faim ») restent dans le chat avec le contexte de lieux injecté.
+pub fn chat_needs_tools(prompt: &str) -> bool {
+    let q = crate::agent_tools::fold_text(prompt);
+    if q.is_empty() {
+        return false;
+    }
+    let action = [
+        "envoie",
+        "envoi",
+        "ecris",
+        "ecrire",
+        "reponds",
+        "message",
+        "email",
+        "mail",
+        "telegram",
+        "whatsapp",
+        "sms",
+        "publie",
+        "poste",
+        "partage",
+        "cree",
+        "creer",
+        "genere",
+        "fichier",
+        "document",
+        "pdf",
+        "docx",
+        "xlsx",
+        "csv",
+        "dossier",
+        "telecharg",
+        "scrape",
+        "navigue",
+        "ouvre le site",
+        "va sur",
+        "clique",
+        "reserve",
+        "commande",
+        "achete",
+        "paie",
+        "rappelle",
+        "rappel",
+        "planifie",
+        "programme",
+        "ajoute",
+        "supprime",
+        "modifie",
+        "converti",
+        "transcris",
+        "traduis",
+        "cherche",
+        "recherche",
+        "trouve",
+        "compare",
+        "verifie",
+        "calcule",
+        "execute",
+        "lance",
+        "installe",
+        "github",
+        "notion",
+        "drive",
+        "dropbox",
+        "calendar",
+        "agenda",
+        "evenement",
+        "facebook",
+        "instagram",
+        "meta ads",
+        "linkedin",
+        "web",
+        "internet",
+        "actualite",
+        "meteo",
+        "prix",
+        "dernieres",
+        "en direct",
+    ]
+    .iter()
+    .any(|k| q.contains(k));
+    if !action {
+        return false;
+    }
+    let strong = [
+        "envoie",
+        "email",
+        "mail",
+        "message",
+        "publie",
+        "poste",
+        "partage",
+        "reserve",
+        "commande",
+        "achete",
+        "paie",
+        "rappelle",
+        "rappel",
+        "planifie",
+        "programme",
+        "cree",
+        "creer",
+        "fichier",
+        "document",
+        "pdf",
+        "docx",
+        "xlsx",
+        "csv",
+        "telecharg",
+        "navigue",
+        "ouvre le site",
+        "va sur",
+        "clique",
+        "calcule",
+        "execute",
+        "lance",
+        "github",
+        "notion",
+        "drive",
+        "dropbox",
+        "calendar",
+        "agenda",
+        "traduis",
+        "transcris",
+    ]
+    .iter()
+    .any(|k| q.contains(k));
+    if crate::agent_tools::looks_like_local_query(prompt) && !strong {
+        return false;
+    }
+    true
+}
+
+/// Boucle agentique pour le mode Discuter/Auto : outils réels, streaming des deltas, étapes
+/// visibles (`job.step`) et approbations comme l'Agent. Retourne (texte final, modèle utilisé).
+pub async fn run_chat_agent_loop(
+    app: &AppHandle,
+    job: &crate::models::Job,
+    providers: &[Provider],
+    base_messages: &[Value],
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(String, String), String> {
+    let state = app.state::<AppState>();
+    let store = state.agent.clone();
+    let paths = state.paths.clone();
+    let computer_enabled = { state.db.lock().await.settings.computer_enabled };
+    let mut defs = crate::agent_tools::all_defs(&store);
+    if !computer_enabled {
+        defs.retain(|d| !d["name"].as_str().unwrap_or("").starts_with("computer_"));
+    }
+    let defs = crate::agent_tools::select_tools_for_goal(&defs, &job.prompt);
+    let tool_specs: Vec<Value> = defs.iter().map(crate::agent_llm::tool_to_openai).collect();
+    let mut messages = base_messages.to_vec();
+    let system = build_system_prompt(&paths, &store, None, computer_enabled, &defs);
+    messages.insert(0, json!({"role": "system", "content": system}));
+    let max_steps = kv_i64(&store, "maxSteps", 30).clamp(1, 100).min(12) as usize;
+    let effort_setting = kv_str(&store, "reasoningEffort", "auto");
+    let reasoning_effort = if matches!(effort_setting.as_str(), "low" | "medium" | "high") {
+        Some(effort_setting.as_str())
+    } else {
+        None
+    };
+    let routing_policy = kv_str(&store, "modelRouting", "auto");
+    let mut provider_id = job.provider_id.clone();
+    let mut model = job.model.clone();
+    let mut used_model = model.clone().unwrap_or_default();
+    let audit_ref = format!("chat:{}", job.id);
+    for _ in 0..max_steps {
+        {
+            let db = state.db.lock().await;
+            if let Some(j) = db.jobs.iter().find(|j| j.id == job.id) {
+                if j.state == "cancelled" {
+                    return Err("Tâche annulée.".into());
+                }
+            }
+        }
+        let (reply, _label, used, used_pid) = crate::agent_llm::chat_with_tools_stream_routed(
+            providers,
+            provider_id.as_deref(),
+            model.as_deref(),
+            reasoning_effort,
+            &messages,
+            &tool_specs,
+            on_delta,
+            &routing_policy,
+        )
+        .await?;
+        provider_id = Some(used_pid);
+        used_model = used;
+        model = Some(used_model.clone());
+        if reply.tool_calls.is_empty() {
+            let text = reply.content.trim().to_string();
+            if text.is_empty() {
+                return Err("Le fournisseur a renvoyé une réponse vide.".into());
+            }
+            return Ok((text, used_model));
+        }
+        let calls_json: Vec<Value> = reply
+            .tool_calls
+            .iter()
+            .map(|c| json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
+            .collect();
+        messages
+            .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
+        for call in &reply.tool_calls {
+            let mut policy = store
+                .policy_get(&call.name)
+                .unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
+            if policy == "allow"
+                && kv_bool(&store, "purchaseGuard", true)
+                && looks_like_purchase(&call.name, &call.arguments)
+            {
+                policy = "ask".into();
+            }
+            let mut allowed = true;
+            let mut decision = "allowed";
+            let mut denied: Option<String> = None;
+            if policy == "deny" {
+                allowed = false;
+                decision = "denied_policy";
+                denied = Some("Action refusée par la politique d'outils.".into());
+            } else if policy == "ask" {
+                let approvals = app.state::<AppState>().approvals.clone();
+                match request_approval(app, &approvals, &call.name, &call.arguments).await {
+                    Ok(()) => decision = "approved",
+                    Err(e) => {
+                        allowed = false;
+                        decision = "denied_user";
+                        denied = Some(e);
+                    }
+                }
+            }
+            emit_agent(
+                app,
+                "job.step",
+                json!({"jobId": job.id, "name": call.name, "status": "running", "arguments": call.arguments}),
+            );
+            if !allowed {
+                let reason = denied.unwrap_or_else(|| "Action refusée.".into());
+                store.audit_add(
+                    Some(&audit_ref),
+                    None,
+                    "approval",
+                    Some(&call.name),
+                    Some(&call.arguments),
+                    Some(decision),
+                    "denied",
+                    Some(&reason),
+                    None,
+                );
+                emit_agent(
+                    app,
+                    "job.step",
+                    json!({"jobId": job.id, "name": call.name, "status": "denied", "detail": reason}),
+                );
+                messages.push(json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": format!("Action non exécutée : {reason}")}));
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let ctx = ToolCtx {
+                app,
+                store: &store,
+                data_dir: &paths.data_dir,
+                providers,
+                run_id: &job.id,
+            };
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(200),
+                crate::agent_tools::execute(&ctx, &call.name, &call.arguments),
+            )
+            .await;
+            let (ok, value) = match outcome {
+                Ok(Ok(v)) => (true, v),
+                Ok(Err(e)) => (false, json!({"error": e})),
+                Err(_) => (
+                    false,
+                    json!({"error": "Outil interrompu : délai dépassé (200 s)."}),
+                ),
+            };
+            let text = if ok {
+                value.to_string()
+            } else {
+                value["error"]
+                    .as_str()
+                    .unwrap_or("Erreur inconnue")
+                    .to_string()
+            };
+            let text = crate::sandbox::truncate_chars(&text, 12_000);
+            let dur = started.elapsed().as_millis() as i64;
+            store.audit_add(
+                Some(&audit_ref),
+                None,
+                "tool",
+                Some(&call.name),
+                Some(&call.arguments),
+                Some(decision),
+                if ok { "ok" } else { "error" },
+                Some(&text),
+                Some(dur),
+            );
+            emit_agent(
+                app,
+                "job.step",
+                json!({
+                    "jobId": job.id,
+                    "name": call.name,
+                    "status": if ok { "ok" } else { "error" },
+                    "arguments": call.arguments,
+                    "durationMs": dur,
+                    "detail": crate::sandbox::truncate_chars(&text, 400)
+                }),
             );
             let wrapped = for_llm_tool(&call.name, &text);
             messages.push(json!({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": wrapped}));
@@ -6061,6 +6389,9 @@ pub async fn handle_command(
                     store.kv_set("userLon", "")?;
                     store.kv_set("userLocationSource", if loc.is_empty() { "" } else { "manual" })?;
                 }
+                "userPreferences" => {
+                    store.kv_set("userPreferences", &crate::sandbox::truncate_chars(sval.trim(), 2000))?;
+                }
                 "reasoningEffort" => {
                     let v = sval.trim().to_lowercase();
                     if !matches!(v.as_str(), "auto" | "low" | "medium" | "high") {
@@ -7190,6 +7521,19 @@ mod tests {
         let hist = to_llm_history(&rows, "run_new");
         assert_eq!(hist.len(), 2);
         assert_eq!(hist[1]["content"], "bonjour");
+    }
+
+    #[test]
+    fn chat_needs_tools_routes_actions_and_keeps_small_talk() {
+        assert!(chat_needs_tools("Envoie un email à Paul"));
+        assert!(chat_needs_tools("Cherche la capitale du Maroc sur le web"));
+        assert!(chat_needs_tools(
+            "Réserve une table au restaurant près de moi"
+        ));
+        assert!(chat_needs_tools("Rappelle-moi demain à 10h"));
+        assert!(!chat_needs_tools("Explique-moi la photosynthèse"));
+        assert!(!chat_needs_tools("j'ai faim"));
+        assert!(!chat_needs_tools("Quelle est la capitale du Maroc ?"));
     }
 }
 

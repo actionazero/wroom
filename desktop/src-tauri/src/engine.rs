@@ -1565,6 +1565,56 @@ async fn process_video(
     })
 }
 
+/// Mémorise automatiquement les préférences personnelles exprimées simplement en discussion
+/// (« j'aime… », « je préfère… », « je suis allergique… », « mon budget… »).
+fn remember_chat_preference(store: &crate::agent_db::AgentStore, prompt: &str) {
+    if prompt.contains('?') || prompt.chars().count() > 320 {
+        return;
+    }
+    let folded = crate::agent_tools::fold_text(prompt);
+    let triggers = [
+        "j aime",
+        "j adore",
+        "je prefere",
+        "je suis allergique",
+        "je ne mange pas",
+        "je ne bois pas",
+        "je suis vegetarien",
+        "je suis vegetarienne",
+        "je suis vegan",
+        "mon budget",
+        "j habite",
+        "je vis a",
+        "je travaille a",
+    ];
+    if !triggers.iter().any(|t| folded.contains(t)) {
+        return;
+    }
+    let line = crate::sandbox::truncate_chars(
+        &prompt.split_whitespace().collect::<Vec<_>>().join(" "),
+        200,
+    );
+    let current = store.kv_get("userPreferences").unwrap_or_default();
+    if current.to_lowercase().contains(&line.to_lowercase()) {
+        return;
+    }
+    let mut items: Vec<String> = current
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.trim().trim_start_matches("- ").to_string())
+        .collect();
+    items.push(line.trim().to_string());
+    while items.len() > 1 && items.iter().map(|x| x.chars().count() + 3).sum::<usize>() > 2000 {
+        items.remove(0);
+    }
+    let next = items
+        .iter()
+        .map(|x| format!("- {x}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = store.kv_set("userPreferences", &next);
+}
+
 async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<Provider>) {
     let result: Result<ProcessOutcome, String> = match job.kind.as_str() {
         "chat" => {
@@ -1579,12 +1629,24 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                     Err(e) => Err(e),
                 }
             } else {
+                let store = app.state::<AppState>().agent.clone();
+                remember_chat_preference(&store, &job.prompt);
+                let prefs = store.kv_get("userPreferences").unwrap_or_default();
+                if !prefs.trim().is_empty() {
+                    messages.insert(
+                        0,
+                        json!({
+                            "role": "system",
+                            "content": format!("Préférences et mémoire personnelle de l'utilisateur (à respecter) :\n{prefs}")
+                        }),
+                    );
+                }
                 // Demandes locales (« j'ai faim », « un café près de moi ») : injecte de vrais lieux
                 // OpenStreetMap autour de la position pour que Discuter/Auto réponde comme un agent.
-                let store = app.state::<AppState>().agent.clone();
-                if let Some(context) =
-                    crate::agent_tools::local_discovery_context(&store, &job.prompt).await
-                {
+                let local_context =
+                    crate::agent_tools::local_discovery_context(&store, &job.prompt).await;
+                let is_local = local_context.is_some();
+                if let Some(context) = local_context {
                     messages.insert(0, json!({"role": "system", "content": context}));
                 }
                 let app_emit = app.clone();
@@ -1596,20 +1658,52 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
                         json!({"jobId": job_id, "delta": delta}),
                     );
                 };
-                match chat_completion_with(
-                    &providers,
-                    &messages,
-                    job.provider_id.as_deref(),
-                    job.model.as_deref(),
-                    Some(&on_delta),
-                )
-                .await
-                {
-                    Ok(reply) => Ok(ProcessOutcome::Chat {
-                        text: reply.text,
-                        remote_model: Some(reply.model),
-                    }),
-                    Err(e) => Err(e),
+                let use_tools = !is_local && crate::agent::chat_needs_tools(&job.prompt);
+                if use_tools {
+                    match crate::agent::run_chat_agent_loop(
+                        &app, &job, &providers, &messages, &on_delta,
+                    )
+                    .await
+                    {
+                        Ok((text, model)) => Ok(ProcessOutcome::Chat {
+                            text,
+                            remote_model: Some(model),
+                        }),
+                        Err(e1) => {
+                            // Repli sans outils (modèle sans tool calling, erreur passagère…).
+                            match chat_completion_with(
+                                &providers,
+                                &messages,
+                                job.provider_id.as_deref(),
+                                job.model.as_deref(),
+                                Some(&on_delta),
+                            )
+                            .await
+                            {
+                                Ok(reply) => Ok(ProcessOutcome::Chat {
+                                    text: reply.text,
+                                    remote_model: Some(reply.model),
+                                }),
+                                Err(e2) => Err(format!("{e1} | sans outils : {e2}")),
+                            }
+                        }
+                    }
+                } else {
+                    match chat_completion_with(
+                        &providers,
+                        &messages,
+                        job.provider_id.as_deref(),
+                        job.model.as_deref(),
+                        Some(&on_delta),
+                    )
+                    .await
+                    {
+                        Ok(reply) => Ok(ProcessOutcome::Chat {
+                            text: reply.text,
+                            remote_model: Some(reply.model),
+                        }),
+                        Err(e) => Err(e),
+                    }
                 }
             }
         }

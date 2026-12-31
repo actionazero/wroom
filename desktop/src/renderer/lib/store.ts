@@ -50,6 +50,8 @@ export interface UiState {
   streamRunId: string | null;
   /** Live text streamed for running chat jobs, keyed by job id. */
   jobStreams: Record<string, string>;
+  /** Tool steps of running agentic chat jobs, keyed by job id. */
+  jobSteps: Record<string, { name: string; status: string; durationMs?: number; detail?: string }[]>;
   live: string; // polite screen-reader announcement
 }
 
@@ -92,6 +94,7 @@ let state: UiState = {
   streamText: "",
   streamRunId: null,
   jobStreams: {},
+  jobSteps: {},
   live: "",
 };
 
@@ -255,13 +258,42 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
         }
         break;
       }
+      case "job.step": {
+        const d = p as { jobId?: string; name?: string; status?: string; durationMs?: number; detail?: string };
+        const jobId = d?.jobId;
+        const name = d?.name;
+        const status = d?.status;
+        if (jobId && name && status) {
+          setState((s) => {
+            const cur = s.jobSteps[jobId] ?? [];
+            let nextSteps: { name: string; status: string; durationMs?: number; detail?: string }[];
+            if (status === "running") {
+              nextSteps = [...cur, { name, status: "running" }];
+            } else {
+              let idx = -1;
+              for (let i = cur.length - 1; i >= 0; i--) {
+                if (cur[i].name === name && cur[i].status === "running") {
+                  idx = i;
+                  break;
+                }
+              }
+              const entry = { name, status, durationMs: d.durationMs, detail: d.detail };
+              nextSteps = idx >= 0 ? cur.map((x, i) => (i === idx ? entry : x)) : [...cur, entry];
+            }
+            return { jobSteps: { ...s.jobSteps, [jobId]: nextSteps } };
+          });
+        }
+        break;
+      }
       case "job": {
         const j = p as Job;
-        if (j?.id && ["completed", "failed", "cancelled", "needs_review"].includes(j.state) && state.jobStreams[j.id]) {
+        if (j?.id && ["completed", "failed", "cancelled", "needs_review"].includes(j.state) && (state.jobStreams[j.id] || state.jobSteps[j.id])) {
           setState((s) => {
-            const next = { ...s.jobStreams };
-            delete next[j.id];
-            return { jobStreams: next };
+            const nextStreams = { ...s.jobStreams };
+            delete nextStreams[j.id];
+            const nextSteps = { ...s.jobSteps };
+            delete nextSteps[j.id];
+            return { jobStreams: nextStreams, jobSteps: nextSteps };
           });
         }
         break;
@@ -271,13 +303,17 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
         const ids = new Set<string>([...(d.ids ?? []), ...(d.jobIds ?? []), ...(d.id ? [d.id] : [])]);
         if (state.detailJobId && (ids.has(state.detailJobId) || d.cleared)) setState({ detailJobId: null });
         if (state.lightbox && ids.has(state.lightbox.assetId)) setState({ lightbox: null });
-        if (d.cleared) setState({ jobStreams: {} });
+        if (d.cleared) setState({ jobStreams: {}, jobSteps: {} });
         else if (ids.size) {
           setState((s) => {
-            if (!Object.keys(s.jobStreams).some((k) => ids.has(k))) return {};
-            const next = { ...s.jobStreams };
-            for (const id of ids) delete next[id];
-            return { jobStreams: next };
+            if (!Object.keys(s.jobStreams).some((k) => ids.has(k)) && !Object.keys(s.jobSteps).some((k) => ids.has(k))) return {};
+            const nextStreams = { ...s.jobStreams };
+            const nextSteps = { ...s.jobSteps };
+            for (const id of ids) {
+              delete nextStreams[id];
+              delete nextSteps[id];
+            }
+            return { jobStreams: nextStreams, jobSteps: nextSteps };
           });
         }
         break;

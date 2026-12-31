@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRightToLine, Copy, ExternalLink, Film, FolderOpen, IdCard, Image as ImageIcon, Info, Maximize2, MessageSquare, MessageSquarePlus, MoreHorizontal, Play, RotateCcw, Sparkles, Wand2 } from "lucide-react";
+import { AlertTriangle, ArrowRightToLine, Check, Copy, ExternalLink, Film, FolderOpen, IdCard, Image as ImageIcon, Info, Loader2, Maximize2, MessageSquare, MessageSquarePlus, MoreHorizontal, Play, RotateCcw, Sparkles, Wand2, X } from "lucide-react";
 import { memo, useState } from "react";
 import { ERROR_HINT } from "@shared/jobMachine";
 import { taskCodeOfTurnRequest } from "@shared/employee/tasks";
@@ -133,6 +133,7 @@ export const JobCard = memo(function JobCard({ job, account }: { job: JobItem; a
   const inProgress = !["completed", "failed", "cancelled", "needs_review"].includes(job.state);
   const chat = job.kind === "chat";
   const streamText = useUi((s) => s.jobStreams[job.id] ?? "");
+  const steps = useUi((s) => s.jobSteps[job.id]) ?? [];
   const media = job.assets.filter((a) => a.kind !== "file");
   const files = job.assets.filter((a) => a.kind === "file");
   const ids = media.map((a) => a.id);
@@ -208,10 +209,32 @@ export const JobCard = memo(function JobCard({ job, account }: { job: JobItem; a
       </header>
       <div className="mt-3 pl-[52px]">
         {inProgress && <Progress job={job} />}
-        {inProgress && chat && streamText && (
+        {inProgress && chat && (streamText || steps.length > 0) && (
           <div className="mt-3 rounded-[12px] bg-ink/4 px-4 py-3">
-            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-ink-3">{t("Réponse en cours…")}</div>
-            <div className="whitespace-pre-wrap break-words text-sm leading-6 text-ink" data-selectable>{streamText}</div>
+            {steps.length > 0 && (
+              <ul className="mb-2 flex flex-col gap-1.5" aria-label={t("Étapes en cours")}>
+                {steps.map((st, i) => (
+                  <li key={i} className="flex items-center gap-2 text-xs text-ink-2" title={st.detail ?? undefined}>
+                    {st.status === "running" ? (
+                      <Loader2 className="size-3.5 shrink-0 animate-spin text-accent-ink" aria-hidden />
+                    ) : st.status === "ok" ? (
+                      <Check className="size-3.5 shrink-0 text-ok" aria-hidden />
+                    ) : (
+                      <X className="size-3.5 shrink-0 text-danger-ink" aria-hidden />
+                    )}
+                    <span className="font-mono text-ink">{st.name}</span>
+                    {st.status !== "running" && st.durationMs != null && <span>{st.durationMs} ms</span>}
+                    {st.status === "denied" && <span>{t("non autorisé")}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {streamText && (
+              <>
+                <div className="mb-1 text-xs font-medium uppercase tracking-wide text-ink-3">{t("Réponse en cours…")}</div>
+                <div className="whitespace-pre-wrap break-words text-sm leading-6 text-ink" data-selectable>{streamText}</div>
+              </>
+            )}
           </div>
         )}
         {job.state === "completed" && !chat && <Media job={job} />}

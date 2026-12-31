@@ -297,6 +297,8 @@ export default {
   "Décrivez ce que vous voulez créer…": "Décrivez ce que vous voulez créer…",
   "Demandez, créez une image ou une vidéo…": "Demandez, créez une image ou une vidéo…",
   "Détection automatique : discussion, image ou vidéo": "Détection automatique : discussion, image ou vidéo",
+  "Étapes en cours": "Étapes en cours",
+  "non autorisé": "non autorisé",
   "Réponse en cours…": "Réponse en cours…",
   "Modèle ayant répondu": "Modèle ayant répondu",
   "Chép câu trả lời": "Copier la réponse",

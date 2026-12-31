@@ -256,6 +256,8 @@ export interface AgentSettings {
   assistantPersonality: string;
   /** Ville / quartier pour les recherches locales (vide = détection IP automatique). */
   userLocation: string;
+  /** Préférences personnelles durables (aliments, budget, style…). */
+  userPreferences: string;
   notifyPush: boolean;
   notifyTelegram: boolean;
   notifyWhatsapp: boolean;

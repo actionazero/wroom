@@ -1508,7 +1508,7 @@ pub fn execute<'a>(
 }
 
 /// Normalise un texte pour la sélection d'outils : minuscules, accents retirés, ponctuation -> espaces.
-fn fold_text(input: &str) -> String {
+pub(crate) fn fold_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         let lc = ch.to_lowercase().next().unwrap_or(ch);
