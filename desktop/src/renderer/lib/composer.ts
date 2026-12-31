@@ -27,6 +27,8 @@ export interface DraftConversation {
 export interface Draft {
   prompt: string;
   kind: JobKind | "agent";
+  /** Mode Auto : le composeur choisit image, vidéo ou discussion selon la demande. */
+  autoMode?: boolean;
   mode: JobMode;
   referenceMedia?: "image" | "video";
   /** R10 — 0–REF_MAX_PER_JOB reference images, in the order they were added. */
@@ -48,7 +50,7 @@ export interface Draft {
   focusTick: number;
 }
 
-let draft: Draft = { prompt: "", kind: "image", mode: "text", references: [], repeat: 1, videoDuration: 5, videoResolution: "720p", videoAspect: "16:9", accountPref: "auto", site: "muse", chatFiles: [], conversation: null, character: "", style: "", focusTick: 0 };
+let draft: Draft = { prompt: "", kind: "image", autoMode: false, mode: "text", references: [], repeat: 1, videoDuration: 5, videoResolution: "720p", videoAspect: "16:9", accountPref: "auto", site: "muse", chatFiles: [], conversation: null, character: "", style: "", focusTick: 0 };
 const subs = new Set<() => void>();
 
 export function getDraft(): Draft {
@@ -56,6 +58,7 @@ export function getDraft(): Draft {
 }
 export function setDraft(patch: Partial<Draft>): void {
   draft = { ...draft, ...patch };
+  if (patch.kind !== undefined && patch.autoMode === undefined) draft.autoMode = false;
   if (draft.kind !== "chat" && draft.kind !== "agent") draft.conversation = null; // a conversation belongs to Hỏi đáp/agent only
   if (draft.kind !== "video" || draft.site !== "muse") {
     draft.references = draft.references.filter((r) => !r.mime?.startsWith("video/"));

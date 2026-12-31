@@ -228,7 +228,8 @@ export function Studio({ agent = false }: { agent?: boolean } = {}) {
 }
 
 function DropHint() {
-  const chat = useDraft().kind === "chat";
+  const d = useDraft();
+  const chat = d.kind === "chat" || !!d.autoMode;
   return (
     <div className="pointer-events-none absolute inset-4 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-accent bg-accent-soft">
       <div className="glass-strong rounded-md px-5 py-3 text-base font-medium text-ink">{chat ? t("Thả tệp để đính kèm vào câu hỏi") : t("Thả ảnh để dùng làm tham chiếu")}</div>
