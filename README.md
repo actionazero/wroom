@@ -1,4 +1,4 @@
-# Wroom 0.35.3
+# Wroom 0.35.4
 
 **Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
 
@@ -30,6 +30,7 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Plateforme agent complète (0.5.0)** : boucle agentique avec appels d'outils (tool calling) sur Ollama **local** (gemma4:e2b vérifié) et fournisseurs compatibles OpenAI, plan visible, sessions persistantes, mémoire long terme avec embeddings, objectifs, automatisations (intervalle, quotidien, cron, RSS, webhook), proactivité (heartbeat), journal d'audit, politiques d'approbation, boîte à outils locale (fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix whisper.cpp + espeak-ng, skills personnalisés, Computer Use), connecteurs (e-mail SMTP/IMAP, calendrier ICS, Telegram, Discord, Slack, GitHub, Notion, RSS/Atom, webhooks, WhatsApp Business) et client MCP (HTTP + stdio). Voir `docs/AGENT.md`.
 - **Identité visuelle (0.6.0)** : nouvel avatar mascotte Wroom et compagnon « complice » Action Azero (SVG sources dans `branding/src`, déclinés en icônes d’application, sidebar, écran À propos et paquet Arch).
 - **Sécurité & fiabilité (0.6.0)** : garde anti-SSRF (localhost/adresses privées bloqués par défaut, option « réseau local »), webhooks signés HMAC-SHA256 + rotation du secret + rate-limit API, annulation immédiate des exécutions agent, approbations avec aperçu d’écran, notification critique et « Toujours autoriser cet outil », sauvegarde SQLite + export diagnostique enrichi, secrets MCP (env + en-têtes) au trousseau, limites sandbox, filtre `days` du calendrier, test IMAP réel, téléchargement du modèle Whisper depuis l’UI.
+- **Correctif 0.35.4** : agent local — fenêtre de contexte Ollama portée à 16 384 (évite le HTTP 400 « prompt plus long que le contexte » avec les schémas d'outils) et épinglage du fournisseur/modèle réellement utilisé après une bascule automatique (évite les attentes interminables où l'étape suivante interrogeait l'ancien fournisseur avec le modèle du nouveau).
 - **Identité visuelle 0.35.3** : nouveau logo Wroom — volute d'encre noire sur tuile blanche arrondie (sidebar, avatar agent, PWA, icônes fenêtre/paquet, sources dans `branding/`).
 - **Correctif 0.35.2** : génération d'images OpenRouter via l'**API Images unifiée** (`POST /images`) pour les modèles image-only comme **`meta/muse-image-2`** (repli automatique sur `/chat/completions` pour les modèles compatibles) ; détection des catalogues OpenRouter `/images/models` et `/videos/models` (Muse Image 2 et Muse Video 2 reconnus dans Fournisseurs).
 - **Correctif 0.35.1** : protocole RPC du worker connecteurs séparé du champ métier `id` (`_rpc`) — l'enregistrement d'un connecteur avec secret (jeton, etc.) échouait en réel avec « Champ worker manquant : id » ; corrigé et validé par un test unitaire + test réel Facebook Page.
@@ -162,9 +163,9 @@ npm run tauri build
 
 Sorties :
 - `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.35.3_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.35.3-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.35.3-1-x86_64.pkg.tar.zst`
+- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.35.4_amd64.deb`
+- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.35.4-1.x86_64.rpm`
+- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.35.4-1-x86_64.pkg.tar.zst`
 
 ## Structure
 

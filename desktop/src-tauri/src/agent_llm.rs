@@ -28,6 +28,30 @@ fn norm_base(base: &str) -> String {
     base.trim().trim_end_matches('/').to_string()
 }
 
+/// Fenêtre de contexte demandée à Ollama pour les appels agent (prompt système + schémas d'outils
+/// + résultats dépassent largement le contexte par défaut de 4096, ce qui produisait un HTTP 400).
+const OLLAMA_AGENT_NUM_CTX: u32 = 16_384;
+
+fn ollama_body(
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+    effort: Option<&str>,
+    stream: bool,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "messages": to_ollama_messages(messages),
+        "stream": stream,
+        "options": {"num_ctx": OLLAMA_AGENT_NUM_CTX}
+    });
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
+    apply_reasoning_effort("ollama", &mut body, effort);
+    body
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct ProviderHealth {
     failures: u32,
@@ -455,12 +479,7 @@ async fn call_ollama(
     effort: Option<&str>,
 ) -> Result<LlmReply, String> {
     let url = format!("{}/api/chat", norm_base(&p.base_url));
-    let mut body =
-        json!({"model": model, "messages": to_ollama_messages(messages), "stream": false});
-    if !tools.is_empty() {
-        body["tools"] = json!(tools);
-    }
-    apply_reasoning_effort(&p.kind, &mut body, effort);
+    let body = ollama_body(model, messages, tools, effort, false);
     let resp = http(240)
         .post(&url)
         .json(&body)
@@ -781,12 +800,7 @@ async fn call_ollama_stream(
 ) -> Result<LlmReply, String> {
     use futures_util::StreamExt;
     let url = format!("{}/api/chat", norm_base(&p.base_url));
-    let mut body =
-        json!({"model": model, "messages": to_ollama_messages(messages), "stream": true});
-    if !tools.is_empty() {
-        body["tools"] = json!(tools);
-    }
-    apply_reasoning_effort(&p.kind, &mut body, effort);
+    let body = ollama_body(model, messages, tools, effort, true);
     let resp = http(240)
         .post(&url)
         .json(&body)
@@ -958,6 +972,7 @@ pub async fn chat_with_tools_stream(
         "manual",
     )
     .await
+    .map(|(reply, label, used_model, _provider_id)| (reply, label, used_model))
 }
 
 /// Streaming variant ordered by the routing policy (`auto`, `cost`, `latency`, `local`, `manual`).
@@ -971,7 +986,7 @@ pub async fn chat_with_tools_stream_routed(
     tools: &[Value],
     on_delta: &(dyn Fn(&str) + Send + Sync),
     preference: &str,
-) -> Result<(LlmReply, String, String), String> {
+) -> Result<(LlmReply, String, String, String), String> {
     let mut candidates: Vec<&Provider> = Vec::new();
     if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
         if let Some(p) = providers.iter().find(|p| p.id == pid && p.enabled) {
@@ -1020,7 +1035,7 @@ pub async fn chat_with_tools_stream_routed(
             Ok(reply) => {
                 record_provider_success(&p.id);
                 note_provider_call(&p.id, true, elapsed, None);
-                return Ok((reply, p.label.clone(), use_model));
+                return Ok((reply, p.label.clone(), use_model, p.id.clone()));
             }
             Err(e) => {
                 record_provider_failure(&p.id);
@@ -1231,7 +1246,7 @@ mod tests {
         failing.api_key = "test".into();
         let providers = vec![failing, backup];
         let messages = vec![json!({"role":"user","content":"bonjour"})];
-        let reply = chat_with_tools_stream(
+        let reply = chat_with_tools_stream_routed(
             &providers,
             Some("p_fail"),
             Some("m1"),
@@ -1239,6 +1254,7 @@ mod tests {
             &messages,
             &[],
             &|_| {},
+            "manual",
         )
         .await
         .unwrap();
@@ -1249,8 +1265,24 @@ mod tests {
         );
         assert_eq!(reply.1, "Backup");
         assert_eq!(reply.2, "m2");
+        assert_eq!(reply.3, "p_ok");
         fail_handle.abort();
         ok_handle.abort();
+    }
+    #[test]
+    fn ollama_agent_body_requests_large_context_and_keeps_tools() {
+        let tools = vec![json!({"type": "function", "function": {"name": "x"}})];
+        let body = ollama_body(
+            "gemma4:e2b",
+            &[json!({"role": "user", "content": "salut"})],
+            &tools,
+            Some("high"),
+            true,
+        );
+        assert_eq!(body["options"]["num_ctx"], OLLAMA_AGENT_NUM_CTX);
+        assert_eq!(body["think"], "high");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["tools"][0]["function"]["name"], "x");
     }
     #[test]
     fn provider_circuit_breaker_opens_then_resets() {

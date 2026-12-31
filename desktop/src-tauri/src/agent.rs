@@ -1666,7 +1666,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             }
         };
         let reply = match reply {
-            Ok((r, label, used_model)) => {
+            Ok((r, label, used_model, used_provider_id)) => {
                 if let Some(pid) = provider_id.as_deref() {
                     let primary_label = providers
                         .iter()
@@ -1697,6 +1697,10 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                         );
                     }
                 }
+                // Fixe le fournisseur/modèle réellement utilisé pour la suite du run : sans cela,
+                // après une bascule automatique, l'étape suivante renvoyait l'ancien provider avec
+                // le modèle du nouveau (modèle inconnu → attente/échec).
+                provider_id = Some(used_provider_id);
                 model = Some(used_model);
                 let mut text_for_tokens = r.content.clone();
                 for c in &r.tool_calls {
@@ -1706,7 +1710,11 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                 tokens_used += estimate_tokens(&text_for_tokens);
                 let _ = store.run_update(
                     &run_id,
-                    &[("model", json!(model)), ("tokens", json!(tokens_used))],
+                    &[
+                        ("model", json!(model)),
+                        ("provider_id", json!(provider_id)),
+                        ("tokens", json!(tokens_used)),
+                    ],
                 );
                 r
             }
@@ -2182,7 +2190,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             _ = wait_cancelled(cancel_rx.clone()) => { cancelled = true; None },
         };
         match synthesis {
-            Some(Ok((r, _label, used_model))) if !r.content.trim().is_empty() => {
+            Some(Ok((r, _label, used_model, _used_pid))) if !r.content.trim().is_empty() => {
                 model = Some(used_model);
                 let content = r.content.trim().to_string();
                 tokens_used += estimate_tokens(&content);
