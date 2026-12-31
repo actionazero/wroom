@@ -111,7 +111,8 @@ pub fn parse_manifest(v: &Value) -> Result<Value, String> {
             "sha256": v.get("sha256").cloned().unwrap_or(Value::Null),
             "bytes": v.get("bytes").cloned().unwrap_or(Value::Null),
             "notes": notes,
-            "page": v.get("page").cloned().unwrap_or(Value::Null)
+            "page": v.get("page").cloned().unwrap_or(Value::Null),
+            "signature": v.get("signature").cloned().unwrap_or(Value::Null)
         }));
     }
     let tag = v
@@ -141,7 +142,8 @@ pub fn parse_manifest(v: &Value) -> Result<Value, String> {
         "sha256": sha,
         "bytes": asset.as_ref().and_then(|a| a.get("size")).cloned().unwrap_or(Value::Null),
         "notes": [{"en": body, "vi": body}],
-        "page": v.get("html_url").cloned().unwrap_or(Value::Null)
+        "page": v.get("html_url").cloned().unwrap_or(Value::Null),
+        "signature": v.get("signature").cloned().unwrap_or(Value::Null)
     }))
 }
 
@@ -151,10 +153,95 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn config(store: &AgentStore) -> Value {
+    let public_key = store.kv_get("updatePublicKey").unwrap_or_default();
     json!({
         "manifestUrl": store.kv_get("updateManifestUrl").unwrap_or_default(),
         "hasToken": crate::secrets::get_secret("update:token").map(|s| !s.is_empty()).unwrap_or(false),
+        "publicKey": public_key,
+        "hasPublicKey": !public_key.trim().is_empty(),
     })
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.is_empty() || clean.len() % 2 != 0 {
+        return None;
+    }
+    (0..clean.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Message signed by the local release key: `version\nsha256`.
+pub fn manifest_signing_payload(version: &str, sha256: &str) -> Vec<u8> {
+    format!("{}\n{}", version.trim(), sha256.trim()).into_bytes()
+}
+
+/// Verifies an Ed25519 manifest signature (hex) with a raw 32-byte public key (hex), using openssl.
+pub fn verify_manifest_signature(
+    public_hex: &str,
+    version: &str,
+    sha256: &str,
+    signature_hex: &str,
+) -> bool {
+    if !crate::sandbox::binary_available("openssl") {
+        return false;
+    }
+    let Some(pub_raw) = hex_decode(public_hex).filter(|v| v.len() == 32) else {
+        return false;
+    };
+    let Some(sig) = hex_decode(signature_hex).filter(|v| v.len() == 64) else {
+        return false;
+    };
+    let mut der = hex_decode("302a300506032b6570032100").unwrap_or_default();
+    der.extend_from_slice(&pub_raw);
+    let dir = std::env::temp_dir().join(format!(
+        "wroom-update-verify-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let pub_file = dir.join("pub.der");
+    let sig_file = dir.join("sig.bin");
+    let msg_file = dir.join("msg.bin");
+    let _ = std::fs::write(&pub_file, &der);
+    let _ = std::fs::write(&sig_file, &sig);
+    let _ = std::fs::write(&msg_file, manifest_signing_payload(version, sha256));
+    let ok = std::process::Command::new("openssl")
+        .args(["pkeyutl", "-verify", "-pubin", "-inkey"])
+        .arg(&pub_file)
+        .args(["-keyform", "DER", "-rawin", "-in"])
+        .arg(&msg_file)
+        .arg("-sigfile")
+        .arg(&sig_file)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_dir_all(&dir);
+    ok
+}
+
+/// Enforces the pinned public key when configured: a manifest must carry a valid signature.
+fn verify_manifest_with_store(store: &AgentStore, latest: &Value) -> Result<bool, String> {
+    let key = store.kv_get("updatePublicKey").unwrap_or_default();
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok(false);
+    }
+    let version = latest["version"].as_str().unwrap_or("");
+    let sha = latest["sha256"].as_str().unwrap_or("");
+    let sig = latest["signature"].as_str().unwrap_or("");
+    if sig.trim().is_empty() {
+        return Err(
+            "Manifeste non signé alors qu'une clé publique de mise à jour est épinglée.".into(),
+        );
+    }
+    if !verify_manifest_signature(key, version, sha, sig) {
+        return Err("Signature Ed25519 du manifeste invalide.".into());
+    }
+    Ok(true)
 }
 
 async fn fetch_latest(store: &AgentStore) -> Result<Value, String> {
@@ -167,6 +254,24 @@ async fn fetch_latest(store: &AgentStore) -> Result<Value, String> {
         return Err(
             "Aucune URL de manifeste configurée (Réglages › À propos › Mises à jour).".into(),
         );
+    }
+    // Local-first: allow a file path or file:// URL for offline/local release manifests.
+    let local_path = url
+        .strip_prefix("file://")
+        .map(|p| p.to_string())
+        .or_else(|| {
+            if url.starts_with('/') {
+                Some(url.clone())
+            } else {
+                None
+            }
+        });
+    if let Some(path) = local_path {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Lecture du manifeste local : {e}"))?;
+        let body: Value = serde_json::from_str(&raw)
+            .map_err(|_| "Réponse de mise à jour invalide.".to_string())?;
+        return parse_manifest(&body);
     }
     let u = crate::net_guard::validate_url_syntax(&url)?;
     if u.scheme() != "https"
@@ -240,13 +345,25 @@ async fn check(app: &AppHandle, store: &AgentStore, current: &str) -> Result<Val
                 .as_str()
                 .map(|v| is_newer(v, current))
                 .unwrap_or(false);
-            s["latest"] = latest;
-            s["available"] = json!(available);
-            s["error"] = Value::Null;
-            s["installable"] = json!(s["latest"]["url"]
-                .as_str()
-                .map(|u| u.ends_with(".pkg.tar.zst"))
-                .unwrap_or(false));
+            match verify_manifest_with_store(store, &latest) {
+                Ok(verified) => {
+                    s["latest"] = latest;
+                    s["available"] = json!(available);
+                    s["signatureVerified"] = json!(verified);
+                    s["error"] = Value::Null;
+                    s["installable"] = json!(s["latest"]["url"]
+                        .as_str()
+                        .map(|u| u.ends_with(".pkg.tar.zst"))
+                        .unwrap_or(false));
+                }
+                Err(e) => {
+                    s["latest"] = latest;
+                    s["available"] = json!(false);
+                    s["signatureVerified"] = json!(false);
+                    s["error"] = json!(e);
+                    s["installable"] = json!(false);
+                }
+            }
         }
         Err(e) => {
             s["error"] = json!(e);
@@ -276,16 +393,45 @@ async fn download(app: &AppHandle, store: &AgentStore, current: &str) -> Result<
         .as_str()
         .filter(|u| !u.is_empty())
         .ok_or("Aucune mise à jour téléchargeable (lancez d'abord une vérification).")?;
-    let u = crate::net_guard::validate_url_syntax(url)?;
-    if u.scheme() != "https" {
-        return Err("Téléchargement de mise à jour refusé : https requis.".into());
-    }
-    let file_name = u
-        .path_segments()
-        .and_then(|p| p.last())
-        .filter(|n| !n.is_empty())
-        .unwrap_or("wroom-update.bin")
-        .to_string();
+    verify_manifest_with_store(store, &latest)?;
+    let local_path = url
+        .strip_prefix("file://")
+        .map(|p| p.to_string())
+        .or_else(|| {
+            if url.starts_with('/') {
+                Some(url.to_string())
+            } else {
+                None
+            }
+        });
+    let u = if local_path.is_some() {
+        None
+    } else {
+        let parsed = crate::net_guard::validate_url_syntax(url)?;
+        let local_http = parsed
+            .host_str()
+            .map(|h| h == "127.0.0.1" || h == "localhost")
+            .unwrap_or(false);
+        if parsed.scheme() != "https" && !local_http {
+            return Err("Téléchargement de mise à jour refusé : https requis.".into());
+        }
+        Some(parsed)
+    };
+    let file_name = if let Some(p) = &local_path {
+        std::path::Path::new(p)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("wroom-update.bin")
+            .to_string()
+    } else {
+        u.as_ref()
+            .and_then(|x| x.path_segments())
+            .and_then(|p| p.last())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("wroom-update.bin")
+            .to_string()
+    };
     let dir = store
         .path
         .parent()
@@ -306,26 +452,30 @@ async fn download(app: &AppHandle, store: &AgentStore, current: &str) -> Result<
             }],
         );
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .user_agent("Wroom-Updater/0.7")
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut rb = client.get(url);
-    if let Some(token) = crate::secrets::get_secret("update:token").filter(|s| !s.is_empty()) {
-        rb = rb.bearer_auth(token);
-    }
-    let resp = rb
-        .send()
-        .await
-        .map_err(|e| format!("Téléchargement : {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Téléchargement HTTP {}", resp.status().as_u16()));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Téléchargement interrompu : {e}"))?;
+    let bytes = if let Some(p) = &local_path {
+        std::fs::read(p).map_err(|e| format!("Lecture du paquet local : {e}"))?
+    } else {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(300))
+            .user_agent("Wroom-Updater/0.7")
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut rb = client.get(url);
+        if let Some(token) = crate::secrets::get_secret("update:token").filter(|s| !s.is_empty()) {
+            rb = rb.bearer_auth(token);
+        }
+        let resp = rb
+            .send()
+            .await
+            .map_err(|e| format!("Téléchargement : {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Téléchargement HTTP {}", resp.status().as_u16()));
+        }
+        resp.bytes()
+            .await
+            .map_err(|e| format!("Téléchargement interrompu : {e}"))?
+            .to_vec()
+    };
     if bytes.len() > 1_000_000_000 {
         return Err("Archive de mise à jour trop volumineuse (> 1 Go).".into());
     }
@@ -373,6 +523,35 @@ async fn install(_app: &AppHandle, store: &AgentStore, current: &str) -> Result<
     }
     if !std::path::Path::new(&path).is_file() {
         return Err("Archive téléchargée introuvable.".into());
+    }
+    verify_manifest_with_store(store, &status["latest"])?;
+    // Back up the currently installed binary so a bad update can be rolled back locally.
+    let updates_dir = store
+        .path
+        .parent()
+        .map(|p| p.join("updates").join("rollback"))
+        .unwrap_or_else(|| std::env::temp_dir().join("wroom-rollback"));
+    if std::fs::create_dir_all(&updates_dir).is_ok() {
+        let installed = std::path::Path::new("/usr/bin/wroom");
+        if installed.is_file() {
+            let backup = updates_dir.join(format!("wroom-{current}.bin"));
+            if !backup.is_file() {
+                if std::fs::copy(installed, &backup).is_ok() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &backup,
+                            std::fs::Permissions::from_mode(0o700),
+                        );
+                    }
+                }
+            }
+            if backup.is_file() {
+                let _ = store.kv_set("updateRollbackPath", &backup.to_string_lossy());
+                let _ = store.kv_set("updateRollbackVersion", current);
+            }
+        }
     }
     let out = tokio::time::timeout(
         Duration::from_secs(180),
@@ -442,41 +621,79 @@ pub async fn handle_command(
 ) -> CommandResult {
     let store = state.agent.clone();
     let current = env!("CARGO_PKG_VERSION");
+    let status_for_store = || -> Value {
+        let mut s = cache()
+            .try_lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| status_value(current));
+        s["current"] = json!(current);
+        let pending = store.kv_get("pendingRestartVersion").unwrap_or_default();
+        if !pending.trim().is_empty() && pending != current {
+            s["justUpdated"] = json!({"from": current, "to": pending, "restartRequired": true});
+        }
+        let rb_path = store.kv_get("updateRollbackPath").unwrap_or_default();
+        let rb_ver = store.kv_get("updateRollbackVersion").unwrap_or_default();
+        if !rb_path.trim().is_empty() && std::path::Path::new(&rb_path).is_file() {
+            s["rollback"] = json!({"ok": true, "version": rb_ver, "reason": null});
+        }
+        s["config"] = config(&store);
+        s["signatureVerified"] = s.get("signatureVerified").cloned().unwrap_or(json!(false));
+        s
+    };
     match command {
-        "update.status" => ok(Ok(status_value(current))),
+        "update.status" => ok(Ok(status_for_store())),
         "update.config" => ok(Ok(config(&store))),
-        "update.saveConfig" => ok((|| {
-            let url = input
-                .get("manifestUrl")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if !url.is_empty() {
-                let u = crate::net_guard::validate_url_syntax(&url)?;
-                if u.scheme() != "https"
-                    && !u
-                        .host_str()
-                        .map(|h| h == "127.0.0.1" || h == "localhost")
+        "update.saveConfig" => {
+            ok((|| {
+                let url = input
+                    .get("manifestUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !url.is_empty() {
+                    let u = crate::net_guard::validate_url_syntax(&url)?;
+                    if u.scheme() != "https"
+                        && !u
+                            .host_str()
+                            .map(|h| h == "127.0.0.1" || h == "localhost")
+                            .unwrap_or(false)
+                    {
+                        return Err("L'URL du manifeste doit être en https://.".into());
+                    }
+                }
+                store.kv_set("updateManifestUrl", &url)?;
+                if let Some(pk) = input.get("publicKey").and_then(|v| v.as_str()) {
+                    let pk = pk.trim();
+                    if !pk.is_empty() {
+                        let clean: String = pk.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+                        if clean.len() != 64 {
+                            return Err("Clé publique Ed25519 invalide (64 caractères hexadécimaux attendus).".into());
+                        }
+                        store.kv_set("updatePublicKey", &clean.to_lowercase())?;
+                    } else if input
+                        .get("clearPublicKey")
+                        .and_then(|v| v.as_bool())
                         .unwrap_or(false)
-                {
-                    return Err("L'URL du manifeste doit être en https://.".into());
+                    {
+                        let _ = store.kv_set("updatePublicKey", "");
+                    }
                 }
-            }
-            store.kv_set("updateManifestUrl", &url)?;
-            if let Some(token) = input.get("token").and_then(|v| v.as_str()) {
-                if !token.trim().is_empty() {
-                    crate::secrets::set_secret("update:token", token.trim())?;
-                } else if input
-                    .get("clearToken")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-                {
-                    crate::secrets::delete_secret("update:token");
+                if let Some(token) = input.get("token").and_then(|v| v.as_str()) {
+                    if !token.trim().is_empty() {
+                        crate::secrets::set_secret("update:token", token.trim())?;
+                    } else if input
+                        .get("clearToken")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        crate::secrets::delete_secret("update:token");
+                    }
                 }
-            }
-            Ok(json!({"config": config(&store)}))
-        })()),
+                Ok(json!({"config": config(&store)}))
+            })())
+        }
         "update.check" => ok(check(&app, &store, current).await),
         "update.download" => ok(download(&app, &store, current).await),
         "update.install" => ok(install(&app, &store, current).await),
@@ -496,9 +713,33 @@ pub async fn handle_command(
                 Err("Aucune page de publication disponible.".into())
             }
         })()),
-        "update.cancel" | "update.rollback" | "update.dismissJustUpdated" => {
-            ok(Ok(status_value(current)))
-        }
+        "update.cancel" => ok(Ok(status_for_store())),
+        "update.dismissJustUpdated" => ok((|| {
+            let _ = store.kv_set("pendingRestartVersion", "");
+            Ok(status_for_store())
+        })()),
+        "update.rollback" => ok((|| {
+            let path = store.kv_get("updateRollbackPath").unwrap_or_default();
+            let ver = store.kv_get("updateRollbackVersion").unwrap_or_default();
+            if path.trim().is_empty() || !std::path::Path::new(&path).is_file() {
+                return Err("Aucun paquet de retour arrière disponible.".into());
+            }
+            let out = std::process::Command::new("pkexec")
+                .args(["install", "-Dm755", &path, "/usr/bin/wroom"])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("pkexec/install : {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "Retour arrière échoué : {}",
+                    crate::sandbox::truncate_chars(&String::from_utf8_lossy(&out.stderr), 300)
+                ));
+            }
+            let _ = store.kv_set("pendingRestartVersion", "");
+            let _ = store.kv_set("updateRollbackPath", "");
+            let _ = store.kv_set("updateRollbackVersion", "");
+            Ok(json!({"rolledBack": true, "version": ver, "restartRequired": true}))
+        })()),
         _ => ok(Err("Commande de mise à jour inconnue.".into())),
     }
 }
@@ -533,5 +774,82 @@ mod tests {
             gh["page"],
             "https://github.com/actionazero/wroom/releases/tag/v0.8.0"
         );
+    }
+    #[test]
+    fn ed25519_manifest_signature_verifies_and_rejects_tampering() {
+        if !crate::sandbox::binary_available("openssl") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "wroom-update-sign-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("key.pem");
+        assert!(std::process::Command::new("openssl")
+            .args(["genpkey", "-algorithm", "ED25519", "-out"])
+            .arg(&key)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false));
+        let pub_der = std::process::Command::new("openssl")
+            .args(["pkey", "-in"])
+            .arg(&key)
+            .args(["-pubout", "-outform", "DER"])
+            .output()
+            .unwrap();
+        let pub_raw = &pub_der.stdout[pub_der.stdout.len() - 32..];
+        let pub_hex = hex::encode(pub_raw);
+        let version = "9.9.9";
+        let sha = "abcd1234";
+        let msg = manifest_signing_payload(version, sha);
+        let msg_path = dir.join("msg.bin");
+        std::fs::write(&msg_path, &msg).unwrap();
+        let sig = std::process::Command::new("openssl")
+            .args(["pkeyutl", "-sign", "-inkey"])
+            .arg(&key)
+            .args(["-rawin", "-in"])
+            .arg(&msg_path)
+            .output()
+            .unwrap();
+        assert!(sig.status.success());
+        let sig_hex = hex::encode(&sig.stdout);
+        assert!(verify_manifest_signature(&pub_hex, version, sha, &sig_hex));
+        assert!(!verify_manifest_signature(
+            &pub_hex, version, "deadbeef", &sig_hex
+        ));
+        assert!(!verify_manifest_signature(&pub_hex, "1.0.0", sha, "00"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn local_manifest_file_is_parsed_and_signature_enforced() {
+        let dir = std::env::temp_dir().join(format!(
+            "wroom-update-local-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = AgentStore::new(&dir);
+        store.init().unwrap();
+        let manifest = dir.join("update-manifest.json");
+        std::fs::write(
+            &manifest,
+            r#"{"version":"9.9.9","url":"file:///tmp/wroom.pkg.tar.zst","sha256":"abc","bytes":10,"notes":"local"}"#,
+        )
+        .unwrap();
+        store
+            .kv_set(
+                "updateManifestUrl",
+                &format!("file://{}", manifest.to_string_lossy()),
+            )
+            .unwrap();
+        let v = fetch_latest(&store).await.unwrap();
+        assert_eq!(v["version"], "9.9.9");
+        assert_eq!(v["sha256"], "abc");
+        // Pinning a key makes unsigned manifests fail verification.
+        store.kv_set("updatePublicKey", &"ab".repeat(32)).unwrap();
+        assert!(verify_manifest_with_store(&store, &v).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

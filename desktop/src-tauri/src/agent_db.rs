@@ -494,6 +494,12 @@ CREATE TABLE IF NOT EXISTS ideas (
   status TEXT NOT NULL DEFAULT 'new', source TEXT NOT NULL DEFAULT 'manual',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rag_vectors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ref TEXT NOT NULL,
+  chunk_hash TEXT NOT NULL, text TEXT NOT NULL, embedding TEXT NOT NULL,
+  updated_at INTEGER NOT NULL, UNIQUE(kind, ref, chunk_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_rag_vectors_kind_ref ON rag_vectors(kind, ref);
 "#,
         )
         .map_err(|e| format!("SQLite init : {e}"))?;
@@ -2692,6 +2698,74 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         })
     }
 
+    // ------------------------------------------------------------ local RAG vector index
+    pub fn rag_vectors_all(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, kind, ref, chunk_hash, text, embedding, updated_at FROM rag_vectors",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "ref": r.get::<_, String>(2)?,
+                "chunkHash": r.get::<_, String>(3)?,
+                "text": r.get::<_, String>(4)?,
+                "embedding": serde_json::from_str::<Vec<f32>>(&r.get::<_, String>(5)?).unwrap_or_default(),
+                "updatedAt": r.get::<_, i64>(6)?
+            }))
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(|x| x.ok()).collect()
+    }
+
+    /// Applies pending vector upserts and deletions in one transaction.
+    pub fn rag_vectors_apply(
+        &self,
+        upserts: &[(String, String, String, String, Vec<f32>)],
+        delete_ids: &[i64],
+    ) -> Result<(), String> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = now_ms();
+        for (kind, r, hash, text, emb) in upserts {
+            let emb_json = serde_json::to_string(emb).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO rag_vectors(kind,ref,chunk_hash,text,embedding,updated_at) VALUES(?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(kind,ref,chunk_hash) DO UPDATE SET text=excluded.text, embedding=excluded.embedding, updated_at=excluded.updated_at",
+                params![kind, r, hash, text, emb_json, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for id in delete_ids {
+            tx.execute("DELETE FROM rag_vectors WHERE id=?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn rag_vectors_count(&self) -> i64 {
+        self.conn()
+            .ok()
+            .and_then(|c| {
+                c.query_row("SELECT count(*) FROM rag_vectors", [], |r| r.get(0))
+                    .ok()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn rag_vectors_clear_kind(&self, kind: &str) {
+        if let Ok(conn) = self.conn() {
+            let _ = conn.execute("DELETE FROM rag_vectors WHERE kind=?1", params![kind]);
+        }
+    }
+
     // ------------------------------------------------------------ global FTS5 search
     pub fn search_global(&self, query: &str, limit: i64) -> Result<Vec<Value>, String> {
         let conn = self.conn()?;
@@ -3400,5 +3474,78 @@ mod tests {
         store.run_checkpoint_clear(&rid);
         assert!(store.run_checkpoint_get(&rid).is_none());
         assert_eq!(store.run_get(&rid).unwrap()["hasCheckpoint"], false);
+    }
+    #[test]
+    fn rag_vectors_apply_replaces_and_deletes() {
+        let store = temp_store("rag-vectors");
+        let upserts = vec![
+            (
+                "workspace".to_string(),
+                "a.md".to_string(),
+                "h1".to_string(),
+                "bonjour".to_string(),
+                vec![1.0f32, 0.0, 0.0],
+            ),
+            (
+                "library".to_string(),
+                "ast_1".to_string(),
+                "h2".to_string(),
+                "portrait".to_string(),
+                vec![0.0f32, 1.0, 0.0],
+            ),
+        ];
+        store.rag_vectors_apply(&upserts, &[]).unwrap();
+        assert_eq!(store.rag_vectors_count(), 2);
+        let all = store.rag_vectors_all();
+        let first_id = all[0]["id"].as_i64().unwrap();
+        assert_eq!(all[0]["embedding"].as_array().unwrap().len(), 3);
+        store
+            .rag_vectors_apply(
+                &[(
+                    "workspace".to_string(),
+                    "a.md".to_string(),
+                    "h3".to_string(),
+                    "bonjour v2".to_string(),
+                    vec![0.5f32, 0.5, 0.0],
+                )],
+                &[first_id],
+            )
+            .unwrap();
+        assert_eq!(store.rag_vectors_count(), 2);
+        store.rag_vectors_clear_kind("library");
+        assert_eq!(store.rag_vectors_count(), 1);
+    }
+    #[test]
+    fn concurrent_pool_stress_mixed_reads_and_writes() {
+        let store = temp_store("pool-stress");
+        let sid = store.session_create("Stress", None).unwrap();
+        let mut handles = Vec::new();
+        for t in 0..6 {
+            let s = store.clone();
+            let sid = sid.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..35 {
+                    let _ = s.kv_set(&format!("stress_{t}_{i}"), &i.to_string());
+                    let _ = s.kv_get(&format!("stress_{t}_{i}"));
+                    let _ = s.message_add(
+                        &sid,
+                        None,
+                        "user",
+                        &format!("message {t}-{i}"),
+                        None,
+                        None,
+                        None,
+                    );
+                    let _ = s.messages_list(&sid, None);
+                    let _ = s.session_get(&sid);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread de charge");
+        }
+        let all = store.messages_list(&sid, None).unwrap();
+        assert_eq!(all.len(), 6 * 35);
+        assert!(store.kv_get("stress_5_34").is_some());
     }
 }

@@ -111,6 +111,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "reasoningEffort": kv_str(store, "reasoningEffort", "auto"),
         "modelRouting": kv_str(store, "modelRouting", "auto"),
         "ragAutoContext": kv_bool(store, "ragAutoContext", true),
+        "ragAutoIndex": kv_bool(store, "ragAutoIndex", true),
         "autoResumeInterrupted": kv_bool(store, "autoResumeInterrupted", true),
         "pricingOverrides": kv_str(store, "pricingOverrides", ""),
         "autoBackup": kv_bool(store, "autoBackup", true),
@@ -1087,6 +1088,22 @@ Règles :\n\
     if !names.is_empty() {
         sys.push_str(&format!("Outils disponibles : {}.\n", names.join(", ")));
     }
+    let procedures: Vec<Value> = store
+        .skills_list()
+        .into_iter()
+        .filter(|s| s["language"].as_str() == Some("procedure"))
+        .collect();
+    if !procedures.is_empty() {
+        sys.push_str("\nProcédures apprises réutilisables (méthodes éprouvées lors d'exécutions précédentes ; inspire-toi de leur démarche sans les répéter aveuglément) :\n");
+        for p in procedures.iter().take(12) {
+            sys.push_str(&format!(
+                "### {} — {}\n{}\n",
+                p["name"].as_str().unwrap_or(""),
+                p["description"].as_str().unwrap_or(""),
+                crate::sandbox::truncate_chars(p["code"].as_str().unwrap_or(""), 1400)
+            ));
+        }
+    }
     if let Some(emp) = employee_id {
         let dir = paths.employee_files_dir(emp).join("files");
         let mut parts = Vec::new();
@@ -1329,7 +1346,17 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         );
         llm_messages.insert(0, json!({"role": "system", "content": system}));
         if kv_bool(&store, "ragAutoContext", true) && !goal.trim().is_empty() {
-            let hits = crate::rag::search_all(&paths.data_dir, &store, &goal, 6);
+            let emb_model = kv_str(&store, "embeddingModel", "nomic-embed-text");
+            let hybrid = crate::rag::search_hybrid(
+                &paths.data_dir,
+                &store,
+                &providers,
+                &emb_model,
+                &goal,
+                6,
+            )
+            .await;
+            let hits: Vec<Value> = hybrid["items"].as_array().cloned().unwrap_or_default();
             let ctx = crate::rag::format_context(&hits);
             if !ctx.is_empty() {
                 llm_messages.insert(
@@ -1337,14 +1364,25 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                     json!({
                         "role": "system",
                         "content": format!(
-                            "Contexte local pertinent retrouvé automatiquement (workspace, bibliothèque, mémoire, conversations). Utilise-le si utile et vérifie les sources avant d'agir :\n{ctx}"
+                            "Contexte local pertinent retrouvé automatiquement (workspace, bibliothèque, mémoire, conversations). Utilise-le si utile, vérifie les sources avant d'agir, et cite les sources utilisées sous la forme [kind:ref] (ex. [workspace:notes/plan.md], [library:ast_123]).\n{ctx}"
                         )
                     }),
                 );
                 emit_agent(
                     &app,
                     "agent.rag",
-                    json!({"runId": run_id, "sessionId": session_id, "hits": hits.len()}),
+                    json!({
+                        "runId": run_id,
+                        "sessionId": session_id,
+                        "hits": hits.len(),
+                        "embedded": hybrid["embedded"],
+                        "semanticCount": hybrid["semanticCount"],
+                        "items": hits.iter().take(6).map(|h| json!({
+                            "kind": h["kind"], "ref": h["ref"], "title": h["title"],
+                            "snippet": crate::sandbox::truncate_chars(h["snippet"].as_str().unwrap_or(""), 180),
+                            "score": h["score"], "semantic": h["semantic"].as_bool().unwrap_or(false)
+                        })).collect::<Vec<_>>()
+                    }),
                 );
             }
         }
@@ -3084,6 +3122,35 @@ pub async fn recover_interrupted_runs(app: &AppHandle) -> Value {
     json!({"interrupted": interrupted, "count": interrupted.len()})
 }
 
+async fn tick_rag_auto_index(app: &AppHandle) {
+    let (store, providers, dir) = {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().await;
+        (
+            state.agent.clone(),
+            db.providers.clone(),
+            state.paths.data_dir.clone(),
+        )
+    };
+    if !kv_bool(&store, "ragAutoIndex", true) {
+        return;
+    }
+    let now = now_ms();
+    let last = kv_i64(&store, "ragLastIndexAt", 0);
+    if now - last < 10 * 60_000 {
+        return;
+    }
+    let _ = store.kv_set("ragLastIndexAt", &now.to_string());
+    let store2 = store.clone();
+    tauri::async_runtime::spawn(async move {
+        let model = store2
+            .kv_get("embeddingModel")
+            .unwrap_or_else(|| "nomic-embed-text".into());
+        let res = crate::rag::index_vectors(&dir, &store2, &providers, &model, 80).await;
+        let _ = store2.kv_set("ragLastIndexResult", &res.to_string());
+    });
+}
+
 pub fn spawn_scheduler(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -3094,6 +3161,7 @@ pub fn spawn_scheduler(app: AppHandle) {
             tick_spaces(&app).await;
             tick_telegram(&app).await;
             tick_heartbeat(&app).await;
+            tick_rag_auto_index(&app).await;
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
@@ -4827,6 +4895,57 @@ pub async fn handle_command(
                 Ok(plan)
             }.await))
         }
+        "media.voiceover" => {
+            let text = input
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let lang = input
+                .get("lang")
+                .and_then(|v| v.as_str())
+                .unwrap_or("fr")
+                .to_string();
+            let rate = input.get("rate").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let voice_name = input
+                .get("voiceName")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let piper_model = store.kv_get("voicePiperModel");
+            let store2 = store.clone();
+            let dir = data_dir.clone();
+            Some(ok(async move {
+                let _ = &store2;
+                let ws = crate::sandbox::workspace_dir(&dir);
+                let uploads = ws.join("uploads");
+                std::fs::create_dir_all(&uploads)
+                    .map_err(|e| format!("Dossier audio : {e}"))?;
+                let stamp = now_ms();
+                let out = uploads.join(format!("voiceover-{stamp}.wav"));
+                let info = crate::voice::synthesize_wav_file(
+                    &text,
+                    &dir,
+                    &lang,
+                    rate,
+                    voice_name.as_deref(),
+                    piper_model.as_deref(),
+                    &out,
+                )
+                .await?;
+                let rel = out
+                    .strip_prefix(&ws)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| out.to_string_lossy().to_string());
+                Ok(json!({
+                    "path": rel,
+                    "absolute": out.to_string_lossy(),
+                    "engine": info["engine"],
+                    "durationMs": info["durationMs"],
+                    "bytes": info["bytes"]
+                }))
+            }.await))
+        }
         "media.waveform" => {
             let rel = input.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let buckets = input.get("buckets").and_then(|v| v.as_u64()).unwrap_or(120) as usize;
@@ -4923,10 +5042,40 @@ pub async fn handle_command(
             match store.run_get(id) {
                 Some(run) => {
                     let steps = store.audit_list_for_run(id, limit).unwrap_or_default();
+                    let total_ms: i64 = steps
+                        .iter()
+                        .filter_map(|s| s["durationMs"].as_i64())
+                        .sum();
+                    let failures = steps
+                        .iter()
+                        .filter(|s| !matches!(s["status"].as_str(), Some("ok")))
+                        .count();
+                    let tokens = run["tokens"].as_i64().unwrap_or(0);
+                    let model = run["model"].as_str().unwrap_or("");
+                    let pricing = kv_str(&store, "pricingOverrides", "");
+                    let cost_usd = estimate_usage_cost_with_override(
+                        model,
+                        tokens / 2,
+                        tokens - tokens / 2,
+                        &pricing,
+                    );
+                    let elapsed_ms = run["endedAt"]
+                        .as_i64()
+                        .map(|e| (e - run["createdAt"].as_i64().unwrap_or(e)).max(0))
+                        .unwrap_or(0);
                     Some(ok(Ok::<Value, String>(json!({
                         "run": run,
                         "steps": steps,
-                        "hasCheckpoint": run["hasCheckpoint"].as_bool().unwrap_or(false)
+                        "hasCheckpoint": run["hasCheckpoint"].as_bool().unwrap_or(false),
+                        "summary": {
+                            "steps": steps.len(),
+                            "toolDurationMs": total_ms,
+                            "elapsedMs": elapsed_ms,
+                            "failures": failures,
+                            "tokens": tokens,
+                            "costUsd": (cost_usd * 1_000_000.0).round() / 1_000_000.0,
+                            "model": model
+                        }
                     }))))
                 }
                 None => Some(ok(Err("Exécution introuvable.".into()))),
@@ -5584,6 +5733,199 @@ pub async fn handle_command(
                 &preference,
             ))))
         }
+        "agent.ragStatus" => {
+            let rows = store.rag_vectors_all();
+            let mut workspace = 0usize;
+            let mut library = 0usize;
+            for r in &rows {
+                match r["kind"].as_str().unwrap_or("") {
+                    "workspace" => workspace += 1,
+                    "library" => library += 1,
+                    _ => {}
+                }
+            }
+            let last = store
+                .kv_get("ragLastIndexResult")
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or(Value::Null);
+            Some(ok(Ok::<Value, String>(json!({
+                "total": rows.len(),
+                "workspace": workspace,
+                "library": library,
+                "embeddingModel": kv_str(&store, "embeddingModel", "nomic-embed-text"),
+                "lastIndexedAt": kv_i64(&store, "ragLastIndexAt", 0),
+                "lastIndexed": last,
+                "autoIndex": kv_bool(&store, "ragAutoIndex", true),
+                "autoContext": kv_bool(&store, "ragAutoContext", true)
+            }))))
+        }
+        "agent.ragIndex" => {
+            let max_chunks = input
+                .get("maxChunks")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(120)
+                .clamp(1, 600) as usize;
+            let store2 = store.clone();
+            let db = state.db.clone();
+            let dir = data_dir.clone();
+            Some(ok(async move {
+                let providers = db.lock().await.providers.clone();
+                let model = store2
+                    .kv_get("embeddingModel")
+                    .unwrap_or_else(|| "nomic-embed-text".into());
+                let res =
+                    crate::rag::index_vectors(&dir, &store2, &providers, &model, max_chunks).await;
+                let _ = store2.kv_set("ragLastIndexAt", &now_ms().to_string());
+                let _ = store2.kv_set("ragLastIndexResult", &res.to_string());
+                Ok::<Value, String>(res)
+            }.await))
+        }
+        "agent.learnSkill" => {
+            let session_id = input
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let run_id_in = input
+                .get("runId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let requested_name = input
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let description_in = input
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            let db = state.db.clone();
+            Some(ok(async move {
+                let run = if !run_id_in.is_empty() {
+                    store2.run_get(&run_id_in)
+                } else if !session_id.is_empty() {
+                    store2
+                        .runs_list(Some(&session_id), 1, false)
+                        .ok()
+                        .and_then(|v| v.into_iter().next())
+                } else {
+                    None
+                }
+                .ok_or("Aucune exécution trouvée pour apprendre une procédure.")?;
+                if run["status"].as_str() != Some("completed") {
+                    return Err(
+                        "Seule une exécution réussie peut être transformée en procédure.".into(),
+                    );
+                }
+                let run_id = run["id"].as_str().unwrap_or("").to_string();
+                let sid = run["sessionId"].as_str().unwrap_or("").to_string();
+                let goal = run["goal"].as_str().unwrap_or("").to_string();
+                let result = run["result"].as_str().unwrap_or("").to_string();
+                let steps = store2.audit_list_for_run(&run_id, 120).unwrap_or_default();
+                let mut trace = String::new();
+                for s in steps.iter() {
+                    let tool = s["tool"]
+                        .as_str()
+                        .or_else(|| s["kind"].as_str())
+                        .unwrap_or("action");
+                    let status = s["status"].as_str().unwrap_or("");
+                    let args = crate::sandbox::truncate_chars(&s["arguments"].to_string(), 220);
+                    let res = crate::sandbox::truncate_chars(s["result"].as_str().unwrap_or(""), 260);
+                    trace.push_str(&format!(
+                        "- `{tool}` ({status}, {} ms) args={args} → {res}\n",
+                        s["durationMs"].as_i64().unwrap_or(0)
+                    ));
+                }
+                let fallback = format!(
+                    "## Objectif\n{}\n\n## Étapes observées\n{}\n## Résultat final\n{}\n\n## Méthode réutilisable\n1. Reformuler l'objectif et vérifier les informations disponibles (recherche locale `local_search`, fichiers, mémoire).\n2. Décomposer en étapes courtes avec `update_plan` et mettre à jour l'avancement.\n3. Utiliser les outils de la même manière que dans les étapes observées, en vérifiant chaque résultat.\n4. Contrôler le résultat final et citer les sources utilisées.\n",
+                    crate::sandbox::truncate_chars(&goal, 400),
+                    if trace.trim().is_empty() {
+                        "- Aucune action outil enregistrée.\n".to_string()
+                    } else {
+                        trace.clone()
+                    },
+                    crate::sandbox::truncate_chars(&result, 1600)
+                );
+                let mut instructions = fallback;
+                let mut used_model = false;
+                let providers = db.lock().await.providers.clone();
+                let (upid, umodel) = utility_target(&store2);
+                let msgs = vec![
+                    json!({"role": "system", "content": "Transforme une exécution agent réussie en procédure réutilisable claire et concise en Markdown. Structure : Objectif, Prérequis, Étapes numérotées, Vérifications, Pièges éventuels. Ne fabrique aucune étape absente de la trace ; généralise seulement ce qui est utile."}),
+                    json!({"role": "user", "content": format!("Objectif : {}\n\nTrace des outils :\n{}\n\nRésultat final :\n{}", crate::sandbox::truncate_chars(&goal, 800), crate::sandbox::truncate_chars(&trace, 5000), crate::sandbox::truncate_chars(&result, 2500))}),
+                ];
+                if let Ok((reply, _, _)) = crate::agent_llm::chat_with_tools(
+                    &providers,
+                    upid.as_deref(),
+                    umodel.as_deref(),
+                    None,
+                    &msgs,
+                    &[],
+                )
+                .await
+                {
+                    let txt = reply.content.trim();
+                    if txt.chars().count() > 80 {
+                        instructions = crate::sandbox::truncate_chars(txt, 7000);
+                        used_model = true;
+                    }
+                }
+                let mut name = if requested_name.trim().is_empty() {
+                    let slug: String = goal
+                        .to_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                        .collect();
+                    let mut compact = String::new();
+                    let mut last_us = false;
+                    for c in slug.chars() {
+                        if c == '_' {
+                            if !last_us && !compact.is_empty() {
+                                compact.push('_');
+                            }
+                            last_us = true;
+                        } else {
+                            compact.push(c);
+                            last_us = false;
+                        }
+                    }
+                    let compact = compact.trim_matches('_').to_string();
+                    let take: String = compact.chars().take(24).collect();
+                    if take.len() >= 2 {
+                        format!("proc_{take}")
+                    } else {
+                        format!("proc_{}", &run_id.chars().rev().take(8).collect::<String>())
+                    }
+                } else {
+                    requested_name.trim().to_lowercase()
+                };
+                name = name
+                    .chars()
+                    .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+                    .take(40)
+                    .collect();
+                if name.len() < 2 {
+                    name = format!("proc_{}", &run_id.chars().rev().take(8).collect::<String>());
+                }
+                let description = if description_in.trim().is_empty() {
+                    format!(
+                        "Procédure apprise — {}",
+                        crate::sandbox::truncate_chars(&goal, 90)
+                    )
+                } else {
+                    crate::sandbox::truncate_chars(description_in.trim(), 200)
+                };
+                let _ = sid;
+                let id = store2.skill_save(&name, &description, "procedure", &instructions)?;
+                Ok(json!({
+                    "id": id, "name": name, "language": "procedure",
+                    "usedModel": used_model, "instructions": instructions
+                }))
+            }.await))
+        }
         "agent.settingsSet" => Some(ok((|| {
             let key = input.get("key").and_then(|v| v.as_str()).unwrap_or("");
             let value = input.get("value").cloned().unwrap_or(Value::Null);
@@ -5615,6 +5957,7 @@ pub async fn handle_command(
                 | "egressBlockExecutables"
                 | "injectionStrict"
                 | "ragAutoContext"
+                | "ragAutoIndex"
                 | "autoResumeInterrupted" => {
                     let b = value.as_bool().unwrap_or(sval == "true");
                     store.kv_set(key, if b { "true" } else { "false" })?;
@@ -6540,8 +6883,8 @@ pub async fn handle_command(
                 .get("language")
                 .and_then(|v| v.as_str())
                 .unwrap_or("bash");
-            if !matches!(language, "bash" | "python") {
-                return Err("Langage invalide (bash ou python).".into());
+            if !matches!(language, "bash" | "python" | "procedure") {
+                return Err("Langage invalide (bash, python ou procedure).".into());
             }
             let code = input.get("code").and_then(|v| v.as_str()).unwrap_or("");
             if code.trim().is_empty() {

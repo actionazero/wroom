@@ -23,9 +23,22 @@ import { t } from "@shared/i18n";
 
 const memory: { kind: JobKind | "all"; batchId: string; account: string; collection: string; tag: string; fav: boolean; search: string; scroll: number } = { kind: "all", batchId: "", account: "", collection: "", tag: "", fav: false, search: "", scroll: 0 };
 
-type AudioLine = { path: string; volume: number; fadeInS: number; fadeOutS: number };
+type AudioLine = { path: string; volume: number; fadeInS: number; fadeOutS: number; duck: boolean };
 
-/** Parses timeline audio lines: `uploads/music.mp3 | volume=0.8 | fadeIn=1 | fadeOut=2`. */
+type TimelineSegment = {
+  startS: number;
+  endS: number;
+  speed?: number;
+  reverse?: boolean;
+  zoomFrom?: number;
+  zoomTo?: number;
+  panX?: number;
+  panY?: number;
+};
+
+type TextOverlayDraft = { text: string; position: string; fontSize: string; startS: string; endS: string };
+
+/** Parses timeline audio lines: `uploads/music.mp3 | volume=0.8 | fadeIn=1 | fadeOut=2 | duck=1`. */
 function parseAudioLines(input: string): AudioLine[] {
   return input
     .split(/\n/)
@@ -38,19 +51,37 @@ function parseAudioLines(input: string): AudioLine[] {
       let volume = 1;
       let fadeInS = 0;
       let fadeOutS = 0;
+      let duck = false;
       for (const opt of parts.slice(1)) {
-        const [rawKey, rawVal] = opt.split("=");
-        const key = (rawKey ?? "").trim().toLowerCase();
-        const val = Number((rawVal ?? "").trim().replace(",", "."));
+        const eq = opt.indexOf("=");
+        const key = (eq >= 0 ? opt.slice(0, eq) : opt).trim().toLowerCase();
+        const rawVal = eq >= 0 ? opt.slice(eq + 1).trim().toLowerCase() : "";
+        if (key === "duck" || key === "ducking") {
+          duck = rawVal === "" || ["1", "true", "oui", "yes", "on"].includes(rawVal);
+          continue;
+        }
+        const val = Number(rawVal.replace(",", "."));
         if (!Number.isFinite(val)) continue;
         if (key === "volume" || key === "vol") volume = Math.max(0, Math.min(2, val));
         else if (key === "fadein" || key === "fade-in" || key === "in" || key === "entree" || key === "entrée") fadeInS = Math.max(0, val);
         else if (key === "fadeout" || key === "fade-out" || key === "out" || key === "sortie") fadeOutS = Math.max(0, val);
       }
-      return { path, volume, fadeInS, fadeOutS };
+      return { path, volume, fadeInS, fadeOutS, duck };
     })
     .filter((x) => x.path.length > 0);
 }
+
+function audioLineToString(l: AudioLine): string {
+  return `${l.path} | volume=${l.volume} | fadeIn=${l.fadeInS} | fadeOut=${l.fadeOutS}${l.duck ? " | duck=1" : ""}`;
+}
+
+const EXPORT_PRESETS = [
+  { value: "timeline", label: "Timeline standard (1280×720 MP4)" },
+  { value: "youtube-1080", label: "YouTube Full HD (1920×1080 MP4)" },
+  { value: "reels-9x16", label: "Reels / TikTok / Shorts (720×1280 MP4)" },
+  { value: "square", label: "Carré (720×720 MP4)" },
+  { value: "webm-720", label: "WebM VP9 (1280×720)" },
+] as const;
 
 export function Library() {
   const [kind, setKind] = useState<JobKind | "all">(memory.kind);
@@ -92,6 +123,9 @@ export function Library() {
   const [videoBatchFontSize, setVideoBatchFontSize] = useState("20");
   const [videoBatchPosition, setVideoBatchPosition] = useState("bottom");
   const [busyVideoBatch, setBusyVideoBatch] = useState(false);
+  const [videoExportOpen, setVideoExportOpen] = useState(false);
+  const [videoExportPreset, setVideoExportPreset] = useState("youtube-1080");
+  const [busyVideoExport, setBusyVideoExport] = useState(false);
   const [compareAssets, setCompareAssets] = useState<Asset[]>([]);
   const req = useRef(0);
   const parent = useRef<HTMLDivElement | null>(null);
@@ -192,6 +226,28 @@ export function Library() {
   const selectedImages = selAssets.filter((a) => a.kind === "image" && !a.missing);
   const selectedVideos = selAssets.filter((a) => a.kind === "video" && !a.missing);
   const allImages = selAssets.length > 0 && selAssets.every((a) => a.kind === "image" && !a.missing);
+  const runVideoExport = async () => {
+    if (!selectedVideos.length || busyVideoExport) return;
+    setBusyVideoExport(true);
+    try {
+      const r = await call<{ assets: Asset[]; failed: { assetId: string; error: string }[]; preset: string }>("video.batchExport", {
+        assetIds: selectedVideos.map((a) => a.id),
+        exportPreset: videoExportPreset,
+      });
+      setVideoExportOpen(false);
+      setSelected(new Set());
+      const failed = r.failed?.length ?? 0;
+      pushToast({
+        tone: failed ? "attention" : "ok",
+        title: failed ? t("{ok} export(s), {failed} en échec", { ok: r.assets?.length ?? 0, failed }) : t("{count} vidéo(s) exportée(s) ({preset})", { count: r.assets?.length ?? 0, preset: r.preset }),
+      }, 4500);
+      void load(false, null);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyVideoExport(false);
+    }
+  };
   const runVideoBatch = async () => {
     if (!selectedVideos.length || busyVideoBatch) return;
     setBusyVideoBatch(true);
@@ -513,6 +569,16 @@ export function Library() {
           >
             {t("Vidéo par lot ({count})", { count: selectedVideos.length })}
           </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Download className="size-4" />}
+            disabled={!selectedVideos.length}
+            title={t("Exporter les vidéos sélectionnées avec un preset (YouTube, Reels, carré, WebM)")}
+            onClick={() => setVideoExportOpen(true)}
+          >
+            {t("Exporter vidéo ({count})", { count: selectedVideos.length })}
+          </Button>
           <Button size="sm" variant="ghost" icon={<Columns2 className="size-4" />} disabled={selected.size < 2} onClick={() => void openCompare()}>
             {t("Comparer")}
           </Button>
@@ -538,6 +604,24 @@ export function Library() {
             {t("Bỏ chọn")}
           </Button>
         </div>
+      )}
+      {videoExportOpen && (
+        <Dialog
+          open
+          onClose={() => setVideoExportOpen(false)}
+          title={t("Exporter les vidéos par lot")}
+          width={480}
+          footer={<><Button variant="ghost" onClick={() => setVideoExportOpen(false)} disabled={busyVideoExport}>{t("Annuler")}</Button><Button variant="primary" loading={busyVideoExport} disabled={!selectedVideos.length} onClick={() => void runVideoExport()}>{t("Exporter {count} vidéo(s)", { count: selectedVideos.length })}</Button></>}
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <p className="text-ink-2">{t("Chaque vidéo est ré-encodée dans le format choisi ; les originaux restent inchangés.")}</p>
+            <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Preset d'export")}
+              <select value={videoExportPreset} onChange={(e) => setVideoExportPreset(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                {EXPORT_PRESETS.filter((p) => p.value !== "timeline").map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+              </select>
+            </label>
+          </div>
+        </Dialog>
       )}
       {videoBatchOpen && (
         <Dialog
@@ -705,16 +789,28 @@ export function Lightbox() {
   const [provOpen, setProvOpen] = useState(false);
   const [prov, setProv] = useState<{ manifest?: unknown; verified?: boolean; signed?: boolean; sidecarPath?: string } | null>(null);
   const [timelineOpen, setTimelineOpen] = useState(false);
-  const [segments, setSegments] = useState<{ startS: number; endS: number }[]>([{ startS: 0, endS: 5 }]);
+  const [segments, setSegments] = useState<TimelineSegment[]>([{ startS: 0, endS: 5, speed: 1, reverse: false, zoomFrom: 1, zoomTo: 1, panX: 0, panY: 0 }]);
   const [transition, setTransition] = useState("fade");
   const [transitionS, setTransitionS] = useState(0.5);
   const [audioPaths, setAudioPaths] = useState("");
   const [keyTimes, setKeyTimes] = useState("0.5, 1, 2");
   const [busyTimeline, setBusyTimeline] = useState(false);
+  const [textOverlays, setTextOverlays] = useState<TextOverlayDraft[]>([]);
+  const [overlayLogo, setOverlayLogo] = useState("");
+  const [overlayLogoHeight, setOverlayLogoHeight] = useState("64");
+  const [overlayLogoPosition, setOverlayLogoPosition] = useState("bottom-right");
+  const [exportPreset, setExportPreset] = useState("timeline");
+  const [voiceText, setVoiceText] = useState("");
+  const [voiceLang, setVoiceLang] = useState("fr");
+  const [busyVoiceover, setBusyVoiceover] = useState(false);
+  const [timelineProjects, setTimelineProjects] = useState<{ id: string; name: string; data: Record<string, unknown>; updatedAt: number }[]>([]);
+  const [projectId, setProjectId] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [busyProject, setBusyProject] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [wavePeaks, setWavePeaks] = useState<number[]>([]);
-  const [undoStack, setUndoStack] = useState<{ startS: number; endS: number }[][]>([]);
-  const [redoStack, setRedoStack] = useState<{ startS: number; endS: number }[][]>([]);
+  const [undoStack, setUndoStack] = useState<TimelineSegment[][]>([]);
+  const [redoStack, setRedoStack] = useState<TimelineSegment[][]>([]);
   const [keyframeAssets, setKeyframeAssets] = useState<Record<number, string>>({});
   const [imageEditOpen, setImageEditOpen] = useState(false);
   const [imgRotate, setImgRotate] = useState(0);
@@ -856,11 +952,153 @@ export function Lightbox() {
   };
   const openTimeline = () => {
     if (!asset) return;
-    setSegments([{ startS: 0, endS: Math.max(1, Math.round(((asset.durationMs ?? 5000) / 1000) * 10) / 10) }]);
+    const dur = Math.max(1, Math.round(((asset.durationMs ?? 5000) / 1000) * 10) / 10);
+    setSegments([{ startS: 0, endS: dur, speed: 1, reverse: false, zoomFrom: 1, zoomTo: 1, panX: 0, panY: 0 }]);
     setUndoStack([]);
     setRedoStack([]);
     setKeyframeAssets({});
+    setTextOverlays([]);
+    setOverlayLogo("");
+    setOverlayLogoHeight("64");
+    setOverlayLogoPosition("bottom-right");
+    setExportPreset("timeline");
+    setVoiceText("");
+    setProjectId("");
+    setProjectName(`${t("Montage")} — ${asset.prompt.slice(0, 40)}`);
+    void call<{ items: { id: string; name: string; data: Record<string, unknown>; updatedAt: number }[] }>("timeline.list", {}, { quiet: true })
+      .then((r) => setTimelineProjects(r.items ?? []), () => setTimelineProjects([]));
     setTimelineOpen(true);
+  };
+  const refreshTimelineProjects = async () => {
+    const r = await call<{ items: { id: string; name: string; data: Record<string, unknown>; updatedAt: number }[] }>("timeline.list", {}, { quiet: true }).catch(() => null);
+    if (r) setTimelineProjects(r.items ?? []);
+  };
+  const loadTimelineProject = (id: string) => {
+    setProjectId(id);
+    const p = timelineProjects.find((x) => x.id === id);
+    if (!p) return;
+    const d = (p.data ?? {}) as Record<string, unknown>;
+    const segs = Array.isArray(d.segments) ? (d.segments as Record<string, unknown>[]) : [];
+    const parsed: TimelineSegment[] = segs
+      .map((s) => ({
+        startS: Number(s.startS) || 0,
+        endS: Math.max(0.2, Number(s.endS) || 0),
+        speed: Number(s.speed) || 1,
+        reverse: !!s.reverse,
+        zoomFrom: Number(s.zoomFrom) || 1,
+        zoomTo: Number(s.zoomTo) || Number(s.zoomFrom) || 1,
+        panX: Number(s.panX) || 0,
+        panY: Number(s.panY) || 0,
+      }))
+      .filter((s) => s.endS > s.startS);
+    if (parsed.length) setSegments(parsed);
+    if (typeof d.transition === "string") setTransition(d.transition);
+    if (d.transitionS != null) setTransitionS(Number(d.transitionS) || 0.5);
+    if (typeof d.audioPaths === "string") setAudioPaths(d.audioPaths);
+    if (typeof d.keyTimes === "string") setKeyTimes(d.keyTimes);
+    if (typeof d.exportPreset === "string") setExportPreset(d.exportPreset);
+    if (Array.isArray(d.textOverlays)) {
+      setTextOverlays((d.textOverlays as Record<string, unknown>[]).map((o) => ({
+        text: String(o.text ?? ""), position: String(o.position ?? "bottom"),
+        fontSize: String(o.fontSize ?? "42"), startS: String(o.startS ?? "0"), endS: String(o.endS ?? "0"),
+      })));
+    }
+    const logo = d.overlayImage as Record<string, unknown> | undefined;
+    setOverlayLogo(typeof logo?.path === "string" ? logo.path : "");
+    setOverlayLogoHeight(String(logo?.height ?? "64"));
+    setOverlayLogoPosition(String(logo?.position ?? "bottom-right"));
+    setProjectName(p.name);
+    setUndoStack([]);
+    setRedoStack([]);
+    pushToast({ tone: "info", title: t("Projet chargé : {name}", { name: p.name }) }, 2500);
+  };
+  const timelineDocument = () => ({
+    assetId: asset?.id,
+    segments: segments.map((s) => ({
+      ...s,
+      assetId: asset?.id,
+      speed: s.speed ?? 1,
+      reverse: !!s.reverse,
+      zoomFrom: s.zoomFrom ?? 1,
+      zoomTo: s.zoomTo ?? (s.zoomFrom ?? 1),
+      panX: s.panX ?? 0,
+      panY: s.panY ?? 0,
+    })),
+    transition,
+    transitionS,
+    audioPaths,
+    keyTimes,
+    exportPreset,
+    textOverlays: textOverlays.filter((o) => o.text.trim()).map((o) => ({
+      text: o.text.trim(), position: o.position,
+      fontSize: Number(o.fontSize) || 42,
+      startS: Number(o.startS) || 0,
+      endS: Number(o.endS) || 0,
+    })),
+    overlayImage: overlayLogo.trim() ? { path: overlayLogo.trim(), height: Number(overlayLogoHeight) || 64, position: overlayLogoPosition } : undefined,
+  });
+  const saveTimelineProject = async () => {
+    if (!asset || busyProject) return;
+    setBusyProject(true);
+    try {
+      const r = await call<{ item: { id: string; name: string; data: Record<string, unknown>; updatedAt: number } }>("timeline.save", {
+        id: projectId || undefined,
+        name: projectName.trim() || `${t("Montage")} — ${asset.prompt.slice(0, 40)}`,
+        data: timelineDocument(),
+      });
+      setProjectId(r.item.id);
+      setProjectName(r.item.name);
+      await refreshTimelineProjects();
+      pushToast({ tone: "ok", title: t("Projet de timeline enregistré") }, 2500);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyProject(false);
+    }
+  };
+  const duplicateTimelineProject = async () => {
+    if (!projectId || busyProject) return;
+    setBusyProject(true);
+    try {
+      const r = await call<{ item: { id: string; name: string; data: Record<string, unknown>; updatedAt: number } }>("timeline.duplicate", { id: projectId });
+      await refreshTimelineProjects();
+      setProjectId(r.item.id);
+      setProjectName(r.item.name);
+      pushToast({ tone: "ok", title: t("Projet dupliqué : {name}", { name: r.item.name }) }, 2500);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyProject(false);
+    }
+  };
+  const deleteTimelineProject = async () => {
+    if (!projectId || busyProject) return;
+    setBusyProject(true);
+    try {
+      await call("timeline.delete", { id: projectId });
+      setProjectId("");
+      await refreshTimelineProjects();
+      pushToast({ tone: "ok", title: t("Projet supprimé") }, 2500);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyProject(false);
+    }
+  };
+  const generateVoiceover = async () => {
+    if (!asset || busyVoiceover || !voiceText.trim()) return;
+    setBusyVoiceover(true);
+    try {
+      const r = await call<{ path: string; durationMs?: number; engine?: string }>("media.voiceover", { text: voiceText, lang: voiceLang, rate: 1 });
+      const line = `${r.path} | volume=1 | fadeIn=0 | fadeOut=0`;
+      setAudioPaths((cur) => (cur.trim() ? `${cur.trim()}\n${line}` : line));
+      setVoiceText("");
+      pushToast({ tone: "ok", title: t("Voix off générée ({engine})", { engine: r.engine ?? "locale" }), body: r.path }, 5000);
+    } catch {
+      /* toast */
+    } finally {
+      setBusyVoiceover(false);
+    }
   };
   const runTimeline = async () => {
     if (!asset || busyTimeline) return;
@@ -869,11 +1107,29 @@ export function Lightbox() {
       const lines = parseAudioLines(audioPaths);
       const advanced = lines.some((x) => x.volume !== 1 || x.fadeInS > 0 || x.fadeOutS > 0);
       const r = await call<{ asset: Asset }>("video.timeline", {
-        segments: segments.map((s) => ({ assetId: asset.id, startS: s.startS, endS: s.endS })),
+        segments: segments.map((s) => ({
+          assetId: asset.id,
+          startS: s.startS,
+          endS: s.endS,
+          speed: s.speed ?? 1,
+          reverse: !!s.reverse,
+          zoomFrom: s.zoomFrom ?? 1,
+          zoomTo: s.zoomTo ?? (s.zoomFrom ?? 1),
+          panX: s.panX ?? 0,
+          panY: s.panY ?? 0,
+        })),
         transition,
         transitionS,
         audioPaths: !advanced && lines.length ? lines.map((x) => x.path) : undefined,
         audioTracks: advanced ? lines : undefined,
+        textOverlays: textOverlays.filter((o) => o.text.trim()).map((o) => ({
+          text: o.text.trim(), position: o.position,
+          fontSize: Number(o.fontSize) || 42,
+          startS: Number(o.startS) || 0,
+          endS: Number(o.endS) || 0,
+        })),
+        overlayImage: overlayLogo.trim() ? { path: overlayLogo.trim(), height: Number(overlayLogoHeight) || 64, position: overlayLogoPosition } : undefined,
+        exportPreset,
       });
       setTimelineOpen(false);
       followDerived(r.asset);
@@ -900,7 +1156,7 @@ export function Lightbox() {
       setBusyTimeline(false);
     }
   };
-  const updateSegments = (updater: (cur: { startS: number; endS: number }[]) => { startS: number; endS: number }[]) => {
+  const updateSegments = (updater: (cur: TimelineSegment[]) => TimelineSegment[]) => {
     setSegments((cur) => {
       const next = updater(cur);
       setUndoStack((stack) => [...stack.slice(-19), cur]);
@@ -1153,13 +1409,13 @@ export function Lightbox() {
     }
     setSubsCues((prev) => [...prev.filter((c) => c.id !== cue.id), ...parts].sort((a, b) => a.startMs - b.startMs));
   };
-  const updateAudioLine = (index: number, patch: Partial<{ volume: number; fadeInS: number; fadeOutS: number }>) => {
+  const updateAudioLine = (index: number, patch: Partial<{ volume: number; fadeInS: number; fadeOutS: number; duck: boolean }>) => {
     const lines = parseAudioLines(audioPaths).map((l, i) => (i === index ? { ...l, ...patch } : l));
-    setAudioPaths(lines.map((l) => `${l.path} | volume=${l.volume} | fadeIn=${l.fadeInS} | fadeOut=${l.fadeOutS}`).join("\n"));
+    setAudioPaths(lines.map(audioLineToString).join("\n"));
   };
   const removeAudioLine = (index: number) => {
     const lines = parseAudioLines(audioPaths).filter((_, i) => i !== index);
-    setAudioPaths(lines.map((l) => `${l.path} | volume=${l.volume} | fadeIn=${l.fadeInS} | fadeOut=${l.fadeOutS}`).join("\n"));
+    setAudioPaths(lines.map(audioLineToString).join("\n"));
   };
 
   // Interactive crop helpers: crop coordinates are stored in original image pixels.
@@ -1575,8 +1831,8 @@ export function Lightbox() {
         <Dialog
           open
           onClose={() => setTimelineOpen(false)}
-          title={t("Timeline vidéo (segments, transitions, audio, images clés)")}
-          width={700}
+          title={t("Studio de montage (timeline, effets, audio, export)")}
+          width={840}
           footer={
             <>
               <Button variant="ghost" onClick={() => setTimelineOpen(false)} disabled={busyTimeline}>{t("Annuler")}</Button>
@@ -1586,6 +1842,20 @@ export function Lightbox() {
           }
         >
           <div className="flex flex-col gap-3 text-sm">
+            <div className="flex flex-wrap items-end gap-2 rounded-[12px] border border-line/70 bg-ink/[0.025] p-2.5">
+              <label className="flex min-w-[180px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Projet de timeline")}
+                <select value={projectId} onChange={(e) => loadTimelineProject(e.target.value)} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="">{t("Nouveau projet (non enregistré)")}</option>
+                  {timelineProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+              <label className="flex min-w-[180px] flex-1 flex-col gap-0.5 text-[11px] text-ink-2">{t("Nom du projet")}
+                <input value={projectName} onChange={(e) => setProjectName(e.target.value)} placeholder={t("Montage sans titre")} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" />
+              </label>
+              <Button size="sm" variant="secondary" loading={busyProject} onClick={() => void saveTimelineProject()}>{t("Enregistrer le projet")}</Button>
+              <Button size="sm" variant="ghost" disabled={!projectId || busyProject} onClick={() => void duplicateTimelineProject()}>{t("Dupliquer")}</Button>
+              <Button size="sm" variant="ghost" disabled={!projectId || busyProject} onClick={() => void deleteTimelineProject()}>{t("Supprimer")}</Button>
+            </div>
             {/* Graphical timeline: zoomable ruler, draggable segment handles, waveform, keyframe markers and preview. */}
             {(() => {
               const dur = Math.max(1, (asset.durationMs ?? 5000) / 1000);
@@ -1646,6 +1916,12 @@ export function Lightbox() {
                   <span className="text-xs font-medium text-ink-2">{t("Segment {index}", { index: i + 1 })}</span>
                   <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Début (s)")}<input type="number" min={0} step={0.1} value={s.startS} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, startS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
                   <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Fin (s)")}<input type="number" min={0} step={0.1} value={s.endS} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, endS: Number(e.target.value) } : x))} className="h-8 w-20 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Vitesse")}<input type="number" min={0.25} max={4} step={0.25} value={s.speed ?? 1} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, speed: Math.min(4, Math.max(0.25, Number(e.target.value) || 1)) } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <Button size="sm" variant={s.reverse ? "primary" : "ghost"} title={t("Lecture inversée")} onClick={() => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, reverse: !x.reverse } : x))}>↺ {t("Inverser")}</Button>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Zoom début")}<input type="number" min={1} max={4} step={0.1} value={s.zoomFrom ?? 1} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, zoomFrom: Math.min(4, Math.max(1, Number(e.target.value) || 1)) } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Zoom fin")}<input type="number" min={1} max={4} step={0.1} value={s.zoomTo ?? s.zoomFrom ?? 1} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, zoomTo: Math.min(4, Math.max(1, Number(e.target.value) || 1)) } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Pan X")}<input type="number" min={-1} max={1} step={0.25} value={s.panX ?? 0} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, panX: Math.min(1, Math.max(-1, Number(e.target.value) || 0)) } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Pan Y")}<input type="number" min={-1} max={1} step={0.25} value={s.panY ?? 0} onChange={(e) => updateSegments((cur) => cur.map((x, j) => j === i ? { ...x, panY: Math.min(1, Math.max(-1, Number(e.target.value) || 0)) } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
                   <Button size="sm" variant="ghost" disabled={i === 0} aria-label={t("Segment précédent")} onClick={() => updateSegments((cur) => { const next = [...cur]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; return next; })}>←</Button>
                   <Button size="sm" variant="ghost" disabled={i === segments.length - 1} aria-label={t("Segment suivant")} onClick={() => updateSegments((cur) => { const next = [...cur]; [next[i + 1], next[i]] = [next[i], next[i + 1]]; return next; })}>→</Button>
                   {segments.length > 1 && <Button size="sm" variant="ghost" onClick={() => updateSegments((cur) => cur.filter((_, j) => j !== i))}>{t("Retirer")}</Button>}
@@ -1700,6 +1976,10 @@ export function Lightbox() {
                           <input type="range" min={0} max={10} step={0.1} value={line.fadeOutS} onChange={(e) => updateAudioLine(i, { fadeOutS: Number(e.target.value) })} className="accent-[var(--color-accent)]" />
                         </label>
                       </div>
+                      <label className="flex items-center gap-2 text-[11px] text-ink-2">
+                        <input type="checkbox" checked={line.duck} onChange={(e) => updateAudioLine(i, { duck: e.target.checked })} />
+                        {t("Ducking automatique sous la voix off (compression sidechain)")}
+                      </label>
                     </div>
                   );
                 })}
@@ -1708,6 +1988,62 @@ export function Lightbox() {
             <label className="flex flex-col gap-0.5 text-[11px] text-ink-2">{t("Timestamps des images clés (séparés par des virgules)")}
               <input value={keyTimes} onChange={(e) => setKeyTimes(e.target.value)} placeholder="0.5, 1, 2" className="h-8 w-full rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" />
             </label>
+            <section className="flex flex-col gap-2 rounded-[12px] border border-line/70 p-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-medium text-ink-2">
+                <span>{t("Textes et filigrane")}</span>
+                <Button size="sm" variant="ghost" icon={<Plus className="size-3.5" />} onClick={() => setTextOverlays((cur) => [...cur, { text: "", position: "bottom", fontSize: "42", startS: "0", endS: "0" }])}>{t("Ajouter un texte")}</Button>
+              </div>
+              {textOverlays.map((ov, i) => (
+                <div key={i} className="flex flex-wrap items-end gap-2 rounded-[10px] bg-ink/[0.03] p-2">
+                  <label className="flex min-w-[180px] flex-1 flex-col gap-0.5 text-[10px] text-ink-3">{t("Texte affiché")}
+                    <input value={ov.text} onChange={(e) => setTextOverlays((cur) => cur.map((x, j) => j === i ? { ...x, text: e.target.value } : x))} placeholder="Titre, légende, URL…" className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Position")}
+                    <select value={ov.position} onChange={(e) => setTextOverlays((cur) => cur.map((x, j) => j === i ? { ...x, position: e.target.value } : x))} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                      <option value="bottom">{t("Bas")}</option><option value="top">{t("Haut")}</option><option value="center">{t("Centre")}</option>
+                      <option value="top-left">{t("Haut gauche")}</option><option value="top-right">{t("Haut droite")}</option>
+                      <option value="bottom-left">{t("Bas gauche")}</option><option value="bottom-right">{t("Bas droite")}</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Taille")}<input type="number" min={10} max={160} value={ov.fontSize} onChange={(e) => setTextOverlays((cur) => cur.map((x, j) => j === i ? { ...x, fontSize: e.target.value } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Début (s)")}<input type="number" min={0} step={0.5} value={ov.startS} onChange={(e) => setTextOverlays((cur) => cur.map((x, j) => j === i ? { ...x, startS: e.target.value } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Fin (0 = fin)")}<input type="number" min={0} step={0.5} value={ov.endS} onChange={(e) => setTextOverlays((cur) => cur.map((x, j) => j === i ? { ...x, endS: e.target.value } : x))} className="h-8 w-16 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <IconButton label={t("Retirer le texte {index}", { index: i + 1 })} size="sm" onClick={() => setTextOverlays((cur) => cur.filter((_, j) => j !== i))}><X className="size-3.5" /></IconButton>
+                </div>
+              ))}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                <label className="flex flex-col gap-0.5 text-[10px] text-ink-3 sm:col-span-2">{t("Logo / watermark (chemin workspace)")}
+                  <input value={overlayLogo} onChange={(e) => setOverlayLogo(e.target.value)} placeholder="uploads/logo.png" className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 font-mono text-xs text-ink" />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Hauteur logo (px)")}<input type="number" min={16} max={512} value={overlayLogoHeight} onChange={(e) => setOverlayLogoHeight(e.target.value)} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                <label className="flex flex-col gap-0.5 text-[10px] text-ink-3">{t("Position")}
+                  <select value={overlayLogoPosition} onChange={(e) => setOverlayLogoPosition(e.target.value)} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                    <option value="bottom-right">{t("Bas droite")}</option><option value="bottom-left">{t("Bas gauche")}</option>
+                    <option value="top-right">{t("Haut droite")}</option><option value="top-left">{t("Haut gauche")}</option><option value="center">{t("Centre")}</option>
+                  </select>
+                </label>
+              </div>
+            </section>
+            <section className="grid grid-cols-1 gap-3 rounded-[12px] border border-line/70 p-2.5 md:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <div className="text-xs font-medium text-ink-2">{t("Voix off locale (Piper / espeak)")}</div>
+                <textarea value={voiceText} onChange={(e) => setVoiceText(e.target.value)} rows={2} placeholder={t("Texte à lire pour la voix off…")} className="w-full rounded-[8px] border border-line-strong bg-surface px-2 py-1 text-sm text-ink" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <select value={voiceLang} onChange={(e) => setVoiceLang(e.target.value)} aria-label={t("Langue de la voix off")} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                    <option value="fr">Français</option><option value="en">English</option>
+                  </select>
+                  <Button size="sm" variant="secondary" loading={busyVoiceover} disabled={!voiceText.trim()} onClick={() => void generateVoiceover()}>{t("Générer la voix off")}</Button>
+                  <span className="text-[11px] text-ink-3">{t("Ajoutée comme piste audio du workspace.")}</span>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <div className="text-xs font-medium text-ink-2">{t("Preset d'export")}</div>
+                <select value={exportPreset} onChange={(e) => setExportPreset(e.target.value)} aria-label={t("Preset d'export")} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  {EXPORT_PRESETS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                </select>
+                <span className="text-[11px] text-ink-3">{t("Le montage est rendu avec la résolution, le format et la qualité du preset, sans modifier les sources.")}</span>
+              </div>
+            </section>
           </div>
         </Dialog>
       )}

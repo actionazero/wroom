@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, CircleStop, Download, GitBranch, ListChecks, MessageSquarePlus, Mic, Pencil, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
-import type { AgentMessage, AgentRun, AgentSession, AgentToolCall, AuditEntry } from "@shared/agent";
+import type { AgentMessage, AgentRun, AgentSession, AgentToolCall, AuditEntry, RagSourceHit, RunSummary } from "@shared/agent";
 import { formatDateTime } from "@shared/format";
 import type { ProviderView } from "@shared/types";
 import { t } from "@shared/i18n";
@@ -187,7 +187,11 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   });
   const [stepsOpen, setStepsOpen] = useState(false);
   const [stepsLoading, setStepsLoading] = useState(false);
-  const [stepsData, setStepsData] = useState<{ run: AgentRun; steps: AuditEntry[] } | null>(null);
+  const [stepsData, setStepsData] = useState<{ run: AgentRun; steps: AuditEntry[]; summary?: RunSummary } | null>(null);
+  const [compareData, setCompareData] = useState<{ run: AgentRun; steps: AuditEntry[]; summary?: RunSummary } | null>(null);
+  const [compareRunId, setCompareRunId] = useState("");
+  const [ragSources, setRagSources] = useState<{ runId?: string; items: RagSourceHit[]; embedded?: boolean } | null>(null);
+  const [learning, setLearning] = useState(false);
   const togglePlanMode = () => {
     setPlanModeState((v) => {
       const next = !v;
@@ -203,13 +207,40 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     setStepsOpen(true);
     setStepsLoading(true);
     setStepsData(null);
+    setCompareData(null);
+    setCompareRunId("");
     try {
-      const r = await call<{ run: AgentRun; steps: AuditEntry[] }>("agent.runSteps", { runId }, { quiet: true });
+      const r = await call<{ run: AgentRun; steps: AuditEntry[]; summary?: RunSummary }>("agent.runSteps", { runId }, { quiet: true });
       setStepsData(r);
     } catch {
       setStepsData(null);
     } finally {
       setStepsLoading(false);
+    }
+  };
+  const loadCompareRun = async (runId: string) => {
+    setCompareRunId(runId);
+    if (!runId) {
+      setCompareData(null);
+      return;
+    }
+    try {
+      const r = await call<{ run: AgentRun; steps: AuditEntry[]; summary?: RunSummary }>("agent.runSteps", { runId }, { quiet: true });
+      setCompareData(r);
+    } catch {
+      setCompareData(null);
+    }
+  };
+  const learnProcedure = async (runId: string) => {
+    if (learning) return;
+    setLearning(true);
+    try {
+      const r = await call<{ name: string; usedModel?: boolean }>("agent.learnSkill", { sessionId: sessionId ?? undefined, runId });
+      pushToast({ tone: "ok", title: t("Procédure apprise : {name}", { name: r.name }), body: t("Elle sera réutilisée automatiquement par l'agent et visible dans Connecteurs › Outils & skills.") }, 5000);
+    } catch {
+      /* toast */
+    } finally {
+      setLearning(false);
     }
   };
 
@@ -307,7 +338,13 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onEntity((type, payload) => {
-      const p = payload as { sessionId?: string; run?: AgentRun; status?: string; autoResumed?: boolean; fromCheckpoint?: boolean };
+      const p = payload as { sessionId?: string; runId?: string; run?: AgentRun; status?: string; autoResumed?: boolean; fromCheckpoint?: boolean; items?: RagSourceHit[]; embedded?: boolean; hits?: number };
+      if (type === "agent.rag") {
+        if (Array.isArray(p.items) && p.items.length > 0) {
+          setRagSources({ runId: p.runId, items: p.items, embedded: p.embedded });
+        }
+        return;
+      }
       if (type === "agent.runInterrupted") {
         pushToast({
           tone: p.autoResumed ? "info" : "attention",
@@ -354,12 +391,12 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   const plan = activeRun?.plan ?? latestPlanRun?.plan ?? null;
   const hasConversation = messages.length > 0;
 
-  const send = async (override?: string): Promise<boolean> => {
+  const send = async (override?: string, forceExecute = false): Promise<boolean> => {
     const text = (override ?? prompt).trim();
     if (!text || sending) return false;
     setSending(true);
     setPrompt("");
-    const effectivePrompt = planMode
+    const effectivePrompt = planMode && !forceExecute
       ? `[Mode plan — ne réalise aucune action maintenant] Analyse la demande et présente uniquement un plan détaillé et actionnable (utilise update_plan si utile), sans appeler d'outil d'écriture, de génération, d'envoi ou de dépense. Termine en demandant ma validation avant d'exécuter.\n\nDemande : ${text}`
       : text;
     try {
@@ -870,7 +907,19 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                 <div className="mx-auto flex max-w-3xl flex-col gap-3">
                   {plan && plan.steps?.length > 0 && (
                     <div className="glass-card rounded-lg px-4 py-3 text-sm">
-                      <div className="flex items-center gap-2 font-medium text-ink"><Sparkles className="size-3.5" aria-hidden />{t("Plan")}</div>
+                      <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
+                        <Sparkles className="size-3.5" aria-hidden />{t("Plan")}
+                        {!activeRun && runs[0]?.status === "completed" && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            className="ml-auto"
+                            onClick={() => void send(`Exécute maintenant ce plan validé, sans le réécrire ni redemander de validation :\n${(plan.steps || []).map((s, i) => `${i + 1}. ${s}`).join("\n")}`, true)}
+                          >
+                            {t("Exécuter ce plan")}
+                          </Button>
+                        )}
+                      </div>
                       <ol className="mt-2 flex flex-col gap-1">
                         {plan.steps.map((step, i) => {
                           const done = i < (plan.current ?? 0);
@@ -885,6 +934,29 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                       </ol>
                     </div>
                   )}
+                  {ragSources && ragSources.items.length > 0 && (
+                    <details className="glass-card rounded-[12px] px-3 py-2 text-xs text-ink-2" open={false}>
+                      <summary className="flex cursor-pointer flex-wrap items-center gap-2 font-medium text-ink">
+                        <Search className="size-3.5" aria-hidden />
+                        {t("Contexte local utilisé : {count} source(s)", { count: ragSources.items.length })}
+                        {ragSources.embedded && <Pill tone="ok">{t("vectoriel + mots-clés")}</Pill>}
+                        {ragSources.runId && <span className="font-mono text-[10px] text-ink-3">{ragSources.runId}</span>}
+                      </summary>
+                      <ul className="mt-2 flex flex-col gap-1.5">
+                        {ragSources.items.map((h, i) => (
+                          <li key={`${h.kind}-${h.ref}-${i}`} className="rounded-[8px] bg-ink/[0.03] px-2 py-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">{h.kind}</span>
+                              <span className="font-mono text-[10px] text-ink-3">{h.ref}</span>
+                              {h.semantic && <span className="text-[10px] text-ok-ink">{t("sémantique")}</span>}
+                              {h.score != null && <span className="ml-auto font-mono text-[10px] text-ink-3">{Number(h.score).toFixed(2)}</span>}
+                            </div>
+                            {h.snippet && <p className="mt-1 line-clamp-2 text-[11px] text-ink-2">{h.snippet}</p>}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                   {runs[0] && (
                     <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line/60 bg-ink/[0.025] px-3 py-1.5 text-xs text-ink-2">
                       <span className={cx("inline-flex items-center gap-1.5 font-medium", runs[0].status === "completed" ? "text-ok-ink" : ["failed", "cancelled"].includes(runs[0].status) ? "text-danger-ink" : runs[0].status === "running" ? "text-accent-ink" : "text-ink-2")}>
@@ -897,6 +969,11 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                       <Button size="sm" variant="ghost" icon={<ListChecks className="size-3.5" />} onClick={() => void openRunSteps(runs[0].id)}>
                         {t("Voir les étapes")}
                       </Button>
+                      {runs[0].status === "completed" && (
+                        <Button size="sm" variant="ghost" icon={<Sparkles className="size-3.5" />} loading={learning} onClick={() => void learnProcedure(runs[0].id)}>
+                          {t("Apprendre cette procédure")}
+                        </Button>
+                      )}
                     </div>
                   )}
                   {messages.map((m, i) => (
@@ -981,7 +1058,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
           open
           onClose={() => setStepsOpen(false)}
           title={t("Étapes de l'exécution")}
-          width={680}
+          width={820}
           footer={<Button onClick={() => setStepsOpen(false)}>{t("Fermer")}</Button>}
         >
           {stepsLoading ? (
@@ -993,14 +1070,64 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
               <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
                 <Pill tone={stepsData.run.status === "completed" ? "ok" : stepsData.run.status === "failed" ? "danger" : "attention"}>{stepsData.run.status}</Pill>
                 <span>{t("Modèle :")} <span className="font-mono text-ink">{stepsData.run.model ?? "—"}</span></span>
-                <span>· {t("{count} étape(s)", { count: stepsData.run.steps })}</span>
                 {stepsData.run.hasCheckpoint && <Pill tone="attention">{t("Checkpoint disponible")}</Pill>}
                 {stepsData.run.error && <span className="w-full text-danger-ink">{stepsData.run.error}</span>}
               </div>
+              {stepsData.summary && (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[
+                    [t("Étapes"), String(stepsData.summary.steps)],
+                    [t("Durée"), stepsData.summary.elapsedMs >= 1000 ? `${(stepsData.summary.elapsedMs / 1000).toFixed(1)} s` : `${stepsData.summary.elapsedMs} ms`],
+                    [t("Outils (durée)"), `${(stepsData.summary.toolDurationMs / 1000).toFixed(1)} s`],
+                    [t("Échecs"), String(stepsData.summary.failures)],
+                    [t("Tokens"), String(stepsData.summary.tokens)],
+                    [t("Coût estimé"), `${Number(stepsData.summary.costUsd || 0).toFixed(4)} $`],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-[10px] border border-line/60 bg-surface/60 px-2.5 py-1.5">
+                      <div className="text-[10px] uppercase tracking-wide text-ink-3">{label}</div>
+                      <div className="font-mono text-sm text-ink">{value}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {stepsData.steps.length > 0 && (() => {
+                const total = Math.max(1, stepsData.steps.reduce((sum, s) => sum + (s.durationMs ?? 0), 1));
+                return (
+                  <div>
+                    <div className="mb-1 text-[11px] text-ink-3">{t("Chronologie des outils (largeur proportionnelle à la durée)")}</div>
+                    <div className="flex h-4 w-full overflow-hidden rounded-full bg-ink/8">
+                      {stepsData.steps.map((s, i) => (
+                        <span
+                          key={s.id}
+                          title={`${i + 1}. ${s.tool || s.kind} · ${s.durationMs ?? 0} ms`}
+                          className={cx("h-full border-r border-surface/60 last:border-r-0", s.status === "ok" ? "bg-accent/70" : s.status === "denied" || s.status === "error" ? "bg-danger/75" : "bg-attention/75")}
+                          style={{ width: `${Math.max(1.5, ((s.durationMs ?? 0) / total) * 100)}%` }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+              {runs.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line/60 bg-ink/[0.025] px-2.5 py-2 text-xs text-ink-2">
+                  <span className="font-medium text-ink">{t("Comparer avec :")}</span>
+                  <select value={compareRunId} onChange={(e) => void loadCompareRun(e.target.value)} aria-label={t("Comparer avec une autre exécution")} className="h-8 rounded-[8px] border border-line-strong bg-surface px-2 text-xs text-ink">
+                    <option value="">{t("Aucune")}</option>
+                    {runs.filter((r) => r.id !== stepsData.run.id).map((r) => (
+                      <option key={r.id} value={r.id}>{formatDateTime(r.createdAt)} · {r.status} · {r.steps} {t("étape(s)")}</option>
+                    ))}
+                  </select>
+                  {compareData && (
+                    <span className="font-mono text-[11px] text-ink-3">
+                      {t("Écart durée :")} {(((stepsData.summary?.elapsedMs ?? 0) - (compareData.summary?.elapsedMs ?? 0)) / 1000).toFixed(1)} s · {t("tokens :")} {(stepsData.summary?.tokens ?? 0) - (compareData.summary?.tokens ?? 0)} · {t("coût :")} {((stepsData.summary?.costUsd ?? 0) - (compareData.summary?.costUsd ?? 0)).toFixed(4)} $
+                    </span>
+                  )}
+                </div>
+              )}
               {stepsData.steps.length === 0 ? (
                 <p className="rounded-[12px] border border-dashed border-line-strong p-3 text-xs text-ink-3">{t("Cette exécution n'a enregistré aucune action d'outil ou événement d'audit.")}</p>
               ) : (
-                <ol className="scroll-area flex max-h-[420px] flex-col gap-2 pr-1">
+                <ol className="scroll-area flex max-h-[360px] flex-col gap-2 pr-1">
                   {stepsData.steps.map((s, i) => (
                     <li key={s.id} className="flex flex-col gap-1 rounded-[10px] border border-line/60 bg-surface/60 p-2.5 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1016,6 +1143,21 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
                     </li>
                   ))}
                 </ol>
+              )}
+              {compareData && compareData.steps.length > 0 && (
+                <details className="rounded-[10px] border border-line/60 p-2 text-xs text-ink-2">
+                  <summary className="cursor-pointer font-medium text-ink">{t("Étapes de l'exécution comparée ({count})", { count: compareData.steps.length })}</summary>
+                  <ol className="mt-2 flex flex-col gap-1">
+                    {compareData.steps.slice(0, 40).map((s, i) => (
+                      <li key={s.id} className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[10px] text-ink-3">{i + 1}.</span>
+                        <span className="font-medium text-ink">{s.tool || s.kind}</span>
+                        <Pill tone={s.status === "ok" ? "ok" : "danger"}>{s.status}</Pill>
+                        <span className="font-mono text-[10px] text-ink-3">{s.durationMs ?? 0} ms</span>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
               )}
             </div>
           )}

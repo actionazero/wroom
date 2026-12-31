@@ -20,10 +20,12 @@ rm -rf test-results playwright-report coverage
 step "Shellcheck scripts"
 cd "$root"
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck packaging/remote/*.sh packaging/docker/entrypoint.sh scripts/check-all.sh packaging/local/build-all.sh
+  shellcheck packaging/remote/*.sh packaging/docker/entrypoint.sh scripts/check-all.sh packaging/local/build-all.sh packaging/local/make-manifest.sh packaging/flatpak/build-local.sh
 else
   echo "shellcheck absent — étape ignorée"
 fi
+step "Validation du manifeste Flatpak"
+packaging/flatpak/build-local.sh --check
 if [[ "${WROOM_E2E_SKIP_TAURI:-0}" != "1" ]] && command -v tauri-driver >/dev/null 2>&1 && command -v xvfb-run >/dev/null 2>&1 && [[ -x /usr/bin/WebKitWebDriver ]]; then
   app="${WROOM_E2E_APP:-$root/desktop/src-tauri/target/release/wroom}"
   if [[ -x "$app" ]]; then

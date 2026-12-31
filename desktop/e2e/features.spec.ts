@@ -106,7 +106,7 @@ test.describe("Timeline vidéo", () => {
     await page.getByRole("button", { name: /Vidéo: Vidéo test timeline/ }).click();
     await page.getByRole("button", { name: "Timeline multi-scènes" }).click();
     const dlg = page.getByRole("dialog");
-    await expect(dlg.getByText("Timeline vidéo (segments, transitions, audio, images clés)")).toBeVisible();
+    await expect(dlg.getByText("Studio de montage (timeline, effets, audio, export)")).toBeVisible();
     await dlg.getByRole("button", { name: "Ajouter un segment" }).click();
     await expect(dlg.getByText("Segment 2")).toBeVisible();
     await dlg.getByRole("button", { name: "Annuler" }).first().click();

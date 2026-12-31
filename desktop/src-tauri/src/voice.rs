@@ -957,6 +957,82 @@ pub async fn transcribe_to_srt(
     res
 }
 
+/// Synthesizes text to a WAV file with Piper (if configured) or espeak-ng. Used for local
+/// voice-overs mixed into video timelines.
+pub async fn synthesize_wav_file(
+    text: &str,
+    data_dir: &Path,
+    lang: &str,
+    rate: f64,
+    voice_name: Option<&str>,
+    piper_model: Option<&str>,
+    out: &Path,
+) -> Result<Value, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Texte vide.".into());
+    }
+    if text.chars().count() > 6000 {
+        return Err("Texte trop long pour une voix off (6000 caractères max).".into());
+    }
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let rate = rate.clamp(0.5, 2.0);
+    let lang = if lang == "en" { "en" } else { "fr" };
+    let piper = piper_model_path(data_dir, piper_model);
+    let piper_bin = piper_binary_path(data_dir);
+    let engine;
+    if let (Some(model), Some(bin)) = (piper, piper_bin) {
+        synth_piper_wav(&bin, &model, text, rate, out).await?;
+        engine = "piper";
+    } else if let Some(bin) = tts_binary() {
+        if !binary_available("espeak-ng") && !binary_available("espeak") {
+            return Err(
+                "Configurez un modèle Piper (Réglages voix) ou installez espeak-ng.".into(),
+            );
+        }
+        let chosen_voice = voice_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(lang);
+        let speed = (165.0 * rate).round().clamp(80.0, 450.0) as i32;
+        let mut cmd = Command::new(bin);
+        cmd.args([
+            "-v",
+            chosen_voice,
+            "-s",
+            &speed.to_string(),
+            "-w",
+            &out.to_string_lossy(),
+            text,
+        ]);
+        let res = run_with_timeout(cmd, 120).await?;
+        if !res.status.success() {
+            return Err(format!(
+                "{bin} a échoué : {}",
+                truncate_chars(&String::from_utf8_lossy(&res.stderr), 400)
+            ));
+        }
+        if !out.is_file() {
+            return Err("Synthèse vocale : fichier WAV absent.".into());
+        }
+        engine = "espeak";
+    } else {
+        return Err(
+            "Aucun moteur vocal trouvé : installez espeak-ng ou configurez Piper (Réglages voix)."
+                .into(),
+        );
+    }
+    let duration_ms = crate::media::probe_duration_ms(out);
+    Ok(json!({
+        "path": out.to_string_lossy(),
+        "engine": engine,
+        "durationMs": duration_ms,
+        "bytes": std::fs::metadata(out).map(|m| m.len()).unwrap_or(0)
+    }))
+}
+
 pub async fn record_and_transcribe(
     seconds: u32,
     data_dir: &Path,

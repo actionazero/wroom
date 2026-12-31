@@ -80,6 +80,213 @@ fn kill_pid(pid: i32, sig: i32) {
     }
 }
 
+/// Key used to encrypt the persistent Chromium profile at rest (cookies, sessions, cache).
+fn profile_key() -> Option<String> {
+    match crate::secrets::get_secret_checked("browserProfileKey") {
+        Ok(Some(k)) if !k.trim().is_empty() => Some(k),
+        Ok(_) => {
+            use rand::RngCore;
+            let mut raw = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut raw);
+            let key = hex::encode(raw);
+            if crate::secrets::set_secret("browserProfileKey", &key).is_ok() {
+                Some(key)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+fn collect_profile_files(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>, depth: usize) {
+    if depth > 8 || out.len() > 4000 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("Singleton") {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_profile_files(&path, base, out, depth + 1);
+        } else if ft.is_file() {
+            let rel = path
+                .strip_prefix(base)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or(name);
+            out.push((rel, path));
+        }
+    }
+}
+
+fn run_openssl_encrypt(
+    input: &Path,
+    output: &Path,
+    key: &str,
+    decrypt: bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut args: Vec<String> = vec!["enc".into()];
+    if decrypt {
+        args.push("-d".into());
+    }
+    args.extend([
+        "-aes-256-cbc".into(),
+        "-salt".into(),
+        "-pbkdf2".into(),
+        "-pass".into(),
+        "stdin".into(),
+        "-in".into(),
+        input.to_string_lossy().to_string(),
+        "-out".into(),
+        output.to_string_lossy().to_string(),
+    ]);
+    let mut child = std::process::Command::new("openssl")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("openssl indisponible : {e}"))?;
+    if let Some(mut si) = child.stdin.take() {
+        let _ = si.write_all(key.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(crate::sandbox::truncate_chars(
+            &String::from_utf8_lossy(&out.stderr),
+            200,
+        ));
+    }
+    Ok(())
+}
+
+/// Encrypts `<data_dir>/browser-profile` into `browser-profile.enc` (AES-256-CBC via openssl,
+/// key in the OS keyring/fallback store) and removes the plaintext profile directory. Returns
+/// true when a profile was encrypted.
+pub fn encrypt_profile_dir(data_dir: &Path) -> Result<bool, String> {
+    let profile = data_dir.join("browser-profile");
+    let enc = data_dir.join("browser-profile.enc");
+    if !profile.is_dir() {
+        return Ok(false);
+    }
+    if enc.is_file() {
+        // Both exist: plaintext is fresher (e.g. crash after writing the archive).
+        let _ = std::fs::remove_file(&enc);
+    }
+    if !crate::sandbox::binary_available("openssl") {
+        return Ok(false);
+    }
+    let Some(key) = profile_key() else {
+        return Ok(false);
+    };
+    let mut files = Vec::new();
+    collect_profile_files(&profile, &profile, &mut files, 0);
+    if files.is_empty() {
+        let _ = std::fs::remove_dir_all(&profile);
+        return Ok(false);
+    }
+    let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (rel, path) in &files {
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            if zw.start_file(rel.as_str(), opts).is_ok() {
+                use std::io::Write;
+                let _ = zw.write_all(&bytes);
+            }
+        }
+        let _ = zw.finish();
+    }
+    let tmp_dir =
+        std::env::temp_dir().join(format!("wroom-prof-{}", uuid::Uuid::new_v4().simple()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let zip_path = tmp_dir.join("profile.zip");
+    let enc_tmp = tmp_dir.join("profile.enc");
+    std::fs::write(&zip_path, cursor.into_inner()).map_err(|e| e.to_string())?;
+    let res = run_openssl_encrypt(&zip_path, &enc_tmp, &key, false);
+    let _ = std::fs::remove_file(&zip_path);
+    if let Err(e) = res {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(format!("Chiffrement du profil navigateur : {e}"));
+    }
+    std::fs::copy(&enc_tmp, &enc).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&enc, std::fs::Permissions::from_mode(0o600));
+    }
+    let _ = std::fs::remove_file(&enc_tmp);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::remove_dir_all(&profile).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Decrypts `browser-profile.enc` back into `browser-profile` before Chromium starts.
+pub fn decrypt_profile_dir(data_dir: &Path) -> Result<bool, String> {
+    let profile = data_dir.join("browser-profile");
+    let enc = data_dir.join("browser-profile.enc");
+    if !enc.is_file() {
+        return Ok(false);
+    }
+    if profile.is_dir() {
+        // A plaintext profile already exists (crash after partial decrypt); it wins.
+        let _ = std::fs::remove_file(&enc);
+        return Ok(false);
+    }
+    let key = profile_key()
+        .ok_or("Profil navigateur chiffré : clé indisponible (trousseau verrouillé ?).")?;
+    let tmp_dir =
+        std::env::temp_dir().join(format!("wroom-prof-{}", uuid::Uuid::new_v4().simple()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let zip_path = tmp_dir.join("profile.zip");
+    let res = run_openssl_encrypt(&enc, &zip_path, &key, true);
+    if let Err(e) = res {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(format!("Déchiffrement du profil navigateur : {e}"));
+    }
+    let file = std::fs::File::open(&zip_path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let target = profile.join(rel);
+        if entry.is_dir() {
+            let _ = std::fs::create_dir_all(&target);
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut out = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_file(&enc);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(true)
+}
+
 /// Kills a browser left over from a previous Wroom crash (marker file + matching profile command line).
 pub fn cleanup_orphan(data_dir: &Path) {
     if let Some((pid, _port, _visible)) = read_marker(data_dir) {
@@ -93,6 +300,7 @@ pub fn cleanup_orphan(data_dir: &Path) {
         }
         let _ = std::fs::remove_file(pid_marker(data_dir));
     }
+    let _ = encrypt_profile_dir(data_dir);
 }
 
 pub fn chromium_binary() -> Option<&'static str> {
@@ -253,6 +461,7 @@ pub async fn start_full(
     visible: Option<bool>,
     url: Option<&str>,
 ) -> Result<Value, String> {
+    decrypt_profile_dir(data_dir)?;
     let profile: PathBuf = data_dir.join("browser-profile");
     let wants_visible = visible.unwrap_or(false);
     let target_url = match url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -432,6 +641,7 @@ pub async fn stop() {
     }
     if let Some(dir) = &st.data_dir {
         let _ = std::fs::remove_file(pid_marker(dir));
+        let _ = encrypt_profile_dir(dir);
     }
 }
 
@@ -443,6 +653,7 @@ pub fn stop_now() {
         }
         if let Some(dir) = &st.data_dir {
             let _ = std::fs::remove_file(pid_marker(dir));
+            let _ = encrypt_profile_dir(dir);
         }
     }
 }
@@ -486,6 +697,7 @@ pub async fn status(data_dir: &Path) -> Value {
             "running": false, "port": port, "visible": false, "browser": Value::Null,
             "profileDir": data_dir.join("browser-profile").to_string_lossy().to_string(),
             "binary": chromium_binary(),
+            "encryptedAtRest": data_dir.join("browser-profile.enc").is_file(),
         })
     }
 }
@@ -1040,6 +1252,35 @@ mod tests {
         assert!(dir.join("quarantine").join("setup.exe").is_file());
         assert!(dir.join("photo.png").is_file());
         assert!(!dir.join("setup.exe").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn browser_profile_is_encrypted_at_rest_and_restored() {
+        if !crate::sandbox::binary_available("openssl") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "wroom-prof-test-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let prof = base.join("browser-profile");
+        std::fs::create_dir_all(prof.join("Default")).unwrap();
+        std::fs::write(prof.join("Default/Cookies"), b"session-cookie-secret").unwrap();
+        std::fs::write(prof.join("Local State"), b"{}").unwrap();
+        // Ensure a key exists in the in-memory test secret store.
+        let _ = profile_key().unwrap();
+        assert!(encrypt_profile_dir(&base).unwrap());
+        assert!(!prof.exists());
+        assert!(base.join("browser-profile.enc").is_file());
+        let raw = std::fs::read(base.join("browser-profile.enc")).unwrap();
+        assert!(!raw.windows(12).any(|w| w == b"session-cook"));
+        assert!(decrypt_profile_dir(&base).unwrap());
+        assert_eq!(
+            std::fs::read(prof.join("Default/Cookies")).unwrap(),
+            b"session-cookie-secret"
+        );
+        assert!(!base.join("browser-profile.enc").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

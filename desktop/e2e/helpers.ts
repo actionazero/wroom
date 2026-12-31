@@ -439,7 +439,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           const steps = state.audit?.length
             ? clone(state.audit)
             : [{ id: 1, ts: Date.now(), runId: inp.runId, sessionId: sid, kind: "tool", tool: "web_search", arguments: { query: "test" }, decision: "allow", status: "ok", result: "Résultat de recherche", durationMs: 120 }];
-          return ok({ run: found ?? { id: inp.runId, sessionId: sid, goal: "", status: "failed", steps: 1, createdAt: Date.now() }, steps, hasCheckpoint: !!found?.hasCheckpoint });
+          const summary = { steps: steps.length, toolDurationMs: 120, elapsedMs: 1500, failures: steps.filter((s: Any) => s.status !== "ok").length, tokens: found?.tokens ?? 420, costUsd: 0.0012, model: found?.model ?? "modele-test" };
+          return ok({ run: found ?? { id: inp.runId, sessionId: sid, goal: "", status: "failed", steps: 1, createdAt: Date.now() }, steps, hasCheckpoint: !!found?.hasCheckpoint, summary });
         }
         case "agent.routingStatus": {
           const providers = ((state.snapshot as Any)?.providers ?? []).filter((p: Any) => p.enabled).map((p: Any, i: number) => ({ id: p.id, label: p.label, kind: p.kind, model: p.chatModel ?? "modele-test", state: "ready", rank: i + 1, inCooldown: false, failures: 0, calls: 2, avgLatencyMs: 420 + i * 100, lastLatencyMs: 400, probeLatencyMs: 380 }));
@@ -447,6 +448,16 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         }
         case "agent.localSearch":
           return ok({ items: [{ kind: "workspace", ref: "notes/plan.md", title: "notes/plan.md", snippet: "Budget projet Alpha", score: 0.8 }], count: 1 });
+        case "agent.ragStatus":
+          return ok({ total: 3, workspace: 2, library: 1, embeddingModel: "nomic-embed-text", lastIndexedAt: Date.now() - 60000, autoIndex: true, autoContext: true, lastIndexed: { indexed: 2, removed: 0, pending: 0, total: 3, embedded: true, chunks: 3 } });
+        case "agent.ragIndex":
+          return ok({ indexed: 2, removed: 0, pending: 0, total: 5, embedded: true, chunks: 5 });
+        case "agent.learnSkill": {
+          const name = inp.name ? String(inp.name) : "proc_test_e2e";
+          const id = `skl_proc_${seq++}`;
+          state.skills.push({ id, name, description: "Procédure apprise — test", language: "procedure", code: "## Objectif\nTest", createdAt: Date.now() });
+          return ok({ id, name, language: "procedure", usedModel: false, instructions: "## Objectif\nTest" });
+        }
         case "workflow.list":
           return ok({ items: clone(state.workflows) });
         case "memory.search":
@@ -493,6 +504,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
             state.sessions.unshift({ id: sid, title: String(inp.prompt ?? "Session").slice(0, 40), kind: "main", createdAt: Date.now(), updatedAt: Date.now() });
           }
           const rid = `run_e2e_${seq++}`;
+          emit("agent.rag", { runId: rid, sessionId: sid, hits: 1, embedded: true, semanticCount: 1, items: [{ kind: "workspace", ref: "notes/plan.md", title: "notes/plan.md", snippet: "Budget projet Alpha", score: 0.91, semantic: true }] });
           const result = `Réponse de test : ${inp.prompt ?? ""}`;
           const messages = state.messages[sid] ?? [];
           messages.push({ id: seq++, role: "user", content: inp.prompt ?? "", createdAt: Date.now() });
@@ -804,6 +816,61 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           state.assets.push(derived);
           emit("asset", clone(derived));
           return ok({ asset: clone(derived) });
+        }
+        case "update.status":
+          return ok({
+            current: "0.34.0", checking: false, checkedAt: Date.now(), error: null,
+            latest: { version: "0.35.0", url: "file:///tmp/wroom-0.35.0-1-x86_64.pkg.tar.zst", sha256: "deadbeef", bytes: 100, notes: [{ en: "Notes de test", vi: "Notes de test" }], page: null },
+            available: true, installable: true, signatureVerified: true,
+            download: { state: "done", received: 100, total: 100, error: null, path: "/tmp/wroom-0.35.0-1-x86_64.pkg.tar.zst" },
+            config: { manifestUrl: "file:///tmp/update-manifest.json", hasToken: false, publicKey: "aa".repeat(32), hasPublicKey: true },
+            rollback: { ok: true, version: "0.34.0", reason: null }, justUpdated: null,
+          });
+        case "update.config":
+          return ok({ manifestUrl: "file:///tmp/update-manifest.json", hasToken: false, publicKey: "aa".repeat(32), hasPublicKey: true });
+        case "update.rollback":
+          return ok({ rolledBack: true, version: "0.34.0", restartRequired: true });
+        case "media.voiceover":
+          return ok({ path: "uploads/voiceover-e2e.wav", engine: "espeak", durationMs: 2400, bytes: 2048 });
+        case "timeline.list":
+          return ok({ items: clone(state.timelines ?? []) });
+        case "timeline.save": {
+          state.timelines ??= [];
+          const now = Date.now();
+          let item = state.timelines.find((x: Any) => inp.id && x.id === inp.id);
+          if (item) {
+            item.name = inp.name ?? item.name;
+            item.data = clone(inp.data ?? {});
+            item.updatedAt = now;
+          } else {
+            item = { id: `tl_${seq++}`, name: inp.name ?? "Montage", data: clone(inp.data ?? {}), createdAt: now, updatedAt: now };
+            state.timelines.push(item);
+          }
+          emit("timeline", clone(item));
+          return ok({ item: clone(item) });
+        }
+        case "timeline.duplicate": {
+          state.timelines ??= [];
+          const src = state.timelines.find((x: Any) => x.id === inp.id);
+          if (!src) return fail("Projet introuvable");
+          const now = Date.now();
+          const item = { id: `tl_${seq++}`, name: `Copie de ${src.name}`, data: clone(src.data), createdAt: now, updatedAt: now };
+          state.timelines.push(item);
+          return ok({ item: clone(item) });
+        }
+        case "timeline.delete":
+          state.timelines = (state.timelines ?? []).filter((x: Any) => x.id !== inp.id);
+          return ok({ deleted: true });
+        case "video.batchExport": {
+          const assets: Any[] = [];
+          for (const id of inp.assetIds ?? []) {
+            const a = (state.assets as Any[]).find((x) => x.id === id) ?? {};
+            const derived = { ...clone(a), id: `ast_export_${seq++}`, prompt: `Export vidéo ${inp.exportPreset ?? "youtube-1080"}`, parentAssetId: id };
+            state.assets.push(derived);
+            emit("asset", clone(derived));
+            assets.push(clone(derived));
+          }
+          return ok({ assets, failed: [], processed: (inp.assetIds ?? []).length, preset: inp.exportPreset ?? "youtube-1080" });
         }
         case "video.subtitles": {
           const srt = "1\n00:00:00,000 --> 00:00:01,000\nBonjour Wroom\n";

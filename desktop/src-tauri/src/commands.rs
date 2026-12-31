@@ -168,6 +168,11 @@ fn is_known_command(c: &str) -> bool {
             | "video.subtitles"
             | "video.subtitlesApply"
             | "video.batchProcess"
+            | "video.batchExport"
+            | "timeline.list"
+            | "timeline.save"
+            | "timeline.delete"
+            | "timeline.duplicate"
             | "asset.provenance"
             | "settings.set"
             | "settings.pickLibraryDir"
@@ -449,6 +454,74 @@ async fn cmd_video_frames(
     Ok(json!({"assets": assets}))
 }
 
+fn parse_export_options(input: &Value) -> (crate::media::ExportOptions, String) {
+    let preset = input
+        .get("exportPreset")
+        .and_then(|v| v.as_str())
+        .unwrap_or("timeline")
+        .trim()
+        .to_ascii_lowercase();
+    let mut opts = match preset.as_str() {
+        "youtube-1080" => crate::media::ExportOptions {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            crf: 22,
+            format: "mp4".into(),
+            audio_bitrate_kbps: 192,
+        },
+        "reels-9x16" => crate::media::ExportOptions {
+            width: 720,
+            height: 1280,
+            fps: 30,
+            crf: 23,
+            format: "mp4".into(),
+            audio_bitrate_kbps: 160,
+        },
+        "square" => crate::media::ExportOptions {
+            width: 720,
+            height: 720,
+            fps: 30,
+            crf: 23,
+            format: "mp4".into(),
+            audio_bitrate_kbps: 160,
+        },
+        "webm-720" => crate::media::ExportOptions {
+            width: 1280,
+            height: 720,
+            fps: 24,
+            crf: 32,
+            format: "webm".into(),
+            audio_bitrate_kbps: 128,
+        },
+        _ => crate::media::ExportOptions::default(),
+    };
+    if let Some(w) = input.get("exportWidth").and_then(|v| v.as_u64()) {
+        opts.width = (w as u32).clamp(64, 4096);
+    }
+    if let Some(h) = input.get("exportHeight").and_then(|v| v.as_u64()) {
+        opts.height = (h as u32).clamp(64, 4096);
+    }
+    if let Some(f) = input.get("exportFps").and_then(|v| v.as_u64()) {
+        opts.fps = (f as u32).clamp(1, 60);
+    }
+    if let Some(c) = input.get("exportCrf").and_then(|v| v.as_u64()) {
+        opts.crf = (c as u32).clamp(10, 51);
+    }
+    if let Some(fmt) = input.get("exportFormat").and_then(|v| v.as_str()) {
+        if fmt.eq_ignore_ascii_case("webm") {
+            opts.format = "webm".into();
+        } else if fmt.eq_ignore_ascii_case("mp4") {
+            opts.format = "mp4".into();
+        }
+    }
+    let label = match preset.as_str() {
+        "timeline" | "" => "timeline".to_string(),
+        other => other.to_string(),
+    };
+    (opts, label)
+}
+
 async fn cmd_video_timeline(
     db: &mut Db,
     events: &mut Vec<EventItem>,
@@ -468,7 +541,7 @@ async fn cmd_video_timeline(
     if segs.len() > 12 {
         return Err(CmdError::validation("Timeline limitée à 12 segments."));
     }
-    let mut clips: Vec<(std::path::PathBuf, f64, f64)> = Vec::new();
+    let mut clips: Vec<crate::media::VideoClip> = Vec::new();
     let mut first: Option<Asset> = None;
     for seg in &segs {
         let id = get_s(seg, "assetId");
@@ -489,10 +562,42 @@ async fn cmd_video_timeline(
                 "Chaque segment doit avoir une fin après son début.",
             ));
         }
+        let speed = seg
+            .get("speed")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0)
+            .clamp(0.25, 4.0);
+        let mut clip =
+            crate::media::VideoClip::plain(std::path::PathBuf::from(&source.path), start, end);
+        clip.speed = speed;
+        clip.reverse = seg
+            .get("reverse")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        clip.zoom_from = seg
+            .get("zoomFrom")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0)
+            .clamp(1.0, 4.0);
+        clip.zoom_to = seg
+            .get("zoomTo")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(clip.zoom_from)
+            .clamp(1.0, 4.0);
+        clip.pan_x = seg
+            .get("panX")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0);
+        clip.pan_y = seg
+            .get("panY")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0);
         if first.is_none() {
             first = Some(source.clone());
         }
-        clips.push((std::path::PathBuf::from(&source.path), start, end));
+        clips.push(clip);
     }
     let source = first.unwrap();
     let transition = input
@@ -503,8 +608,8 @@ async fn cmd_video_timeline(
         .get("transitionS")
         .and_then(|v| v.as_f64())
         .unwrap_or(0.5);
-    let mut tracks: Vec<crate::media::AudioTrack> = Vec::new();
     let ws = crate::sandbox::workspace_dir(data_dir);
+    let mut tracks: Vec<crate::media::AudioTrack> = Vec::new();
     if let Some(arr) = input.get("audioTracks").and_then(|v| v.as_array()) {
         for a in arr.iter().take(8) {
             let rel = a.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -529,6 +634,7 @@ async fn cmd_video_timeline(
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0)
                     .clamp(0.0, 60.0),
+                duck: a.get("duck").and_then(|v| v.as_bool()).unwrap_or(false),
             });
         }
     }
@@ -542,6 +648,7 @@ async fn cmd_video_timeline(
                         volume: 1.0,
                         fade_in_s: 0.0,
                         fade_out_s: 0.0,
+                        duck: false,
                     });
                 }
             }
@@ -560,27 +667,289 @@ async fn cmd_video_timeline(
                 volume: 1.0,
                 fade_in_s: 0.0,
                 fade_out_s: 0.0,
+                duck: false,
             });
         }
     }
+    let mut overlays: Vec<crate::media::TextOverlay> = Vec::new();
+    if let Some(arr) = input.get("textOverlays").and_then(|v| v.as_array()) {
+        for ov in arr.iter().take(8) {
+            let text = ov.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if text.is_empty() {
+                continue;
+            }
+            overlays.push(crate::media::TextOverlay {
+                text: crate::sandbox::truncate_chars(text, 240),
+                position: ov
+                    .get("position")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bottom")
+                    .to_string(),
+                font_size: ov
+                    .get("fontSize")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(42)
+                    .clamp(10, 160) as u32,
+                start_s: ov
+                    .get("startS")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    .max(0.0),
+                end_s: ov
+                    .get("endS")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    .max(0.0),
+            });
+        }
+    }
+    let logo = input
+        .get("overlayImage")
+        .and_then(|v| v.as_object())
+        .and_then(|o| o.get("path").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|rel| -> Result<crate::media::OverlayImage, CmdError> {
+            let path = crate::sandbox::safe_join(&ws, rel).map_err(CmdError::validation)?;
+            Ok(crate::media::OverlayImage {
+                path,
+                height: input
+                    .get("overlayImage")
+                    .and_then(|v| v.get("height"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(64)
+                    .clamp(16, 512) as u32,
+                position: input
+                    .get("overlayImage")
+                    .and_then(|v| v.get("position"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("bottom-right")
+                    .to_string(),
+            })
+        })
+        .transpose()?;
+    let (export, preset_label) = parse_export_options(input);
     let src_path = std::path::PathBuf::from(&source.path);
     let stem = src_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("video");
-    let out = src_path.with_file_name(format!("{stem}-timeline-{}.mp4", now_ms()));
-    crate::media::compose_timeline_tracks(&clips, transition, transition_s, &tracks, &out)
-        .await
-        .map_err(CmdError::validation)?;
+    let ext = if export.format == "webm" {
+        "webm"
+    } else {
+        "mp4"
+    };
+    let out = src_path.with_file_name(format!(
+        "{stem}-timeline-{}-{}.{ext}",
+        preset_label.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', ""),
+        now_ms()
+    ));
+    crate::media::compose_timeline_advanced(
+        &clips,
+        transition,
+        transition_s,
+        &tracks,
+        &overlays,
+        logo.as_ref(),
+        &out,
+        &export,
+    )
+    .await
+    .map_err(CmdError::validation)?;
     let duration = crate::media::probe_duration_ms(&out);
     let prompt = format!(
-        "Montage timeline ({} segments, transition {}) — {}",
+        "Montage timeline ({} segments, transition {}, export {}) — {}",
         clips.len(),
         transition,
+        if preset_label == "timeline" {
+            format!("{}x{}", export.width, export.height)
+        } else {
+            preset_label.clone()
+        },
         source.prompt
     );
     let asset = derived_asset(db, events, &source, "video", &out, prompt, duration);
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+fn cmd_timeline_save(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let name = get_s(input, "name").trim().to_string();
+    let name = if name.is_empty() {
+        "Montage sans titre".to_string()
+    } else {
+        crate::sandbox::truncate_chars(&name, 80)
+    };
+    let mut data = input.get("data").cloned().unwrap_or_else(|| json!({}));
+    if !data.is_object() {
+        return Err(CmdError::validation("Données de timeline invalides."));
+    }
+    if serde_json::to_string(&data).map(|s| s.len()).unwrap_or(0) > 400_000 {
+        return Err(CmdError::validation("Projet de timeline trop volumineux."));
+    }
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("name".into(), json!(name));
+    }
+    let id_in = get_s(input, "id");
+    let now = now_ms();
+    let item = if !id_in.is_empty() {
+        if let Some(existing) = db.timeline_projects.iter_mut().find(|p| p.id == id_in) {
+            existing.name = name;
+            existing.data = data;
+            existing.updated_at = now;
+            existing.clone()
+        } else {
+            let item = TimelineProject {
+                id: id_in,
+                name,
+                data,
+                created_at: now,
+                updated_at: now,
+            };
+            db.timeline_projects.push(item.clone());
+            item
+        }
+    } else {
+        let item = TimelineProject {
+            id: new_id("tl_", 12),
+            name,
+            data,
+            created_at: now,
+            updated_at: now,
+        };
+        db.timeline_projects.push(item.clone());
+        item
+    };
+    if db.timeline_projects.len() > 100 {
+        db.timeline_projects
+            .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        db.timeline_projects.truncate(100);
+    }
+    let v = serde_json::to_value(&item).unwrap_or(json!({}));
+    emit(db, events, "timeline", v.clone());
+    Ok(json!({"item": v}))
+}
+
+fn cmd_timeline_delete(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let before = db.timeline_projects.len();
+    db.timeline_projects.retain(|p| p.id != id);
+    let deleted = before != db.timeline_projects.len();
+    if deleted {
+        emit(db, events, "timeline", json!({"deletedId": id}));
+    }
+    Ok(json!({"deleted": deleted}))
+}
+
+fn cmd_timeline_duplicate(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let Some(src) = db.timeline_projects.iter().find(|p| p.id == id).cloned() else {
+        return Err(CmdError::not_found("Projet de timeline introuvable."));
+    };
+    let now = now_ms();
+    let name = crate::sandbox::truncate_chars(&format!("Copie de {}", src.name), 80);
+    let mut data = src.data;
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("name".into(), json!(name));
+    }
+    let item = TimelineProject {
+        id: new_id("tl_", 12),
+        name,
+        data,
+        created_at: now,
+        updated_at: now,
+    };
+    db.timeline_projects.push(item.clone());
+    let v = serde_json::to_value(&item).unwrap_or(json!({}));
+    emit(db, events, "timeline", v.clone());
+    Ok(json!({"item": v}))
+}
+
+async fn cmd_video_batch_export(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+    _data_dir: &Path,
+) -> Result<Value, CmdError> {
+    let ids: Vec<String> = input
+        .get("assetIds")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .take(20)
+                .collect()
+        })
+        .unwrap_or_default();
+    let sources: Vec<Asset> = db
+        .assets
+        .iter()
+        .filter(|a| ids.contains(&a.id) && a.kind == "video" && !a.missing)
+        .cloned()
+        .collect();
+    if sources.is_empty() {
+        return Err(CmdError::validation(
+            "Sélectionnez au moins une vidéo valide.",
+        ));
+    }
+    let (export, preset_label) = parse_export_options(input);
+    let ext = if export.format == "webm" {
+        "webm"
+    } else {
+        "mp4"
+    };
+    let mut assets: Vec<Value> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    for (i, source) in sources.iter().enumerate() {
+        let src = std::path::PathBuf::from(&source.path);
+        let stem: String = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(40)
+            .collect();
+        let stem = if stem.is_empty() {
+            "video".to_string()
+        } else {
+            stem
+        };
+        let out = src.with_file_name(format!(
+            "{stem}-export-{}-{}-{i}.{ext}",
+            preset_label.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', ""),
+            now_ms()
+        ));
+        match crate::media::export_video(&src, &out, &export).await {
+            Ok(()) => {
+                let duration = crate::media::probe_duration_ms(&out);
+                let prompt = format!(
+                    "Export vidéo {} ({}x{}) — {}",
+                    preset_label, export.width, export.height, source.prompt
+                );
+                let asset = derived_asset(db, events, source, "video", &out, prompt, duration);
+                assets.push(serde_json::to_value(&asset).unwrap_or(json!({})));
+            }
+            Err(e) => failed.push(json!({"assetId": source.id, "error": e})),
+        }
+    }
+    Ok(json!({
+        "assets": assets,
+        "failed": failed,
+        "processed": sources.len(),
+        "preset": preset_label
+    }))
 }
 
 async fn cmd_video_subtitles_apply(
@@ -963,6 +1332,8 @@ async fn cmd_video_replace_audio(
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
 }
 
+/// Extracts a temporary WAV, transcribes it with whisper.cpp to SRT, and writes the `.srt`
+/// sidecar next to the source video. Temporary files are always removed.
 /// Extracts a temporary WAV, transcribes it with whisper.cpp to SRT, and writes the `.srt`
 /// sidecar next to the source video. Temporary files are always removed.
 async fn generate_srt_sidecar(
@@ -1661,6 +2032,19 @@ async fn run(
         "video.batchProcess" => {
             cmd_video_batch_process(db, events, input, &state.paths.data_dir).await
         }
+        "video.batchExport" => {
+            cmd_video_batch_export(db, events, input, &state.paths.data_dir).await
+        }
+        "timeline.list" => {
+            let mut items: Vec<TimelineProject> = db.timeline_projects.clone();
+            items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            Ok(
+                json!({"items": items.iter().map(|p| serde_json::to_value(p).unwrap_or(json!({}))).collect::<Vec<_>>()}),
+            )
+        }
+        "timeline.save" => cmd_timeline_save(db, events, input),
+        "timeline.delete" => cmd_timeline_delete(db, events, input),
+        "timeline.duplicate" => cmd_timeline_duplicate(db, events, input),
         "asset.provenance" => cmd_asset_provenance(db, input),
 
         // ------------------------------------------------------------ api

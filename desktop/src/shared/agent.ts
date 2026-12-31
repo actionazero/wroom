@@ -52,6 +52,36 @@ export interface RoutingStatus {
   providers: RoutingProviderStatus[];
 }
 
+export interface RagStatus {
+  total: number;
+  workspace: number;
+  library: number;
+  embeddingModel: string;
+  lastIndexedAt: number;
+  lastIndexed?: Record<string, unknown> | null;
+  autoIndex: boolean;
+  autoContext: boolean;
+}
+
+export interface RagSourceHit {
+  kind: string;
+  ref: string;
+  title?: string;
+  snippet?: string;
+  score?: number;
+  semantic?: boolean;
+}
+
+export interface RunSummary {
+  steps: number;
+  toolDurationMs: number;
+  elapsedMs: number;
+  failures: number;
+  tokens: number;
+  costUsd: number;
+  model: string;
+}
+
 export interface AgentRun {
   id: string;
   sessionId: string;
@@ -230,6 +260,7 @@ export interface AgentSettings {
   reasoningEffort: string;
   modelRouting: string;
   ragAutoContext: boolean;
+  ragAutoIndex: boolean;
   autoResumeInterrupted: boolean;
   pricingOverrides: string;
   autoBackup: boolean;

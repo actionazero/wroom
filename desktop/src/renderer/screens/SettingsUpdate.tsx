@@ -18,25 +18,30 @@ interface UpdateUiStatus {
   available: boolean;
   installable: boolean;
   download: { state: string; received: number; total: number; error: string | null; path?: string | null };
-  config?: { manifestUrl: string; hasToken: boolean };
+  config?: { manifestUrl: string; hasToken: boolean; publicKey?: string; hasPublicKey?: boolean };
+  signatureVerified?: boolean;
+  justUpdated?: { from: string; to: string; restartRequired?: boolean } | null;
+  rollback?: { ok: boolean; version?: string | null; reason?: string | null };
 }
 
 export function UpdateCard() {
   const [status, setStatus] = useState<UpdateUiStatus | null>(null);
-  const [config, setConfig] = useState<{ manifestUrl: string; hasToken: boolean }>({ manifestUrl: "", hasToken: false });
+  const [config, setConfig] = useState<{ manifestUrl: string; hasToken: boolean; publicKey?: string; hasPublicKey?: boolean }>({ manifestUrl: "", hasToken: false });
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
+  const [publicKey, setPublicKey] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       const [s, c] = await Promise.all([
         call<UpdateUiStatus>("update.status", {}, { quiet: true }),
-        call<{ manifestUrl: string; hasToken: boolean }>("update.config", {}, { quiet: true }),
+        call<{ manifestUrl: string; hasToken: boolean; publicKey?: string; hasPublicKey?: boolean }>("update.config", {}, { quiet: true }),
       ]);
       setStatus(s);
       setConfig(c);
       setUrl((cur) => cur || c.manifestUrl || "");
+      setPublicKey((cur) => cur || c.publicKey || "");
     } catch {
       // ignore
     }
@@ -61,12 +66,14 @@ export function UpdateCard() {
 
   const saveConfig = () => run(
     "save",
-    () => call("update.saveConfig", { manifestUrl: url.trim(), token: token.trim() }),
+    () => call("update.saveConfig", { manifestUrl: url.trim(), token: token.trim(), publicKey: publicKey.trim() }),
     t("Configuration de mise à jour enregistrée"),
   );
   const check = () => run("check", () => call("update.check", {}), t("Vérification terminée"));
   const download = () => run("download", () => call("update.download", {}), t("Mise à jour téléchargée"));
   const install = () => run("install", () => call("update.install", {}), t("Mise à jour installée — redémarrez Wroom"));
+  const rollback = () => run("rollback", () => call("update.rollback", {}), t("Retour arrière effectué — redémarrez Wroom"));
+  const dismissUpdated = () => run("dismiss", () => call("update.dismissJustUpdated", {}), t("Notification masquée"));
   const openPage = () => run("open", () => call("update.openPage", {}), t("Page de publication ouverte"));
 
   if (!status) return null;
@@ -91,7 +98,16 @@ export function UpdateCard() {
           <Field label={t("Jeton GitHub (optionnel, dépôt privé)")} htmlFor="upd-token" hint={config.hasToken ? t("Un jeton est enregistré dans le trousseau (laisser vide pour conserver).") : t("Stocké dans le trousseau système.")}>
             <TextInput id="upd-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="ghp_…" autoComplete="off" />
           </Field>
+          <Field label={t("Clé publique Ed25519 de signature (64 caractères hex, optionnel)")} htmlFor="upd-pubkey" hint={config.hasPublicKey ? t("Clé épinglée : les manifestes non signés ou mal signés sont refusés.") : t("Laissez vide pour accepter les manifestes non signés. Collez UPDATE_PUBLIC_KEY.txt généré localement pour exiger la signature.")}>
+            <TextInput id="upd-pubkey" value={publicKey} onChange={(e) => setPublicKey(e.target.value)} placeholder="64 caractères hexadécimaux" className="font-mono text-xs" />
+          </Field>
         </div>
+        {status.justUpdated && (
+          <div className="flex flex-wrap items-center gap-2 rounded-[12px] bg-ok-soft px-3 py-2 text-sm text-ok-ink">
+            <span className="min-w-0 flex-1">{t("Mise à jour installée ({to}) — redémarrez Wroom pour l'utiliser.", { to: status.justUpdated.to })}</span>
+            <Button size="sm" variant="ghost" onClick={() => void dismissUpdated()}>{t("Masquer")}</Button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="secondary" icon={<Save className="size-3.5" />} loading={busy === "save"} onClick={() => void saveConfig()}>{t("Enregistrer la configuration")}</Button>
           <Button size="sm" icon={<RefreshCw className="size-3.5" />} loading={busy === "check"} onClick={() => void check()}>{t("Vérifier maintenant")}</Button>
@@ -101,6 +117,9 @@ export function UpdateCard() {
           {status.download?.path && status.installable && (
             <Button size="sm" variant="primary" loading={busy === "install"} onClick={() => void install()}>{t("Installer et redémarrer")}</Button>
           )}
+          {status.rollback?.ok && (
+            <Button size="sm" variant="secondary" loading={busy === "rollback"} onClick={() => void rollback()}>{t("Revenir à {version}", { version: status.rollback.version || "?" })}</Button>
+          )}
           {status.latest?.page && (
             <Button size="sm" variant="ghost" icon={<ExternalLink className="size-3.5" />} loading={busy === "open"} onClick={() => void openPage()}>{t("Page de publication")}</Button>
           )}
@@ -108,7 +127,10 @@ export function UpdateCard() {
         {status.error && <p className="text-sm text-danger-ink" role="alert">{status.error}</p>}
         {status.latest?.version && (
           <div className="rounded-[12px] bg-ink/5 p-3 text-sm text-ink-2">
-            <div className="font-medium text-ink">{t("Dernière version")} : {status.latest.version} {status.available ? t("(disponible)") : t("(à jour)")}</div>
+            <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
+              <span>{t("Dernière version")} : {status.latest.version} {status.available ? t("(disponible)") : t("(à jour)")}</span>
+              {config.hasPublicKey && <Pill tone={status.signatureVerified ? "ok" : "attention"}>{status.signatureVerified ? t("Signature vérifiée") : t("Signature non vérifiée")}</Pill>}
+            </div>
             {notes && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-ink-2">{notes.slice(0, 1500)}</pre>}
             {status.download?.path && <p className="mt-1 break-all font-mono text-xs text-ink-3">{status.download.path}</p>}
           </div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Volume2, XCircle } from "lucide-react";
-import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, RoutingStatus, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
+import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, RagStatus, RoutingStatus, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
 import { pushToast, useUi } from "../lib/store";
@@ -384,6 +384,7 @@ function SkillDialog({ open, onClose, onSaved }: { open: boolean; onClose: () =>
           <select id="skill-lang" value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })} className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink">
             <option value="bash">bash</option>
             <option value="python">python</option>
+            <option value="procedure">{t("Procédure (contexte agent, non exécutée)")}</option>
           </select>
         </Field>
         <Field label={t("Code (l'entrée est dans SKILL_INPUT)")} htmlFor="skill-code">
@@ -467,11 +468,36 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   const recordingRef = useRef(false);
   const [draft, setDraft] = useState<AgentSettings | null>(settings);
   const [routing, setRouting] = useState<RoutingStatus | null>(null);
+  const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
+  const [usage, setUsage] = useState<{ total?: { count?: number; totalTokens?: number; costUsd?: number }; byModel?: { model?: string; count?: number; totalTokens?: number; costUsd?: number }[] } | null>(null);
+  const [busyRag, setBusyRag] = useState(false);
   const [saving, setSaving] = useState(false);
   const loadRouting = useCallback(async () => {
-    const r = await call<RoutingStatus>("agent.routingStatus", {}, { quiet: true }).catch(() => null);
+    const [r, rag, u] = await Promise.all([
+      call<RoutingStatus>("agent.routingStatus", {}, { quiet: true }).catch(() => null),
+      call<RagStatus>("agent.ragStatus", {}, { quiet: true }).catch(() => null),
+      call<{ total?: { count?: number; totalTokens?: number; costUsd?: number }; byModel?: { model?: string; count?: number; totalTokens?: number; costUsd?: number }[] }>("usage.summary", { days: 30 }, { quiet: true }).catch(() => null),
+    ]);
     setRouting(r);
+    setRagStatus(rag);
+    setUsage(u);
   }, []);
+  const indexRag = async () => {
+    setBusyRag(true);
+    try {
+      const r = await call<{ indexed?: number; removed?: number; pending?: number; total?: number; embedded?: boolean }>("agent.ragIndex", { maxChunks: 120 });
+      pushToast({
+        tone: r.embedded || (r.indexed ?? 0) === 0 ? "ok" : "attention",
+        title: t("Index vectoriel : {indexed} nouveau(x), {total} total", { indexed: r.indexed ?? 0, total: r.total ?? 0 }),
+        body: (r.pending ?? 0) > 0 ? t("{count} chunk(s) en attente (relancez l'indexation).", { count: r.pending ?? 0 }) : undefined,
+      }, 5000);
+      await loadRouting();
+    } catch {
+      /* toast */
+    } finally {
+      setBusyRag(false);
+    }
+  };
   useEffect(() => {
     void loadRouting();
   }, [loadRouting, providers.length, settings?.modelRouting]);
@@ -1256,6 +1282,50 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
               </div>
               <Switch label={t("Reprise automatique des exécutions interrompues")} checked={draft.autoResumeInterrupted ?? true} onChange={(v) => setDraft({ ...draft, autoResumeInterrupted: v })} />
             </div>
+            <div className="flex items-end gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-medium text-ink">{t("Index vectoriel automatique")}</div>
+                <div className="text-xs text-ink-2">{t("Met à jour l'index sémantique du workspace et de la bibliothèque toutes les 10 minutes avec le modèle d'embeddings Ollama configuré.")}</div>
+              </div>
+              <Switch label={t("Index vectoriel automatique")} checked={draft.ragAutoIndex ?? true} onChange={(v) => setDraft({ ...draft, ragAutoIndex: v })} />
+            </div>
+            {ragStatus && (
+              <div className="rounded-[12px] border border-line/70 bg-surface/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-ink-2">{t("Index vectoriel local (RAG)")}</div>
+                  <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} loading={busyRag} onClick={() => void indexRag()}>{t("Indexer maintenant")}</Button>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2">
+                  <span>{t("{count} vecteur(s)", { count: ragStatus.total })}</span>
+                  <span>· {t("workspace :")} {ragStatus.workspace}</span>
+                  <span>· {t("bibliothèque :")} {ragStatus.library}</span>
+                  <span>· {t("modèle :")} <span className="font-mono text-ink">{ragStatus.embeddingModel}</span></span>
+                  {ragStatus.lastIndexedAt > 0 && <span>· {t("dernier index :")} {new Date(ragStatus.lastIndexedAt).toLocaleString()}</span>}
+                </div>
+              </div>
+            )}
+            {usage && (usage.byModel?.length ?? 0) > 0 && (
+              <div className="rounded-[12px] border border-line/70 bg-surface/50 p-3">
+                <div className="text-xs font-medium text-ink-2">{t("Benchmark local des modèles (30 derniers jours)")}</div>
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-ink-3">
+                      <tr><th className="pb-1 font-medium">{t("Modèle")}</th><th className="pb-1 text-right font-medium">{t("Exécutions")}</th><th className="pb-1 text-right font-medium">{t("Tokens")}</th><th className="pb-1 text-right font-medium">{t("Coût (USD)")}</th></tr>
+                    </thead>
+                    <tbody>
+                      {[...(usage.byModel ?? [])].sort((a, b) => (b.totalTokens ?? 0) - (a.totalTokens ?? 0)).slice(0, 8).map((m) => (
+                        <tr key={m.model ?? "?"} className="border-t border-line/50">
+                          <td className="py-1 pr-2 font-mono text-[11px] text-ink">{m.model || "—"}</td>
+                          <td className="py-1 text-right font-mono text-ink-2">{m.count ?? 0}</td>
+                          <td className="py-1 text-right font-mono text-ink-2">{m.totalTokens ?? 0}</td>
+                          <td className="py-1 text-right font-mono text-ink-2">{Number(m.costUsd ?? 0).toFixed(4)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
             <Field label={t("Domaines bloqués (séparés par des virgules)")} htmlFor="set-blocked">
               <TextInput id="set-blocked" value={draft.blockedDomains} onChange={(e) => setDraft({ ...draft, blockedDomains: e.target.value })} placeholder="exemple.com, banque.fr" />
             </Field>

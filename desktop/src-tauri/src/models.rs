@@ -413,6 +413,18 @@ pub struct Asset {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct TimelineProject {
+    pub id: String,
+    pub name: String,
+    /// Free-form timeline document: segments, transition, audio tracks, overlays, export preset.
+    #[serde(default)]
+    pub data: Value,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct CollectionRec {
     pub id: String,
     pub name: String,
@@ -738,6 +750,8 @@ pub struct Db {
     pub refs: Vec<ReferenceRec>,
     #[serde(default)]
     pub chains: Vec<ExtendChain>,
+    #[serde(default)]
+    pub timeline_projects: Vec<TimelineProject>,
     #[serde(default)]
     pub employees: Vec<EmployeeRec>,
     #[serde(default)]

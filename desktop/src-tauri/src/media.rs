@@ -415,6 +415,119 @@ pub struct AudioTrack {
     pub volume: f64,
     pub fade_in_s: f64,
     pub fade_out_s: f64,
+    /// When true, this track is compressed (ducked) under non-ducked voice tracks.
+    pub duck: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct VideoClip {
+    pub path: std::path::PathBuf,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub speed: f64,
+    pub reverse: bool,
+    pub zoom_from: f64,
+    pub zoom_to: f64,
+    pub pan_x: f64,
+    pub pan_y: f64,
+}
+
+impl VideoClip {
+    pub fn plain(path: std::path::PathBuf, start_s: f64, end_s: f64) -> Self {
+        VideoClip {
+            path,
+            start_s,
+            end_s,
+            speed: 1.0,
+            reverse: false,
+            zoom_from: 1.0,
+            zoom_to: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+        }
+    }
+
+    pub fn effective_duration(&self) -> f64 {
+        ((self.end_s - self.start_s) / self.speed.clamp(0.25, 4.0)).max(0.1)
+    }
+
+    pub fn has_motion(&self) -> bool {
+        (self.zoom_from - 1.0).abs() > 1e-3
+            || (self.zoom_to - 1.0).abs() > 1e-3
+            || self.pan_x.abs() > 1e-3
+            || self.pan_y.abs() > 1e-3
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextOverlay {
+    pub text: String,
+    pub position: String,
+    pub font_size: u32,
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct OverlayImage {
+    pub path: std::path::PathBuf,
+    pub height: u32,
+    pub position: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExportOptions {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub crf: u32,
+    /// "mp4" or "webm".
+    pub format: String,
+    pub audio_bitrate_kbps: u32,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        ExportOptions {
+            width: 1280,
+            height: 720,
+            fps: 24,
+            crf: 23,
+            format: "mp4".into(),
+            audio_bitrate_kbps: 160,
+        }
+    }
+}
+
+fn overlay_xy(position: &str, margin: i32) -> (String, String) {
+    match position {
+        "top-left" => (format!("{margin}"), format!("{margin}")),
+        "top-right" => (format!("W-w-{margin}"), format!("{margin}")),
+        "bottom-left" => (format!("{margin}"), format!("H-h-{margin}")),
+        "center" => ("(W-w)/2".into(), "(H-h)/2".into()),
+        "top" => ("(W-w)/2".into(), format!("{margin}")),
+        "bottom" => ("(W-w)/2".into(), format!("H-h-{margin}")),
+        _ => (format!("W-w-{margin}"), format!("H-h-{margin}")),
+    }
+}
+
+fn drawtext_xy(position: &str, margin: i32) -> (String, String) {
+    match position {
+        "top-left" => (format!("{margin}"), format!("{margin}")),
+        "top-right" => (format!("w-tw-{margin}"), format!("{margin}")),
+        "bottom-left" => (format!("{margin}"), format!("h-th-{margin}")),
+        "center" => ("(w-text_w)/2".into(), "(h-text_h)/2".into()),
+        "top" => ("(w-text_w)/2".into(), format!("{margin}")),
+        "bottom" => ("(w-text_w)/2".into(), format!("h-th-{margin}")),
+        _ => (format!("w-tw-{margin}"), format!("h-th-{margin}")),
+    }
+}
+
+fn escape_filter_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
 }
 
 pub async fn compose_timeline(
@@ -431,6 +544,7 @@ pub async fn compose_timeline(
             volume: 1.0,
             fade_in_s: 0.0,
             fade_out_s: 0.0,
+            duck: false,
         })
         .collect();
     compose_timeline_tracks(clips, transition, transition_s, &tracks, output).await
@@ -443,18 +557,52 @@ pub async fn compose_timeline_tracks(
     audios: &[AudioTrack],
     output: &Path,
 ) -> Result<(), String> {
+    let advanced: Vec<VideoClip> = clips
+        .iter()
+        .map(|(p, s, e)| VideoClip::plain(p.clone(), *s, *e))
+        .collect();
+    compose_timeline_advanced(
+        &advanced,
+        transition,
+        transition_s,
+        audios,
+        &[],
+        None,
+        output,
+        &ExportOptions::default(),
+    )
+    .await
+}
+
+/// Full non-destructive timeline renderer: per-clip speed, reverse, Ken Burns zoom/pan, text
+/// overlays, logo watermark, audio tracks with optional ducking under voice tracks, and export
+/// presets (resolution, fps, codec/format, quality).
+#[allow(clippy::too_many_arguments)]
+pub async fn compose_timeline_advanced(
+    clips: &[VideoClip],
+    transition: &str,
+    transition_s: f64,
+    audios: &[AudioTrack],
+    overlays: &[TextOverlay],
+    logo: Option<&OverlayImage>,
+    output: &Path,
+    export: &ExportOptions,
+) -> Result<(), String> {
     if clips.is_empty() {
         return Err("Aucun segment dans la timeline.".into());
     }
     if clips.len() > 12 {
         return Err("Timeline limitée à 12 segments.".into());
     }
-    for (path, start, end) in clips {
-        if !path.is_file() {
-            return Err(format!("Segment introuvable : {}", path.display()));
+    for c in clips {
+        if !c.path.is_file() {
+            return Err(format!("Segment introuvable : {}", c.path.display()));
         }
-        if !(end > start) {
+        if !(c.end_s > c.start_s) {
             return Err("Chaque segment doit avoir une fin après son début.".into());
+        }
+        if !(0.25..=4.0).contains(&c.speed) {
+            return Err("Vitesse de segment hors limites (0,25× à 4×).".into());
         }
     }
     if let Some(parent) = output.parent() {
@@ -466,24 +614,49 @@ pub async fn compose_timeline_tracks(
         | "slideup" | "slidedown" => transition,
         _ => "fade",
     };
+    let w = export.width.clamp(64, 4096);
+    let h = export.height.clamp(64, 4096);
+    let fps = export.fps.clamp(1, 60);
+    let crf = export.crf.clamp(10, 51);
+    let format = if export.format.eq_ignore_ascii_case("webm") {
+        "webm"
+    } else {
+        "mp4"
+    };
     let mut args: Vec<String> = Vec::new();
     let mut durations = Vec::new();
-    for (path, start, end) in clips {
-        let s = start.max(0.0);
-        let dur = (end - s).max(0.1);
-        durations.push(dur);
+    for c in clips {
+        let s = c.start_s.max(0.0);
+        let raw_dur = (c.end_s - s).max(0.1);
+        durations.push(c.effective_duration());
         args.extend([
             "-ss".into(),
             format!("{s:.3}"),
             "-t".into(),
-            format!("{dur:.3}"),
+            format!("{raw_dur:.3}"),
             "-i".into(),
-            path.to_string_lossy().to_string(),
+            c.path.to_string_lossy().to_string(),
         ]);
     }
+    let logo_index = if let Some(l) = logo {
+        if !l.path.is_file() {
+            return Err(format!("Logo introuvable : {}", l.path.display()));
+        }
+        let idx = clips.len();
+        args.extend([
+            "-loop".into(),
+            "1".into(),
+            "-i".into(),
+            l.path.to_string_lossy().to_string(),
+        ]);
+        Some(idx)
+    } else {
+        None
+    };
     if audios.len() > 8 {
         return Err("Maximum 8 pistes audio dans la timeline.".into());
     }
+    let audio_base = clips.len() + usize::from(logo_index.is_some());
     let mut audio_indices = Vec::new();
     for (j, a) in audios.iter().enumerate() {
         if !a.path.is_file() {
@@ -492,22 +665,41 @@ pub async fn compose_timeline_tracks(
                 j + 1
             ));
         }
-        let idx = clips.len() + j;
+        let idx = audio_base + j;
         args.extend(["-i".into(), a.path.to_string_lossy().to_string()]);
         audio_indices.push(idx);
     }
+
     let mut filter = String::new();
-    for i in 0..clips.len() {
-        filter.push_str(&format!(
-            "[{i}:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS[v{i}];"
-        ));
+    for (i, c) in clips.iter().enumerate() {
+        let mut chain = format!(
+            "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},setpts=PTS-STARTPTS"
+        );
+        if c.reverse {
+            chain.push_str(",reverse,setpts=PTS-STARTPTS");
+        }
+        if (c.speed - 1.0).abs() > 1e-3 {
+            chain.push_str(&format!(",setpts=PTS/{:.5}", c.speed));
+        }
+        if c.has_motion() {
+            let zf = c.zoom_from.clamp(1.0, 4.0);
+            let zt = c.zoom_to.clamp(1.0, 4.0);
+            let panx = c.pan_x.clamp(-1.0, 1.0);
+            let pany = c.pan_y.clamp(-1.0, 1.0);
+            let frames = (c.effective_duration() * fps as f64).round().max(1.0) as i64;
+            chain.push_str(&format!(
+                ",zoompan=z='{zf:.4}+({zt:.4}-{zf:.4})*on/{frames}':x='(iw-iw/zoom)*0.5*(1+({panx:.3}))':y='(ih-ih/zoom)*0.5*(1+({pany:.3}))':d=1:s={w}x{h}:fps={fps}"
+            ));
+        }
+        chain.push_str(&format!("[v{i}];"));
+        filter.push_str(&chain);
     }
     if clips.len() == 1 || transition == "cut" {
         if clips.len() == 1 {
-            filter.push_str("[v0]null[vout]");
+            filter.push_str("[v0]null[vbase]");
         } else {
             let ins: String = (0..clips.len()).map(|i| format!("[v{i}]")).collect();
-            filter.push_str(&format!("{ins}concat=n={}:v=1:a=0[vout]", clips.len()));
+            filter.push_str(&format!("{ins}concat=n={}:v=1:a=0[vbase]", clips.len()));
         }
     } else {
         let mut cur = "v0".to_string();
@@ -521,13 +713,51 @@ pub async fn compose_timeline_tracks(
             acc = off + durations[i];
             cur = out;
         }
-        filter.push_str(&format!("[{cur}]null[vout]"));
+        filter.push_str(&format!("[{cur}]null[vbase]"));
+    }
+    let mut vcur = "vbase".to_string();
+    if let (Some(idx), Some(l)) = (logo_index, logo) {
+        filter.push(';');
+        let lh = l.height.clamp(16, 512);
+        let (x, y) = overlay_xy(&l.position, 24);
+        filter.push_str(&format!(
+            "[{idx}:v]scale=-1:{lh}[logo];[{vcur}][logo]overlay={x}:{y}:shortest=1[vlogo]"
+        ));
+        vcur = "vlogo".to_string();
+    }
+    let mut temp_files: Vec<std::path::PathBuf> = Vec::new();
+    let tmp_dir =
+        std::env::temp_dir().join(format!("wroom-timeline-{}", uuid::Uuid::new_v4().simple()));
+    for (i, ov) in overlays.iter().take(8).enumerate() {
+        let text = ov.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let file = tmp_dir.join(format!("overlay-{i}.txt"));
+        if std::fs::write(&file, text).is_err() {
+            continue;
+        }
+        temp_files.push(file.clone());
+        let size = ov.font_size.clamp(10, 160);
+        let margin = 32;
+        let (x, y) = drawtext_xy(&ov.position, margin);
+        let start = ov.start_s.max(0.0);
+        let end = if ov.end_s > start {
+            ov.end_s
+        } else {
+            1_000_000.0
+        };
+        filter.push(';');
+        filter.push_str(&format!(
+            "[{vcur}]drawtext=textfile='{}':font='DejaVu Sans':fontcolor=white:fontsize={size}:x={x}:y={y}:box=1:boxcolor=black@0.5:boxborderw=10:enable='between(t,{start:.3},{end:.3})'[vtxt{i}]",
+            escape_filter_path(&file)
+        ));
+        vcur = format!("vtxt{i}");
     }
     let has_audio = !audio_indices.is_empty();
     if has_audio {
-        if !filter.ends_with(';') {
-            filter.push(';');
-        }
+        filter.push(';');
         let total_duration: f64 = match transition {
             "cut" => durations.iter().sum(),
             _ if durations.len() > 1 => {
@@ -535,7 +765,9 @@ pub async fn compose_timeline_tracks(
             }
             _ => durations.iter().sum(),
         };
-        let mut ins = String::new();
+        let mut voice_labels: Vec<String> = Vec::new();
+        let mut music_labels: Vec<String> = Vec::new();
+        let mut pre_labels: Vec<String> = Vec::new();
         for (j, idx) in audio_indices.iter().enumerate() {
             let track = &audios[j];
             let mut af = format!("[{idx}:a]aresample=async=1,asetpts=PTS-STARTPTS");
@@ -553,48 +785,168 @@ pub async fn compose_timeline_tracks(
                 let st = (total_duration - d).max(0.0);
                 af.push_str(&format!(",afade=t=out:st={st:.3}:d={d:.3}"));
             }
-            af.push_str(&format!("[a{j}];"));
+            let label = format!("apre{j}");
+            af.push_str(&format!("[{label}]"));
             filter.push_str(&af);
-            ins.push_str(&format!("[a{j}]"));
+            filter.push(';');
+            pre_labels.push(label.clone());
+            if track.duck {
+                music_labels.push(label);
+            } else {
+                voice_labels.push(label);
+            }
         }
-        if audio_indices.len() == 1 {
-            filter.push_str(&format!("{ins}anull[aout]"));
+        let mix_labels = |labels: &[String], out: &str, filter: &mut String| {
+            if labels.len() == 1 {
+                filter.push_str(&format!("[{}]anull[{out}]", labels[0]));
+            } else {
+                let ins: String = labels.iter().map(|l| format!("[{l}]")).collect();
+                filter.push_str(&format!(
+                    "{ins}amix=inputs={}:duration=longest:normalize=0[{out}]",
+                    labels.len()
+                ));
+            }
+        };
+        if !music_labels.is_empty() && !voice_labels.is_empty() {
+            mix_labels(&voice_labels, "voice_mix", &mut filter);
+            filter.push(';');
+            filter.push_str("[voice_mix]asplit=2[voice_main][voice_sc]");
+            filter.push(';');
+            mix_labels(&music_labels, "music_mix", &mut filter);
+            filter.push(';');
+            filter.push_str("[music_mix][voice_sc]sidechaincompress=threshold=0.03:ratio=10:attack=20:release=500[music_duck]");
+            filter.push(';');
+            filter.push_str(
+                "[music_duck][voice_main]amix=inputs=2:duration=longest:normalize=0[aout]",
+            );
         } else {
-            filter.push_str(&format!(
-                "{ins}amix=inputs={}:duration=longest:normalize=0[aout]",
-                audio_indices.len()
-            ));
+            mix_labels(&pre_labels, "aout", &mut filter);
         }
     }
     args.extend([
         "-filter_complex".into(),
         filter,
         "-map".into(),
-        "[vout]".into(),
+        format!("[{vcur}]"),
     ]);
     if has_audio {
         args.extend([
             "-map".into(),
             "[aout]".into(),
             "-c:a".into(),
-            "aac".into(),
+            if format == "webm" { "libopus" } else { "aac" }.into(),
             "-b:a".into(),
-            "160k".into(),
+            format!("{}k", export.audio_bitrate_kbps.clamp(32, 512)),
             "-shortest".into(),
         ]);
     } else {
         args.push("-an".into());
     }
-    args.extend([
-        "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        "veryfast".into(),
-        "-crf".into(),
-        "23".into(),
-        output.to_string_lossy().to_string(),
-    ]);
-    run_ff(&args, 360).await
+    if format == "webm" {
+        args.extend([
+            "-c:v".into(),
+            "libvpx-vp9".into(),
+            "-b:v".into(),
+            "0".into(),
+            "-crf".into(),
+            crf.to_string(),
+            "-deadline".into(),
+            "good".into(),
+            "-cpu-used".into(),
+            "4".into(),
+            "-row-mt".into(),
+            "1".into(),
+        ]);
+    } else {
+        args.extend([
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-crf".into(),
+            crf.to_string(),
+            "-movflags".into(),
+            "+faststart".into(),
+        ]);
+    }
+    args.push(output.to_string_lossy().to_string());
+    let res = run_ff(&args, 600).await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    res
+}
+
+/// Re-encodes a video with an export preset while keeping its original audio track.
+pub async fn export_video(
+    input: &Path,
+    output: &Path,
+    export: &ExportOptions,
+) -> Result<(), String> {
+    if !input.is_file() {
+        return Err("Vidéo source introuvable.".into());
+    }
+    if let Some(parent) = output.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let w = export.width.clamp(64, 4096);
+    let h = export.height.clamp(64, 4096);
+    let fps = export.fps.clamp(1, 60);
+    let crf = export.crf.clamp(10, 51);
+    let format = if export.format.eq_ignore_ascii_case("webm") {
+        "webm"
+    } else {
+        "mp4"
+    };
+    let vf = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}");
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        input.to_string_lossy().to_string(),
+        "-vf".into(),
+        vf,
+    ];
+    if format == "webm" {
+        args.extend([
+            "-c:v".into(),
+            "libvpx-vp9".into(),
+            "-b:v".into(),
+            "0".into(),
+            "-crf".into(),
+            crf.to_string(),
+            "-deadline".into(),
+            "good".into(),
+            "-cpu-used".into(),
+            "4".into(),
+            "-row-mt".into(),
+            "1".into(),
+            "-c:a".into(),
+            "libopus".into(),
+            "-b:a".into(),
+            format!("{}k", export.audio_bitrate_kbps.clamp(32, 512)),
+        ]);
+    } else {
+        args.extend([
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-crf".into(),
+            crf.to_string(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            format!("{}k", export.audio_bitrate_kbps.clamp(32, 512)),
+            "-movflags".into(),
+            "+faststart".into(),
+        ]);
+    }
+    args.push(output.to_string_lossy().to_string());
+    run_ff(&args, 600).await?;
+    if !output.is_file() {
+        return Err("Export vidéo : fichier de sortie absent.".into());
+    }
+    Ok(())
 }
 
 /// Extracts the audio track of a video into a local file (m4a/aac, wav or mp3).
@@ -1154,6 +1506,136 @@ mod tests {
         assert_eq!((w, h), (400, 200));
         let cached = ensure_image_thumb(&src, &dest, 400).unwrap();
         assert_eq!(cached, bytes);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[tokio::test]
+    async fn advanced_timeline_effects_overlays_and_ducking_render() {
+        if !crate::sandbox::binary_available("ffmpeg") {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!(
+            "wroom-adv-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let video = base.join("v.mp4");
+        let st = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=160x90:d=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&video)
+            .status()
+            .await;
+        if !matches!(st, Ok(s) if s.success()) || !video.is_file() {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let voice = base.join("voice.wav");
+        let music = base.join("music.wav");
+        for (path, freq) in [(&voice, "440"), (&music, "220")] {
+            let ok = tokio::process::Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("sine=frequency={freq}:duration=1.5"),
+                    "-c:a",
+                    "pcm_s16le",
+                ])
+                .arg(path)
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+            assert!(ok);
+        }
+        let logo = base.join("logo.png");
+        let img = image::RgbaImage::from_fn(40, 40, |_, _| image::Rgba([255, 255, 255, 255]));
+        img.save(&logo).unwrap();
+        let mut clip = VideoClip::plain(video, 0.0, 2.0);
+        clip.speed = 2.0;
+        clip.zoom_from = 1.0;
+        clip.zoom_to = 1.3;
+        clip.pan_x = 0.25;
+        let out = base.join("out.mp4");
+        let export = ExportOptions {
+            width: 360,
+            height: 640,
+            fps: 24,
+            crf: 28,
+            format: "mp4".into(),
+            audio_bitrate_kbps: 96,
+        };
+        compose_timeline_advanced(
+            &[clip],
+            "fade",
+            0.5,
+            &[
+                AudioTrack {
+                    path: voice,
+                    volume: 1.0,
+                    fade_in_s: 0.0,
+                    fade_out_s: 0.0,
+                    duck: false,
+                },
+                AudioTrack {
+                    path: music,
+                    volume: 0.4,
+                    fade_in_s: 0.1,
+                    fade_out_s: 0.2,
+                    duck: true,
+                },
+            ],
+            &[TextOverlay {
+                text: "Titre test".into(),
+                position: "top".into(),
+                font_size: 28,
+                start_s: 0.0,
+                end_s: 0.0,
+            }],
+            Some(&OverlayImage {
+                path: logo,
+                height: 32,
+                position: "bottom-right".into(),
+            }),
+            &out,
+            &export,
+        )
+        .await
+        .expect("rendu avancé");
+        assert!(out.is_file());
+        let dims = image::image_dimensions(&out);
+        assert!(dims.is_err()); // video, not image
+                                // Reverse + webm export path on a tiny clip.
+        let mut rev = VideoClip::plain(base.join("v.mp4"), 0.0, 1.0);
+        rev.reverse = true;
+        let webm = base.join("out.webm");
+        let export_webm = ExportOptions {
+            width: 160,
+            height: 90,
+            fps: 12,
+            crf: 40,
+            format: "webm".into(),
+            audio_bitrate_kbps: 64,
+        };
+        compose_timeline_advanced(&[rev], "cut", 0.5, &[], &[], None, &webm, &export_webm)
+            .await
+            .expect("rendu webm inversé");
+        assert!(webm.is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 }
