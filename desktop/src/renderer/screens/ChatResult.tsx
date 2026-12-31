@@ -38,9 +38,24 @@ export function copyText(text: string, title: string) {
 }
 
 /** R85 — continue the job's conversation from the composer (same account, app handle only). */
-export function continueConversation(job: Pick<Job, "conversationId" | "accountId">, alias: string | null, prompt = "") {
+export function continueConversation(
+  job: Pick<Job, "conversationId" | "accountId" | "providerId" | "model">,
+  alias: string | null,
+  prompt = "",
+) {
   if (!job.conversationId || !job.accountId) return;
-  setDraft({ kind: "chat", prompt, chatFiles: [], conversation: { id: job.conversationId, accountId: job.accountId, alias } });
+  setDraft({
+    kind: "chat",
+    prompt,
+    chatFiles: [],
+    conversation: {
+      id: job.conversationId,
+      accountId: job.accountId,
+      alias,
+      providerId: job.providerId ?? null,
+      model: job.model ?? null,
+    },
+  });
   navigate("/studio");
   focusComposer();
 }

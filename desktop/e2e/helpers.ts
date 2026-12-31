@@ -116,6 +116,7 @@ const AGENT_SETTINGS = {
   assistantPersonality: "",
   userLocation: "",
   userPreferences: "",
+  userInterests: "",
   notifyPush: true,
   notifyTelegram: false,
   notifyWhatsapp: false,

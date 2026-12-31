@@ -107,6 +107,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "assistantPersonality": kv_str(store, "assistantPersonality", ""),
         "userLocation": kv_str(store, "userLocation", ""),
         "userPreferences": kv_str(store, "userPreferences", ""),
+        "userInterests": kv_str(store, "userInterests", ""),
         "notifyPush": kv_bool(store, "notifyPush", true),
         "notifyTelegram": kv_bool(store, "notifyTelegram", false),
         "notifyWhatsapp": kv_bool(store, "notifyWhatsapp", false),
@@ -1089,6 +1090,13 @@ Règles :\n\
         sys.push_str(&format!(
             "\nPréférences et mémoire personnelle de l'utilisateur (à respecter) :\n{}\n",
             crate::sandbox::truncate_chars(prefs.trim(), 2000)
+        ));
+    }
+    let interests = kv_str(store, "userInterests", "");
+    if !interests.trim().is_empty() {
+        sys.push_str(&format!(
+            "\nIntérêts et contexte personnel de l'utilisateur :\n{}\n",
+            crate::sandbox::truncate_chars(interests.trim(), 1500)
         ));
     }
     let names: Vec<String> = tools
@@ -6507,6 +6515,9 @@ pub async fn handle_command(
                 }
                 "userPreferences" => {
                     store.kv_set("userPreferences", &crate::sandbox::truncate_chars(sval.trim(), 2000))?;
+                }
+                "userInterests" => {
+                    store.kv_set("userInterests", &crate::sandbox::truncate_chars(sval.trim(), 1500))?;
                 }
                 "reasoningEffort" => {
                     let v = sval.trim().to_lowercase();

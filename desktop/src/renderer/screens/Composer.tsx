@@ -251,12 +251,20 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (!group || !group.models.includes(model)) return null;
     return { providerId, model };
   }, [chatModelChoice, chatModelGroups]);
+  const convChoice = conv?.providerId && conv?.model ? { providerId: conv.providerId, model: conv.model } : null;
+  const effChatChoice = chat || auto ? (convChoice ?? chatChoice) : chatChoice;
   const changeChatModel = (v: string) => {
     setChatModelChoice(v);
     try {
       localStorage.setItem("wroom.chatModel", v);
     } catch {
       /* stockage local indisponible */
+    }
+    const sep = v.indexOf("|||");
+    if (sep >= 0 && conv) {
+      setDraft({
+        conversation: { ...conv, providerId: v.slice(0, sep), model: v.slice(sep + 3) },
+      });
     }
   };
 
@@ -452,8 +460,8 @@ export function Composer({ centered = false }: { centered?: boolean }) {
             accountPref: d.accountPref,
             clientRequestId: uid(),
             conversationId: null,
-            providerId: chatChoice?.providerId,
-            model: chatChoice?.model,
+            providerId: effChatChoice?.providerId,
+            model: effChatChoice?.model,
           });
           pushToast({ tone: "info", title: t("Mode auto : discussion") }, 2500);
         } else {
@@ -485,8 +493,8 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           accountPref: conv ? conv.accountId : d.accountPref,
           clientRequestId: uid(),
           conversationId: conv?.id ?? null,
-          providerId: chatChoice?.providerId,
-          model: chatChoice?.model,
+          providerId: effChatChoice?.providerId,
+          model: effChatChoice?.model,
         });
         setLastSent(sentPrompt);
         setDraft({ prompt: "", chatFiles: [] });
@@ -675,7 +683,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               <ModelSearchSelect
                 label={t("Modèle")}
                 groups={chatModelGroups.map((g) => ({ providerId: g.provider.id, providerLabel: g.provider.label, models: g.models }))}
-                value={chatChoice ? `${chatChoice.providerId}|||${chatChoice.model}` : ""}
+                value={effChatChoice ? `${effChatChoice.providerId}|||${effChatChoice.model}` : ""}
                 onChange={changeChatModel}
                 autoLabel={t("Automatique (local prioritaire)")}
               />

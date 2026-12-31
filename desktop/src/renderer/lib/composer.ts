@@ -22,6 +22,9 @@ export interface DraftConversation {
   id: string;
   accountId: string;
   alias: string | null;
+  /** Fournisseur/modèle utilisés pour cette conversation (mémorisés). */
+  providerId?: string | null;
+  model?: string | null;
 }
 
 export interface Draft {

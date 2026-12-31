@@ -258,6 +258,8 @@ export interface AgentSettings {
   userLocation: string;
   /** Préférences personnelles durables (aliments, budget, style…). */
   userPreferences: string;
+  /** Intérêts et contexte personnel (mémoire). */
+  userInterests: string;
   notifyPush: boolean;
   notifyTelegram: boolean;
   notifyWhatsapp: boolean;
