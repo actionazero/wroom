@@ -1,6 +1,6 @@
 import { publicMuseText } from "@shared/museChoices";
 import type React from "react";
-import { Copy, Eye, ExternalLink, FileText, FolderOpen, IdCard, MessageSquarePlus } from "lucide-react";
+import { Copy, Eye, ExternalLink, FileText, FolderOpen, IdCard, MessageSquarePlus, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { canOpenFile, canPreviewText, splitAnswer, splitLinks } from "@shared/chat";
 import { taskCodeOfTurnRequest } from "@shared/employee/tasks";
@@ -13,7 +13,7 @@ import { act, call } from "../lib/api";
 import { focusComposer, setDraft } from "../lib/composer";
 import { navigate } from "../lib/router";
 import { pushToast, useUi } from "../lib/store";
-import { cx } from "../lib/ui";
+import { cx, uid } from "../lib/ui";
 import { t } from "@shared/i18n";
 
 // Build 2.0 S02c/S03c — a Hỏi đáp answer: the text Muse wrote (verbatim) and the files it returned (R83–R85).
@@ -43,6 +43,22 @@ export function continueConversation(job: Pick<Job, "conversationId" | "accountI
   setDraft({ kind: "chat", prompt, chatFiles: [], conversation: { id: job.conversationId, accountId: job.accountId, alias } });
   navigate("/studio");
   focusComposer();
+}
+
+/** Relance la même question (mêmes pièces jointes, même fournisseur/modèle) dans une nouvelle conversation. */
+export function regenerateChat(job: Pick<Job, "prompt" | "referenceIds" | "accountPref" | "providerId" | "model">) {
+  void act(
+    "chat.create",
+    {
+      prompt: job.prompt,
+      referenceIds: job.referenceIds,
+      accountPref: job.accountPref,
+      clientRequestId: uid(),
+      providerId: job.providerId ?? undefined,
+      model: job.model ?? undefined,
+    },
+    t("Nouvelle réponse en cours…"),
+  );
 }
 
 export function ChatFiles({ assets }: { assets: Asset[] }) {
@@ -272,6 +288,11 @@ export function ChatAnswer({ job, files, alias, compact = false }: { job: Job; f
         {text && (
           <Button size="sm" variant="ghost" icon={<Copy className="size-4" />} onClick={() => copyText(plainText(text), t("Đã chép câu trả lời"))}>
             {t("Chép câu trả lời")}
+          </Button>
+        )}
+        {text && job.kind === "chat" && (
+          <Button size="sm" variant="ghost" icon={<RotateCcw className="size-4" />} onClick={() => regenerateChat(job)}>
+            {t("Tạo lại")}
           </Button>
         )}
       </div>

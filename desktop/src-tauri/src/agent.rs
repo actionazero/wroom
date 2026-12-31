@@ -1314,6 +1314,11 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     if !computer_enabled {
         defs.retain(|d| !d["name"].as_str().unwrap_or("").starts_with("computer_"));
     }
+    // Réduit les schémas d'outils envoyés au modèle quand l'objectif est simple (les outils
+    // essentiels restent toujours là ; un objectif long ou repris d'un checkpoint garde tout).
+    if resume_checkpoint.is_none() {
+        defs = crate::agent_tools::select_tools_for_goal(&defs, &goal);
+    }
     let tool_specs: Vec<Value> = defs.iter().map(crate::agent_llm::tool_to_openai).collect();
     let mut resumed_from_checkpoint = false;
     let mut llm_messages: Vec<Value> = Vec::new();

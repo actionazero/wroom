@@ -1486,6 +1486,257 @@ pub fn execute<'a>(
     })
 }
 
+/// Normalise un texte pour la sélection d'outils : minuscules, accents retirés, ponctuation -> espaces.
+fn fold_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let lc = ch.to_lowercase().next().unwrap_or(ch);
+        let mapped = match lc {
+            'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' | 'ì' => 'i',
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'œ' => 'o',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => ' ',
+        };
+        out.push(mapped);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn has_any(hay: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| hay.contains(w))
+}
+
+/// Sélectionne les outils pertinents pour un objectif donné afin de réduire le prompt (et donc la
+/// latence/coût, surtout avec un modèle local). Les outils essentiels sont toujours présents ; les
+/// catégories spécialisées (sandbox, navigateur, Computer Use, médias, espaces, connecteurs, MCP,
+/// skills) ne sont ajoutées que si l'objectif évoque leur domaine. Un objectif long (> 600 car.)
+/// conserve tous les outils pour ne rien manquer sur une tâche complexe.
+pub fn select_tools_for_goal(defs: &[Value], goal: &str) -> Vec<Value> {
+    let folded = fold_text(goal);
+    if folded.is_empty() || folded.chars().count() > 600 || defs.len() <= 12 {
+        return defs.to_vec();
+    }
+    let words: Vec<&str> = folded
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 4)
+        .collect();
+    let code = has_any(
+        &folded,
+        &[
+            "code", "script", "python", "bash", "shell", "commande", "terminal", "execut",
+            "lancer", "calcul", "install", "convert", "ffmpeg", "zip", "tester", "compile",
+        ],
+    );
+    let browser = has_any(
+        &folded,
+        &[
+            "navig",
+            "browser",
+            "site",
+            "page web",
+            "cliqu",
+            "remplir",
+            "formulaire",
+            "onglet",
+            "capture",
+            "telecharg",
+            "connexion",
+            "connecter",
+            "lien http",
+            "adresse web",
+        ],
+    );
+    let computer = has_any(
+        &folded,
+        &[
+            "ordinateur",
+            "bureau",
+            "souris",
+            "clavier",
+            "computer",
+            "capture d ecran",
+            "ferme la fenetre",
+            "ouvre l application",
+        ],
+    );
+    let media = has_any(
+        &folded,
+        &[
+            "image",
+            "photo",
+            "ocr",
+            "texte dans",
+            "audio",
+            "voix",
+            "transcri",
+            "parle",
+            "lire a voix",
+            "enregistr",
+            "video",
+            "sous titre",
+            "sous-titre",
+            "son",
+        ],
+    );
+    let files = has_any(
+        &folded,
+        &[
+            "fichier",
+            "dossier",
+            "workspace",
+            "document",
+            "rapport",
+            "pdf",
+            "docx",
+            "xlsx",
+            "pptx",
+            "csv",
+            "markdown",
+            "html",
+            "ecri",
+            "ecrire",
+            "creer",
+            "cree",
+            "supprim",
+            "modifi",
+            "enregistre",
+            "lire le",
+            "contenu du",
+            "tableur",
+            "word",
+            "excel",
+        ],
+    );
+    let goals = has_any(
+        &folded,
+        &["objectif", "goal", "jalon", "progression", "atteindre"],
+    );
+    let spaces = has_any(
+        &folded,
+        &[
+            "espace",
+            "space",
+            "tableau de bord",
+            "dashboard",
+            "tracker",
+            "mini outil",
+            "mini-outil",
+            "guide interactif",
+        ],
+    );
+    let ideas = has_any(&folded, &["idee", "suggestion", "inspiration"]);
+    let workflows = has_any(
+        &folded,
+        &[
+            "automatisation",
+            "workflow",
+            "cron",
+            "planification",
+            "rappel",
+            "tache planifiee",
+            "tache planifie",
+        ],
+    );
+    let delegation = has_any(
+        &folded,
+        &[
+            "delegu",
+            "sous tache",
+            "sous-tache",
+            "sous agent",
+            "sous-agent",
+            "parallele",
+            "paralleliser",
+            "skill",
+            "competence",
+            "outil personnalise",
+            "outil personnalise",
+        ],
+    );
+    // Alias courants pour les connecteurs (les noms d'outils sont en anglais).
+    let mut goal_for_connectors = folded.clone();
+    if folded.contains("email") || folded.contains("e mail") || folded.contains("courriel") {
+        goal_for_connectors.push_str(" mail email gmail outlook");
+    }
+    if folded.contains("agenda") || folded.contains("rendez") {
+        goal_for_connectors.push_str(" calendar");
+    }
+    if folded.contains("publicit") || folded.contains("campagne") || folded.contains("pub ") {
+        goal_for_connectors.push_str(" ads campagne meta");
+    }
+    if folded.contains("insta") {
+        goal_for_connectors.push_str(" instagram");
+    }
+    if folded.contains("facebook") || folded.contains("publi") {
+        goal_for_connectors.push_str(" facebook page instagram");
+    }
+    if folded.contains("message") || folded.contains("envoie") || folded.contains("envoi") {
+        goal_for_connectors.push_str(" send message");
+    }
+    const CORE: &[&str] = &[
+        "update_plan",
+        "web_search",
+        "web_fetch",
+        "memory_save",
+        "memory_search",
+        "local_search",
+        "list_files",
+        "read_file",
+    ];
+    let mut out = Vec::with_capacity(defs.len().min(16));
+    for d in defs {
+        let name = d["name"].as_str().unwrap_or("");
+        let keep = if CORE.contains(&name) {
+            true
+        } else if name == "run_shell" || name == "run_python" {
+            code
+        } else if name.starts_with("browser_") {
+            browser
+        } else if name.starts_with("computer_") {
+            computer
+        } else if matches!(name, "ocr_image" | "voice_transcribe" | "voice_speak") {
+            media
+        } else if matches!(name, "write_file" | "delete_file" | "create_document") {
+            files
+        } else if name.starts_with("goal_") {
+            goals
+        } else if name.starts_with("space_") {
+            spaces
+        } else if name.starts_with("idea_") {
+            ideas
+        } else if name.starts_with("workflow_") {
+            workflows
+        } else if matches!(name, "delegate_task" | "delegate_tasks" | "skill_create") {
+            delegation
+        } else {
+            // Connecteurs, outils MCP, skills personnalisés : pertinents si le nom ou la description
+            // partage un radical avec un mot de l'objectif (4 premières lettres).
+            let desc = d["description"].as_str().unwrap_or("");
+            let hay = fold_text(&format!("{} {} {}", name, desc, name.replace('_', " ")));
+            words.iter().any(|w| {
+                let stem: String = w.chars().take(4).collect();
+                stem.chars().count() == 4 && hay.contains(&stem)
+            }) || name
+                .to_ascii_lowercase()
+                .split('_')
+                .any(|part| part.chars().count() >= 4 && goal_for_connectors.contains(part))
+        };
+        if keep {
+            out.push(d.clone());
+        }
+    }
+    if out.is_empty() {
+        return defs.to_vec();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1530,5 +1781,39 @@ mod tests {
             .expect("delegate_task tool");
         assert!(d["description"].as_str().unwrap().contains("sous-agent"));
         assert_eq!(d["inputSchema"]["required"][0], "task");
+    }
+
+    #[test]
+    fn tool_selection_trims_prompt_but_keeps_relevant_tools() {
+        let mut defs = builtin_defs();
+        defs.push(json!({"name": "email_send", "description": "Envoyer un email"}));
+        defs.push(json!({"name": "instagram_publish_image", "description": "Publier une image sur Instagram"}));
+        let simple = select_tools_for_goal(&defs, "Quelle est la capitale du Maroc ?");
+        let names: Vec<&str> = simple.iter().filter_map(|d| d["name"].as_str()).collect();
+        assert!(names.contains(&"web_search"));
+        assert!(!names.contains(&"browser_click"));
+        assert!(!names.contains(&"run_shell"));
+        assert!(!names.contains(&"email_send"));
+        assert!(
+            simple.len() < defs.len() / 2,
+            "trop d'outils: {}",
+            simple.len()
+        );
+
+        let mail = select_tools_for_goal(&defs, "Envoie un email à Paul pour le rendez-vous");
+        let mail_names: Vec<&str> = mail.iter().filter_map(|d| d["name"].as_str()).collect();
+        assert!(mail_names.contains(&"email_send"));
+
+        let web = select_tools_for_goal(&defs, "Ouvre le site example.com et clique sur le bouton");
+        let web_names: Vec<&str> = web.iter().filter_map(|d| d["name"].as_str()).collect();
+        assert!(web_names.contains(&"browser_click"));
+        assert!(!web_names.contains(&"email_send"));
+
+        let insta = select_tools_for_goal(&defs, "Publie une photo sur Instagram");
+        let insta_names: Vec<&str> = insta.iter().filter_map(|d| d["name"].as_str()).collect();
+        assert!(insta_names.contains(&"instagram_publish_image"));
+
+        let long = "mot ".repeat(200);
+        assert_eq!(select_tools_for_goal(&defs, &long).len(), defs.len());
     }
 }
