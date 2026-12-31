@@ -1673,11 +1673,10 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                         .find(|p| p.id == pid)
                         .map(|p| p.label.clone());
                     if primary_label.as_deref() != Some(label.as_str()) {
+                        let from_label = primary_label.unwrap_or_else(|| pid.to_string());
                         let detail = format!(
                             "Bascule automatique de {} vers {} (modèle {})",
-                            primary_label.unwrap_or_else(|| pid.to_string()),
-                            label,
-                            used_model
+                            from_label, label, used_model
                         );
                         let _ = store.audit_add(
                             Some(&run_id),
@@ -1693,7 +1692,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                         emit_agent(
                             &app,
                             "agent.providerFallback",
-                            json!({"runId": run_id, "sessionId": session_id, "to": label, "model": used_model}),
+                            json!({"runId": run_id, "sessionId": session_id, "from": from_label, "to": label, "model": used_model}),
                         );
                     }
                 }

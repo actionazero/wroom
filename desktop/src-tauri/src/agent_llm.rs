@@ -32,6 +32,13 @@ fn norm_base(base: &str) -> String {
 /// + résultats dépassent largement le contexte par défaut de 4096, ce qui produisait un HTTP 400).
 const OLLAMA_AGENT_NUM_CTX: u32 = 16_384;
 
+/// Délai maximal avant réception des en-têtes HTTP en streaming. Un fournisseur cloud sain envoie
+/// ses en-têtes SSE immédiatement ; au-delà, on abandonne pour basculer rapidement vers un secours
+/// au lieu de laisser l'utilisateur attendre plusieurs minutes. Ollama garde une marge plus large
+/// (chargement du modèle + évaluation du prompt avant le premier octet).
+const CLOUD_STREAM_HEADERS_TIMEOUT_S: u64 = 25;
+const OLLAMA_STREAM_HEADERS_TIMEOUT_S: u64 = 90;
+
 fn ollama_body(
     model: &str,
     messages: &[Value],
@@ -801,12 +808,18 @@ async fn call_ollama_stream(
     use futures_util::StreamExt;
     let url = format!("{}/api/chat", norm_base(&p.base_url));
     let body = ollama_body(model, messages, tools, effort, true);
-    let resp = http(240)
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("{} : {}", p.label, e))?;
+    let resp = tokio::time::timeout(
+        Duration::from_secs(OLLAMA_STREAM_HEADERS_TIMEOUT_S),
+        http(240).post(&url).json(&body).send(),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "{} : délai d'attente dépassé avant réponse ({} s)",
+            p.label, OLLAMA_STREAM_HEADERS_TIMEOUT_S
+        )
+    })?
+    .map_err(|e| format!("{} : {}", p.label, e))?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
@@ -890,10 +903,18 @@ async fn call_openai_stream(
     if !p.api_key.is_empty() {
         rb = rb.bearer_auth(&p.api_key);
     }
-    let resp = rb
-        .send()
-        .await
-        .map_err(|e| format!("{} : {}", p.label, e))?;
+    let resp = tokio::time::timeout(
+        Duration::from_secs(CLOUD_STREAM_HEADERS_TIMEOUT_S),
+        rb.send(),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "{} : délai d'attente dépassé avant réponse ({} s)",
+            p.label, CLOUD_STREAM_HEADERS_TIMEOUT_S
+        )
+    })?
+    .map_err(|e| format!("{} : {}", p.label, e))?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();

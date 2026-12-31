@@ -2,6 +2,8 @@ import type { Catalog } from "../index";
 
 // English translations for the Wroom agent platform (keys are French source strings).
 export default {
+  "Bascule automatique de {from} vers {to} (modèle {model})": "Automatic failover from {from} to {to} (model {model})",
+  "Le fournisseur choisi n'a pas répondu à temps ; la réponse continue avec le fournisseur de secours.": "The selected provider did not respond in time; the answer continues with the fallback provider.",
   "Activez l'API (Réglages › API & agent), puis POSTez {prompt} ou {workflow_id} sur cette URL.": "Enable the API (Settings › API & agent), then POST {prompt} or {workflow_id} to this URL.",
   "Activez l'API dans Réglages › API & agent, puis envoyez un POST JSON avec l'identifiant du workflow.": "Enable the API in Settings › API & agent, then send a JSON POST with the workflow id.",
   "Activité": "Activity",

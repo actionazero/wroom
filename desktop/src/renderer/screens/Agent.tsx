@@ -338,7 +338,15 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onEntity((type, payload) => {
-      const p = payload as { sessionId?: string; runId?: string; run?: AgentRun; status?: string; autoResumed?: boolean; fromCheckpoint?: boolean; items?: RagSourceHit[]; embedded?: boolean; hits?: number };
+      const p = payload as { sessionId?: string; runId?: string; run?: AgentRun; status?: string; autoResumed?: boolean; fromCheckpoint?: boolean; items?: RagSourceHit[]; embedded?: boolean; hits?: number; from?: string; to?: string; model?: string };
+      if (type === "agent.providerFallback") {
+        pushToast({
+          tone: "attention",
+          title: t("Bascule automatique de {from} vers {to} (modèle {model})", { from: p.from ?? "?", to: p.to ?? "?", model: p.model ?? "" }),
+          body: t("Le fournisseur choisi n'a pas répondu à temps ; la réponse continue avec le fournisseur de secours."),
+        }, 7000);
+        return;
+      }
       if (type === "agent.rag") {
         if (Array.isArray(p.items) && p.items.length > 0) {
           setRagSources({ runId: p.runId, items: p.items, embedded: p.embedded });
