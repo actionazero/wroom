@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wroom — Local-first AI studio: images, videos, autonomous agent &amp; Meta connectors</title>
+  <meta name="description" content="Wroom brings image and video generation, multi-model chat, a pro media library and an autonomous local-first agent together. Your providers, your keys, your data — on Linux, in French and English.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#08070f">
+  <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
+  <link rel="icon" href="../assets/img/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="../assets/img/favicon-32.png">
+  <link rel="apple-touch-icon" href="../assets/img/wroom-logo.png">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="canonical" href="https://actionazero.github.io/wroom/en/">
+  <link rel="alternate" hreflang="fr" href="https://actionazero.github.io/wroom/">
+  <link rel="alternate" hreflang="en" href="https://actionazero.github.io/wroom/en/">
+  <link rel="alternate" hreflang="x-default" href="https://actionazero.github.io/wroom/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wroom">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="fr_FR">
+  <meta property="og:title" content="Wroom — Your AI studio, on your machine.">
+  <meta property="og:description" content="Images, videos, an autonomous agent and Meta connectors. A fast, encrypted desktop app with no cloud you didn't choose.">
+  <meta property="og:url" content="https://actionazero.github.io/wroom/en/">
+  <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wroom — Your AI studio, on your machine. Screenshot of the Wroom library.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wroom — Your AI studio, on your machine.">
+  <meta name="twitter:description" content="Images, videos, an autonomous agent and Meta connectors. Local-first, encrypted, MIT licensed.">
+  <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Wroom",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Linux",
+        "softwareVersion": "0.49.0",
+        "license": "https://opensource.org/licenses/MIT",
+        "url": "https://actionazero.github.io/wroom/en/",
+        "downloadUrl": "https://github.com/actionazero/wroom/releases",
+        "description": "Local-first AI studio: image and video generation, multi-model chat, pro media library, autonomous agent and Meta connectors.",
+        "author": { "@type": "Person", "name": "Action Azero", "url": "https://github.com/actionazero" },
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Is Wroom free and open source?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes. Wroom is released under the MIT License and its source code is available on GitHub. You are free to use, study, modify and share it." }
+          },
+          {
+            "@type": "Question",
+            "name": "Does my data or do my API keys leave my computer?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Wroom runs no servers. Your keys live in the system keychain, the agent and workspace databases are encrypted with SQLCipher (AES-256) and your media stays in ~/Pictures/Wroom. Only calls to the providers and connectors you configure leave your machine." }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I use Wroom offline?",
+            "acceptedAnswer": { "@type": "Answer", "text": "With a local Ollama model, chat, AI employees and the agent work without the internet. Image and video generation, connectors and updates require whichever remote service you chose." }
+          },
+          {
+            "@type": "Question",
+            "name": "Which AI providers are supported?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Local Ollama, OpenRouter for images and videos, DeepSeek, NVIDIA NIM and any OpenAI-compatible API. Wroom detects available models, tests the connection and lets you force custom model names." }
+          },
+          {
+            "@type": "Question",
+            "name": "Which platforms does Wroom run on?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Wroom is a Linux x86_64 desktop app (Arch Linux / Mainstream OS, Debian/Ubuntu, Fedora/RHEL and a portable AppImage). A Docker image, a VPS runtime and a mobile PWA served by the local API are also available." }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I publish straight to Instagram and Facebook?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Yes, from the Library with Meta connectors: Instagram (Business or Creator account, photo or Reels), Facebook Page (photo or video uploaded directly in multipart) and Meta Ads for campaign performance." }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./" aria-label="Wroom — home">
+        <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.49.0</span></span>
+      </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <a class="nav-link" href="#features">Features</a>
+        <a class="nav-link" href="#preview">Preview</a>
+        <a class="nav-link" href="#security">Security</a>
+        <a class="nav-link" href="#downloads">Downloads</a>
+        <a class="nav-link" href="documentation/">Documentation</a>
+        <a class="nav-link" href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <button class="icon-btn theme-toggle" type="button" data-theme-toggle data-label-light="Switch to light theme" data-label-dark="Switch to dark theme" aria-label="Switch to light theme">
+          <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
+          <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
+        </button>
+        <div class="lang-switch" role="group" aria-label="Site language">
+          <a href="../" lang="fr">FR</a>
+          <a href="./" aria-current="true" lang="en">EN</a>
+        </div>
+        <a class="btn btn-secondary github-btn" href="https://github.com/actionazero/wroom" rel="noopener" target="_blank" aria-label="Wroom on GitHub">
+          <svg class="icon" aria-hidden="true"><use href="#i-github"></use></svg><span>GitHub</span>
+        </a>
+        <button class="icon-btn nav-toggle" type="button" aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu" data-label-open="Open menu" data-label-close="Close menu">
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+        </button>
+      </div>
+    </div>
+    <div class="mobile-menu" id="mobile-menu">
+      <a href="#features">Features</a>
+      <a href="#preview">Preview</a>
+      <a href="#security">Security</a>
+      <a href="#downloads">Downloads</a>
+      <a href="documentation/">Documentation</a>
+      <a href="#faq">FAQ</a>
+      <a class="mobile-lang-link" href="../" lang="fr">Version française</a>
+      <a class="btn btn-primary" href="https://github.com/actionazero/wroom/releases/latest" rel="noopener" target="_blank">Download Wroom</a>
+    </div>
+  </header>
+
+  <main id="content">
+    <!-- ============================== HERO ============================== -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <span class="eyebrow"><span class="dot"></span>Local-first AI studio<span class="sep"></span>Linux · Open source</span>
+            <h1>Your AI studio,<br><span class="gradient-text">on your machine.</span></h1>
+            <p class="lead"><strong>Wroom</strong> brings image and video generation, multi-model chat, a pro media library and an autonomous agent together in one fast, encrypted desktop app — with no cloud you didn’t choose.</p>
+            <div class="hero-actions">
+              <a class="btn btn-primary btn-lg" href="#downloads">
+                <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>Download Wroom
+              </a>
+              <a class="btn btn-secondary btn-lg" href="documentation/">
+                <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>Read the documentation
+              </a>
+            </div>
+            <div class="hero-meta">
+              <span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>MIT License</span>
+              <span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>French &amp; English</span>
+              <span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>AppImage, .deb, .rpm, Arch</span>
+            </div>
+          </div>
+
+          <div class="hero-visual">
+            <div class="visual-glow" aria-hidden="true"></div>
+            <div class="float-card float-meta"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>0 Wroom servers</div>
+            <div class="app-window">
+              <div class="window-bar">
+                <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="window-title">Wroom — Library</span>
+                <span class="window-live">Real screenshot</span>
+              </div>
+              <img src="../assets/screens/library.webp" width="1440" height="960" alt="Wroom Library showing fifteen creations: a fox in the snow, a perfume packshot, a studio portrait, landscapes, videos and illustrations." fetchpriority="high" decoding="async">
+            </div>
+            <div class="float-card float-sec">
+              <span class="float-ico"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+              <div><strong>Encrypted at rest</strong><span>SQLCipher AES-256</span></div>
+            </div>
+            <div class="float-card float-health">
+              <span class="float-ico accent"><svg class="icon" aria-hidden="true"><use href="#i-activity"></use></svg></span>
+              <div><strong>Health 98/100</strong><span>Database, audit, backups OK</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="trust-strip reveal">
+          <span class="trust-label">Fits your stack</span>
+          <div class="trust-logos">
+            <span>Ollama</span><span>OpenRouter</span><span>DeepSeek</span><span>NVIDIA NIM</span><span>OpenAI-compatible API</span><span>Meta Graph API</span><span>MCP</span><span>SQLCipher</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== FEATURES ============================== -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head center reveal">
+          <span class="kicker">All-in-one</span>
+          <h2>One studio, from prompt to published post.</h2>
+          <p class="section-lead">Wroom locks you into no service. Pick your models, providers and connectors; everything else — creation, organisation, agents publishing — happens in one place.</p>
+        </div>
+
+        <div class="bento">
+          <article class="feature-card span-7 feature-wide reveal">
+            <div>
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg></span>
+              <h3>Creative Studio: Images, Video, Auto, Chat, Agent</h3>
+              <p>One composer that adapts to your intent. <strong>Auto</strong> mode works out whether to chat, generate an image or launch a video; the other modes keep you in full control.</p>
+              <div class="chips">
+                <span class="chip accent">Auto mode</span><span class="chip">Image &amp; reference</span><span class="chip">Video up to 30 s</span><span class="chip">2-model compare</span><span class="chip">Storyboard</span><span class="chip">Streaming</span>
+              </div>
+            </div>
+            <div class="studio-mock" aria-hidden="true">
+              <div class="mock-input">A campaign visual for Aube: amber bottle, pale stone, golden light.</div>
+              <div class="mock-modes">
+                <span class="mock-mode on"><svg class="icon"><use href="#i-sparkles"></use></svg>Auto</span>
+                <span class="mock-mode"><svg class="icon"><use href="#i-image"></use></svg>Images</span>
+                <span class="mock-mode"><svg class="icon"><use href="#i-video"></use></svg>Video</span>
+                <span class="mock-mode"><svg class="icon"><use href="#i-message"></use></svg>Chat</span>
+                <span class="mock-mode"><svg class="icon"><use href="#i-bot"></use></svg>Agent</span>
+              </div>
+              <div class="mock-foot">
+                <span>Automatic (local first) · 12 s</span>
+                <span class="mock-send"><svg class="icon"><use href="#i-arrow-up"></use></svg></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="feature-card span-5 reveal" style="--d: 70ms">
+            <span class="feature-icon pink"><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg></span>
+            <h3>Pro media library</h3>
+            <p>Hundreds of creations without the chaos: filters, collections, tags, sorting, saved views, SHA-256 duplicates, EXIF and ZIP export. Retouch, upscale up to ×4 and crop to social formats in a few clicks.</p>
+            <div class="chips">
+              <span class="chip">Collections &amp; tags</span><span class="chip">Lanczos upscale ×2–×4</span><span class="chip">10 social formats</span><span class="chip">Prompt library</span>
+            </div>
+          </article>
+
+          <article class="feature-card span-4 reveal">
+            <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg></span>
+            <h3>Autonomous agent</h3>
+            <p>It plans, calls its tools and shows every step. It searches your workspace, browses the web, writes documents, handles email and asks for your approval before any sensitive action.</p>
+            <div class="chips">
+              <span class="chip">Plan &amp; checkpoints</span><span class="chip">Local RAG</span><span class="chip">Sub-agents</span><span class="chip">Fine-grained approvals</span>
+            </div>
+          </article>
+
+          <article class="feature-card span-4 reveal" style="--d: 70ms">
+            <span class="feature-icon warm"><svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg></span>
+            <h3>Meta connectors &amp; friends</h3>
+            <p>Instagram, Facebook Page, Meta Ads and WhatsApp Business — plus email, calendar, GitHub, Notion, RSS, Stripe, MCP and custom HTTP APIs. Secrets stay inside an isolated worker.</p>
+            <div class="chips">
+              <span class="chip">Instagram &amp; Reels</span><span class="chip">Facebook Page</span><span class="chip">Meta Ads</span><span class="chip">WhatsApp</span>
+            </div>
+          </article>
+
+          <article class="feature-card span-4 reveal" style="--d: 140ms">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-wand"></use></svg></span>
+            <h3>Automate everything</h3>
+            <p>Natural-language reminders (“remind me tomorrow at 10”), interval, cron, RSS, email or calendar automations, goals and a proactive heartbeat. The 24/7 service keeps running with the window closed.</p>
+            <div class="chips">
+              <span class="chip">Natural reminders</span><span class="chip">Cron &amp; RSS</span><span class="chip">Heartbeat</span><span class="chip">24/7 service</span>
+            </div>
+          </article>
+
+          <article class="feature-card span-6 reveal">
+            <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+            <h3>Local-first &amp; security</h3>
+            <p>No Wroom server sits between you and your data. Keys in the system keychain, <code>agent.db</code> and workspace databases continuously encrypted (SQLCipher AES-256), HMAC-signed audit trail, L4/L7 egress proxy, bubblewrap sandbox and Ed25519-signed updates.</p>
+            <div class="chips">
+              <span class="chip mint">SQLCipher AES-256</span><span class="chip">System keychain</span><span class="chip">HMAC audit</span><span class="chip">Bubblewrap sandbox</span>
+            </div>
+          </article>
+
+          <article class="feature-card span-6 reveal" style="--d: 70ms">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-activity"></use></svg></span>
+            <h3>Health &amp; performance</h3>
+            <p>A /100 health score with nine detailed checks: database, audit, backups, disk, workspace, worker, maintenance, memory and providers. Optimise, vacuum, clean caches safely, benchmark and track every startup.</p>
+            <div class="chips">
+              <span class="chip">Score /100</span><span class="chip">Local benchmark</span><span class="chip">DB maintenance</span><span class="chip">/v1/health</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== PREVIEW ============================== -->
+    <section class="section" id="preview">
+      <div class="container">
+        <div class="section-head center reveal">
+          <span class="kicker">Preview</span>
+          <h2>Watch Wroom at work.</h2>
+          <p class="section-lead">Real screenshots of the app in its dark theme. Click any image to enlarge it.</p>
+        </div>
+
+        <div class="tour-shell reveal" data-tabs>
+          <div class="tour-tabs" role="tablist" aria-label="Wroom screens" aria-orientation="vertical">
+            <button class="tour-tab" type="button" role="tab" id="tab-studio" aria-controls="panel-studio" aria-selected="true">
+              <span class="tour-tab-num">01</span><span><strong>Studio</strong><span>Images, video, Auto, Chat, Agent</span></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-library" aria-controls="panel-library" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">02</span><span><strong>Library</strong><span>Your creations, organised</span></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-agent" aria-controls="panel-agent" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">03</span><span><strong>Agent</strong><span>Plans, acts, reports back</span></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-connectors" aria-controls="panel-connectors" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">04</span><span><strong>Connectors</strong><span>Meta, WhatsApp, calendar…</span></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-publishing" aria-controls="panel-publishing" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">05</span><span><strong>Publishing</strong><span>From Library to post</span></span>
+            </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-diagnostics" aria-controls="panel-diagnostics" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">06</span><span><strong>Diagnostics</strong><span>Your system under control</span></span>
+            </button>
+          </div>
+
+          <div class="tour-view">
+            <div class="tour-panel is-active" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Real screenshot · v0.49.0</span></div>
+                <img data-zoom src="../assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Studio with Auto mode selected, an Aube campaign prompt and image generation results in the timeline." data-caption="Wroom Studio — Auto mode, prompt composer and generation timeline.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>One composer, five ways to create</h3>
+                  <p>Write naturally: Wroom picks the right mode or lets you drive. Generations run in the background, in parallel, and every result lands in the Library.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Auto mode: chat, image or video based on intent</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Background queue, retries, resume and prompt batches</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Characters, social presets and video extension</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-library" role="tabpanel" aria-labelledby="tab-library" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Library</span><span class="shot-tag">Real screenshot · v0.49.0</span></div>
+                <img data-zoom src="../assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Library with fifteen creations in a grid, filters by type, collections, tags, favourites, sorting and saved views." data-caption="Wroom Library — fifteen creations, filters, collections, tags and saved views.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>Your creations, finally organised</h3>
+                  <p>Images and videos are stored in <code>~/Pictures/Wroom/YYYY/MM/</code>. Filter, sort, compare, retouch and publish without leaving the Library.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Search, favourites, collections, tags and saved views</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Retouch, upscale ×2–×4, cropping and social formats</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>SHA-256 duplicates, EXIF, ZIP export and prompt reuse</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Real screenshot · v0.49.0</span></div>
+                <img data-zoom src="../assets/screens/agent.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Agent mode: checked plan, Meta Ads and Facebook Page tool calls, written answer and conversation sessions." data-caption="Wroom Agent — plan, tool calls, answer and session management.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>It plans, it acts, it reports back</h3>
+                  <p>Give the agent a goal: it breaks the work down, uses its tools, cites its sources and stops to ask for your approval whenever an action is sensitive.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Visible plan, streaming, checkpoints and crash recovery</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Once / task / site / always approvals</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Memory, local RAG, voice, sub-agents and project sessions</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-connectors" role="tabpanel" aria-labelledby="tab-connectors" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connectors</span><span class="shot-tag">Real screenshot · v0.49.0</span></div>
+                <img data-zoom src="../assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors screen with Instagram, Facebook Page, Meta Ads, WhatsApp Business, Calendar and GitHub configured and tested." data-caption="Wroom Connectors — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendar and GitHub.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>The full Meta stack, inside Wroom</h3>
+                  <p>Connect Instagram, your Facebook Page, Meta Ads and WhatsApp Business. The agent reads performance, drafts your posts and sends them after approval.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Instagram, Facebook Page, Meta Ads and WhatsApp Business</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Secrets moved into an isolated connector worker</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Email, calendar, GitHub, MCP and custom HTTP</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-publishing" role="tabpanel" aria-labelledby="tab-publishing" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publish media</span><span class="shot-tag">Real screenshot · v0.49.0</span></div>
+                <img data-zoom src="../assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom publish dialog: edited Instagram caption with counter, temporary public URL and Instagram or Facebook Page choice." data-caption="Publishing from the Library — Instagram caption, temporary public URL and network choice.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>From Library to post, no copy-paste</h3>
+                  <p>Pick a visual, write the caption and publish. Wroom converts to JPEG or Reels when needed, handles Instagram’s temporary public URL and records the publication in the audit log.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Editable caption with a 2,200-character counter</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Temporary public URL (1 h) for Instagram</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Direct multipart upload for Facebook Pages</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Real screenshot · v0.49.0</span></div>
+                <img data-zoom src="../assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Diagnostics screen with a 98 out of 100 health score, nine OK checks, performance metrics, storage breakdown and latest benchmark." data-caption="Wroom Diagnostics — 98/100 health, nine checks, metrics and benchmark.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>Your system under control</h3>
+                  <p>The health score sums up nine essential checks. In one click, scan caches, optimise the database, vacuum it or run a local benchmark.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>/100 score and checks for database, audit, backups, disk…</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Optimisation, VACUUM, safe cleanup and benchmark</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Process metrics, startup times and slowest commands</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== STEPS ============================== -->
+    <section class="section-tight" id="how-it-works">
+      <div class="container">
+        <div class="section-head center reveal">
+          <span class="kicker">In practice</span>
+          <h2>From idea to published post, in four steps.</h2>
+        </div>
+        <div class="steps-grid">
+          <article class="step-card reveal">
+            <h3>Describe</h3>
+            <p>Write your idea in the Studio. Auto mode picks chat, image or video; you always keep control over the model and provider.</p>
+            <span class="step-note">Ctrl + 1 · Studio</span>
+          </article>
+          <article class="step-card reveal" style="--d: 60ms">
+            <h3>Refine</h3>
+            <p>Retouch, upscale, crop to social formats or animate an image into video. Every creation lives in the Library with its original prompt.</p>
+            <span class="step-note">Ctrl + 4 · Library</span>
+          </article>
+          <article class="step-card reveal" style="--d: 120ms">
+            <h3>Delegate</h3>
+            <p>Hand a campaign, a watchlist or your inbox to the agent. It plans, uses your connectors, cites its sources and asks before acting.</p>
+            <span class="step-note">Studio › Agent</span>
+          </article>
+          <article class="step-card reveal" style="--d: 180ms">
+            <h3>Publish</h3>
+            <p>Share to Instagram or your Facebook Page, track Meta Ads performance and schedule a reminder or follow-up automation.</p>
+            <span class="step-note">Library › Publish</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== SECURITY ============================== -->
+    <section class="section" id="security">
+      <div class="container">
+        <div class="security-grid">
+          <div class="security-copy reveal">
+            <div class="section-head">
+              <span class="kicker">Local-first by design</span>
+              <h2>Your data stays with you. So do your keys.</h2>
+              <p class="section-lead">Wroom has no central server and no mandatory account. Plug in whichever providers you like; everything else — databases, workspace, media, audit — lives on your machine.</p>
+            </div>
+            <ul class="security-list">
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>No Wroom servers</strong>Your prompts, media and conversations never pass through us.</div></li>
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Keys in the keychain</strong>System keyring, or <code>secrets.json</code> (mode 600) as a fallback.</div></li>
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Encrypted databases</strong><code>agent.db</code> and the workspace are continuously encrypted with SQLCipher AES-256.</div></li>
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Fine-grained approvals</strong>Once, for this task, for this site or always: you decide.</div></li>
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Network under control</strong>Anti-SSRF, L4/L7 egress proxy, blocked domains and injection detection.</div></li>
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Verified backups</strong>Encrypted archives, SHA-256 digests and a testable restore path.</div></li>
+            </ul>
+          </div>
+
+          <div class="stack-card reveal" style="--d: 80ms">
+            <div class="stack-head">
+              <strong><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>Wroom vault</strong>
+              <span class="stack-badge">Local &amp; verified</span>
+            </div>
+            <div class="stack-rows">
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg></span><span><strong>System keychain</strong> — API keys &amp; OAuth tokens</span><code>keyring</code></div>
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-database"></use></svg></span><span><strong>Agent &amp; workspace databases</strong> — encryption at rest</span><code>AES-256</code></div>
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span><span><strong>Audit log</strong> — integrity chain</span><code>HMAC-SHA256</code></div>
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-globe"></use></svg></span><span><strong>Egress proxy</strong> — DNS pinning &amp; per-domain rules</span><code>L4 / L7</code></div>
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg></span><span><strong>Sandboxed shell &amp; Python</strong> — network off by default</span><code>bubblewrap</code></div>
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg></span><span><strong>Anti-injection</strong> — external content marked untrusted</span><code>FR / EN</code></div>
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></span><span><strong>Signed updates</strong> — pinnable public key</span><code>Ed25519</code></div>
+              <div class="stack-row"><span class="stack-ico"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg></span><span><strong>Backup &amp; restore</strong> — verified before applying</span><code>SHA-256</code></div>
+            </div>
+            <div class="stack-foot">
+              <span class="chip mint">0 Wroom servers</span><span class="chip">MIT License</span><span class="chip">Local C2PA</span><span class="chip">Encrypted workspace</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== DOWNLOADS ============================== -->
+    <section class="section" id="downloads">
+      <div class="container">
+        <div class="section-head center reveal">
+          <span class="kicker">Downloads</span>
+          <h2>Install Wroom in seconds.</h2>
+          <p class="section-lead">Linux x86_64 packages for Arch, Debian/Ubuntu, Fedora/RHEL and portable use. Every published version is built and verified by GitHub Actions.</p>
+        </div>
+
+        <div class="release-bar reveal" data-release data-repo="actionazero/wroom">
+          <div class="release-info">
+            <span class="release-dot">Latest GitHub release</span>
+            <strong data-release-version>Browse releases</strong>
+            <span data-release-date></span>
+          </div>
+          <div class="release-links">
+            <a class="btn btn-secondary btn-sm" data-release-url href="https://github.com/actionazero/wroom/releases/latest" rel="noopener" target="_blank">
+              Release notes<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
+            </a>
+            <a class="btn btn-primary btn-sm" data-asset="sums" href="https://github.com/actionazero/wroom/releases/latest" rel="noopener" target="_blank">
+              <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>SHA256SUMS
+            </a>
+          </div>
+        </div>
+
+        <div class="download-grid">
+          <a class="download-card reveal" data-asset="appimage" href="https://github.com/actionazero/wroom/releases/latest" rel="noopener" target="_blank">
+            <div class="dl-top">
+              <span class="dl-icon"><svg class="icon" aria-hidden="true"><use href="#i-package"></use></svg></span>
+              <div><h3>AppImage</h3><span class="dl-ext">.AppImage · portable</span></div>
+            </div>
+            <p>One executable file, no installation. Perfect for trying Wroom or carrying it with you.</p>
+            <span class="dl-action">Download <span data-asset-size></span><svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+          </a>
+
+          <a class="download-card reveal" data-asset="deb" href="https://github.com/actionazero/wroom/releases/latest" rel="noopener" target="_blank" style="--d: 50ms">
+            <div class="dl-top">
+              <span class="dl-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg></span>
+              <div><h3>Debian / Ubuntu</h3><span class="dl-ext">.deb · amd64</span></div>
+            </div>
+            <p>For Debian, Ubuntu, Linux Mint and derivatives. Install with <code>apt install ./Wroom_*.deb</code>.</p>
+            <span class="dl-action">Download <span data-asset-size></span><svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+          </a>
+
+          <a class="download-card reveal" data-asset="rpm" href="https://github.com/actionazero/wroom/releases/latest" rel="noopener" target="_blank" style="--d: 100ms">
+            <div class="dl-top">
+              <span class="dl-icon warm"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg></span>
+              <div><h3>Fedora / RHEL</h3><span class="dl-ext">.rpm · x86_64</span></div>
+            </div>
+            <p>For Fedora, Rocky Linux, AlmaLinux and openSUSE. Install with <code>dnf install ./Wroom-*.rpm</code>.</p>
+            <span class="dl-action">Download <span data-asset-size></span><svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+          </a>
+
+          <a class="download-card reveal" data-asset="tarball" href="https://github.com/actionazero/wroom/releases/latest" rel="noopener" target="_blank" style="--d: 150ms">
+            <div class="dl-top">
+              <span class="dl-icon pink"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg></span>
+              <div><h3>Portable archive</h3><span class="dl-ext">.tar.gz · linux-x86_64</span></div>
+            </div>
+            <p>The Wroom binary and its files, ready to extract wherever you like. Handy on machines without admin rights.</p>
+            <span class="dl-action">Download <span data-asset-size></span><svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></span>
+          </a>
+
+          <div class="download-card arch reveal">
+            <div class="dl-top">
+              <span class="dl-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg></span>
+              <div><h3>Arch Linux / Mainstream OS</h3><span class="dl-ext">.pkg.tar.zst · pacman</span></div>
+            </div>
+            <p>Builds the package from source, installs it cleanly and registers it with pacman for updates and removal.</p>
+            <code class="dl-cmd">./packaging/arch/build-pkg.sh --install</code>
+            <a class="dl-action" href="documentation/#installation">Installation guide<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          </div>
+
+          <div class="download-card source reveal" style="--d: 60ms">
+            <div class="dl-top">
+              <span class="dl-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-code"></use></svg></span>
+              <div><h3>Build from source</h3><span class="dl-ext">Tauri 2 · Rust · React · Node.js 22</span></div>
+            </div>
+            <p>Clone the repository, install the Tauri 2 dependencies (WebKitGTK 4.1, GTK 3, libsoup 3) and start Wroom in development mode.</p>
+            <code class="dl-cmd">git clone https://github.com/actionazero/wroom.git &amp;&amp; cd wroom/desktop &amp;&amp; npm install &amp;&amp; npm run tauri dev</code>
+            <a class="dl-action" href="documentation/#installation">Requirements &amp; full build<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          </div>
+        </div>
+
+        <p class="download-note reveal">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+          <span>Direct links are resolved from the GitHub Releases API (latest published version). Packages are generated by the Release workflow on every <code>v*</code> tag. Always verify <code>SHA256SUMS.txt</code> before installing, and read the <a href="documentation/#installation">installation guide</a> for requirements.</span>
+        </p>
+      </div>
+    </section>
+
+    <!-- ============================== FAQ ============================== -->
+    <section class="section" id="faq">
+      <div class="container">
+        <div class="section-head center reveal">
+          <span class="kicker">Frequently asked questions</span>
+          <h2>What people ask us most.</h2>
+          <p class="section-lead">Another question? The <a href="documentation/">full documentation</a> covers installation, providers, Meta connectors and troubleshooting.</p>
+        </div>
+        <div class="faq-wrap">
+          <div class="faq-list reveal">
+            <details class="faq-item" open>
+              <summary>Is Wroom free and open source?</summary>
+              <div class="faq-body">
+                <p>Yes. Wroom is released under the <strong>MIT License</strong>: you can use, study, modify and share it freely. Source code, build workflows and documentation live on <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>. Any cost comes only from the providers you choose (for example an OpenRouter key or Meta API usage).</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Do my data and API keys leave my computer?</summary>
+              <div class="faq-body">
+                <p>Wroom runs <strong>no servers</strong>. Your keys are stored in the system keychain (GNOME Keyring / Secret Service), the <code>agent.db</code> and workspace databases are encrypted with SQLCipher AES-256, and your media stays in <code>~/Pictures/Wroom</code>.</p>
+                <p>Only calls to the providers and connectors you configure leave your machine: for instance OpenRouter for an image, local Ollama for text, or Meta’s Graph API to publish.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Can I use Wroom offline?</summary>
+              <div class="faq-body">
+                <p>With <strong>local Ollama</strong>, chat, AI employees and the agent work without the internet. Image and video generation require a configured provider (OpenRouter or a compatible API), as do Meta connectors and updates.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Which AI providers are supported?</summary>
+              <div class="faq-body">
+                <p><strong>Ollama</strong> (local, <code>gemma4:e2b</code> by default), <strong>OpenRouter</strong> (images and videos, Muse Image 2 and Muse Video 2 models), <strong>DeepSeek</strong>, <strong>NVIDIA NIM</strong> and any <strong>OpenAI-compatible API</strong>. Wroom tests the connection, detects available models and lets you force names that are not in the catalogue.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Which platforms does Wroom run on?</summary>
+              <div class="faq-body">
+                <p>Wroom is a <strong>Linux x86_64</strong> desktop app (Arch Linux / Mainstream OS, Debian/Ubuntu, Fedora/RHEL, AppImage). A multi-arch <strong>Docker</strong> image, a <strong>VPS</strong> runtime and a <strong>mobile PWA</strong> served by the local API are also available for remote access.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Can I publish directly to Instagram and Facebook?</summary>
+              <div class="faq-body">
+                <p>Yes, from the Library with <strong>Meta connectors</strong>: Instagram (Business or Creator account, photo or Reels), Facebook Page (photo or video uploaded directly in multipart) and Meta Ads for performance insights. For Instagram, Wroom serves the media through a temporary public URL (1 h) using the local API and the <code>cloudflared</code> tunnel.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>How is the agent kept under control?</summary>
+              <div class="faq-body">
+                <p>Every tool call goes through a policy (<code>allow</code>, <code>ask</code> or <code>deny</code>), and sensitive actions open an approval dialog with a fine-grained scope: <strong>once, for this task, for this site or always</strong>. Shell and Python run inside <code>bubblewrap</code>, network traffic goes through an egress proxy with anti-SSRF checks, and everything is recorded in an HMAC audit chain.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Where can I get help or report a bug?</summary>
+              <div class="faq-body">
+                <p>Start with the <a href="documentation/">documentation</a> and its <a href="documentation/#troubleshooting">Troubleshooting</a> section. If the problem persists, open a <a href="https://github.com/actionazero/wroom/issues" rel="noopener" target="_blank">GitHub issue</a> with your Wroom version (<code>wroom --version</code>), your distribution and steps to reproduce.</p>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== CTA ============================== -->
+    <section class="cta-band">
+      <div class="container">
+        <div class="cta-inner reveal">
+          <div class="cta-copy">
+            <h2>Ready to create on your own terms?</h2>
+            <p>Download Wroom, plug in your favourite provider and stay in control of your ideas, your keys and your data.</p>
+          </div>
+          <div class="cta-actions">
+            <a class="btn btn-primary btn-lg" href="#downloads"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>Download Wroom</a>
+            <a class="btn btn-secondary btn-lg" href="documentation/"><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>Documentation</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="./" aria-label="Wroom — home">
+            <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
+            <span class="brand-text"><span class="brand-name">Wroom</span></span>
+          </a>
+          <p>Local-first AI studio to create images and videos, chat with several models, delegate to an autonomous agent and publish to your social networks.</p>
+          <div class="footer-badges">
+            <span class="chip">MIT</span><span class="chip">Linux</span><span class="chip">Tauri 2 + Rust</span><span class="chip">FR / EN</span>
+          </div>
+        </div>
+        <div class="footer-col">
+          <h3>Product</h3>
+          <ul>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#preview">App preview</a></li>
+            <li><a href="#security">Security &amp; local-first</a></li>
+            <li><a href="#downloads">Downloads</a></li>
+            <li><a href="#faq">FAQ</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Documentation</h3>
+          <ul>
+            <li><a href="documentation/">Full guide</a></li>
+            <li><a href="documentation/#installation">Installation</a></li>
+            <li><a href="documentation/#providers">Providers</a></li>
+            <li><a href="documentation/#meta-connectors">Meta connectors</a></li>
+            <li><a href="documentation/#troubleshooting">Troubleshooting</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Project</h3>
+          <ul>
+            <li><a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">Source code on GitHub<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="https://github.com/actionazero/wroom/releases" rel="noopener" target="_blank">Releases &amp; packages<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="https://github.com/actionazero/wroom/issues" rel="noopener" target="_blank">Report a bug<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="https://github.com/actionazero/wroom/blob/main/LICENSE" rel="noopener" target="_blank">MIT License<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="../" lang="fr">Version française</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span data-year>2027</span> Action Azero · Wroom is released under the MIT License.</span>
+        <div class="footer-legal">
+          <a href="documentation/">Documentation</a>
+          <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
+          <span>Crafted with care, locally.</span>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../assets/js/site.js" defer></script>
+</body>
+</html>

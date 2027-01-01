@@ -1,0 +1,1113 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — Wroom 0.49.0</title>
+  <meta name="description" content="Complete Wroom 0.49.0 guide: installation, providers, Studio (Images, Video, Auto, Chat, Agent), Library, Meta connectors (Instagram, Facebook, Ads, WhatsApp), memory, reminders, health, updates and troubleshooting.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#08070f">
+  <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
+  <link rel="icon" href="../../assets/img/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="../../assets/img/favicon-32.png">
+  <link rel="apple-touch-icon" href="../../assets/img/wroom-logo.png">
+  <link rel="stylesheet" href="../../assets/css/site.css">
+  <link rel="canonical" href="https://actionazero.github.io/wroom/en/documentation/">
+  <link rel="alternate" hreflang="fr" href="https://actionazero.github.io/wroom/documentation/">
+  <link rel="alternate" hreflang="en" href="https://actionazero.github.io/wroom/en/documentation/">
+  <link rel="alternate" hreflang="x-default" href="https://actionazero.github.io/wroom/documentation/">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Wroom">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Wroom 0.49.0 Documentation">
+  <meta property="og:description" content="Installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
+  <meta property="og:url" content="https://actionazero.github.io/wroom/en/documentation/">
+  <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wroom 0.49.0 Documentation">
+  <meta name="twitter:description" content="The complete Wroom guide: installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
+  <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to main content</a>
+  <div class="reading-progress" aria-hidden="true"><i></i></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../" aria-label="Wroom — home">
+        <img src="../../assets/img/wroom-logo.png" alt="" width="40" height="40">
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.49.0</span></span>
+      </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <a class="nav-link" href="../#features">Features</a>
+        <a class="nav-link" href="../#preview">Preview</a>
+        <a class="nav-link" href="../#security">Security</a>
+        <a class="nav-link" href="../#downloads">Downloads</a>
+        <a class="nav-link" href="./" aria-current="page">Documentation</a>
+        <a class="nav-link" href="../#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <button class="icon-btn theme-toggle" type="button" data-theme-toggle data-label-light="Switch to light theme" data-label-dark="Switch to dark theme" aria-label="Switch to light theme">
+          <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
+          <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
+        </button>
+        <div class="lang-switch" role="group" aria-label="Site language">
+          <a href="../../documentation/" lang="fr">FR</a>
+          <a href="./" aria-current="true" lang="en">EN</a>
+        </div>
+        <a class="btn btn-secondary github-btn" href="https://github.com/actionazero/wroom" rel="noopener" target="_blank" aria-label="Wroom on GitHub">
+          <svg class="icon" aria-hidden="true"><use href="#i-github"></use></svg><span>GitHub</span>
+        </a>
+        <button class="icon-btn nav-toggle" type="button" aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu" data-label-open="Open menu" data-label-close="Close menu">
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+        </button>
+      </div>
+    </div>
+    <div class="mobile-menu" id="mobile-menu">
+      <a href="../#features">Features</a>
+      <a href="../#preview">Preview</a>
+      <a href="../#security">Security</a>
+      <a href="../#downloads">Downloads</a>
+      <a href="./" aria-current="page">Documentation</a>
+      <a href="../#faq">FAQ</a>
+      <a class="mobile-lang-link" href="../../documentation/" lang="fr">Guide français</a>
+      <a class="btn btn-primary" href="../#downloads">Download Wroom</a>
+    </div>
+  </header>
+
+  <section class="docs-hero">
+    <div class="container">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="../">Home</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Documentation</span>
+      </nav>
+      <div class="docs-hero-row">
+        <div>
+          <h1>Wroom Documentation <span class="version-pill">v0.49.0</span></h1>
+          <p>Everything you need to install Wroom, connect your providers, create in the Studio, publish to Instagram and Facebook, delegate to the agent and keep your system healthy.</p>
+        </div>
+        <div class="docs-hero-actions">
+          <a class="btn btn-secondary btn-sm" href="../#downloads"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>Download</a>
+          <a class="btn btn-primary btn-sm" href="../../documentation/" lang="fr"><svg class="icon" aria-hidden="true"><use href="#i-globe"></use></svg>Guide français</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="container docs-layout">
+    <div class="docs-backdrop" aria-hidden="true"></div>
+    <aside class="docs-sidebar" id="docs-toc" aria-label="Documentation table of contents">
+      <button class="docs-toc-close" type="button" data-toc-close aria-label="Close table of contents">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+      </button>
+      <div class="docs-search">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+        <input type="search" data-toc-search placeholder="Filter the contents…" aria-label="Filter the table of contents" autocomplete="off">
+      </div>
+      <p class="toc-empty">No section matches this search.</p>
+      <nav aria-label="Documentation sections">
+        <div class="toc-group">
+          <div class="toc-title">Discover</div>
+          <a class="toc-link" href="#getting-started"><span class="toc-num">01</span>Quick start</a>
+          <a class="toc-link" href="#installation"><span class="toc-num">02</span>Installation &amp; first run</a>
+          <a class="toc-link" href="#providers"><span class="toc-num">03</span>Providers &amp; models</a>
+        </div>
+        <div class="toc-group">
+          <div class="toc-title">Create</div>
+          <a class="toc-link" href="#studio"><span class="toc-num">04</span>Studio: Images, Video, Auto, Chat, Agent</a>
+          <a class="toc-link" href="#library"><span class="toc-num">05</span>Library &amp; pro media</a>
+          <a class="toc-link" href="#meta-connectors"><span class="toc-num">06</span>Meta connectors: Instagram, Facebook, Ads, WhatsApp</a>
+          <a class="toc-link" href="#other-connectors"><span class="toc-num">07</span>Other connectors, MCP &amp; Computer Use</a>
+        </div>
+        <div class="toc-group">
+          <div class="toc-title">Automate</div>
+          <a class="toc-link" href="#memory"><span class="toc-num">08</span>Memory &amp; context</a>
+          <a class="toc-link" href="#reminders"><span class="toc-num">09</span>Reminders, automations &amp; 24/7</a>
+          <a class="toc-link" href="#api-mcp"><span class="toc-num">10</span>Local API, MCP &amp; PWA</a>
+        </div>
+        <div class="toc-group">
+          <div class="toc-title">Operate</div>
+          <a class="toc-link" href="#security"><span class="toc-num">11</span>Security &amp; local-first</a>
+          <a class="toc-link" href="#health-performance"><span class="toc-num">12</span>Health &amp; performance</a>
+          <a class="toc-link" href="#updates"><span class="toc-num">13</span>Updates &amp; rollback</a>
+          <a class="toc-link" href="#troubleshooting"><span class="toc-num">14</span>Troubleshooting</a>
+          <a class="toc-link" href="#faq"><span class="toc-num">15</span>Technical FAQ</a>
+        </div>
+      </nav>
+    </aside>
+
+    <main class="docs-content" id="content">
+      <button class="btn btn-secondary btn-sm docs-toc-toggle" type="button" data-toc-toggle aria-expanded="false" aria-controls="docs-toc">
+        <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>Contents
+      </button>
+
+      <div class="doc-intro">
+        <p><strong>Welcome to the Wroom documentation.</strong> This guide covers version <strong>0.49.0</strong> (dark or light theme, French or English interface). The screenshots are real; the data shown is sample data.</p>
+        <p>Wroom is a <strong>local-first Linux desktop app</strong> (Tauri 2 + Rust + React): no sign-up, no Wroom servers. You choose your providers and connectors, and your keys stay in the system keychain.</p>
+        <div class="quick-links">
+          <a class="chip accent" href="#installation">Install Wroom</a>
+          <a class="chip accent" href="#providers">Configure a provider</a>
+          <a class="chip accent" href="#studio">Explore the Studio</a>
+          <a class="chip accent" href="#meta-connectors">Publish to Instagram / Facebook</a>
+          <a class="chip accent" href="#troubleshooting">Fix a problem</a>
+        </div>
+      </div>
+
+      <!-- ============================================================ 01 -->
+      <section class="doc-section" id="getting-started">
+        <span class="doc-kicker">01 · Discover</span>
+        <h2>Quick start <a class="anchor" href="#getting-started" aria-label="Link to Quick start"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Three steps are enough to go from installation to your first creation. Wroom automatically creates its encrypted databases, workspace and library folder on first launch.</p>
+        <div class="doc-grid cols-3">
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg></span>
+            <h4>1. Install Wroom</h4>
+            <p>Pick a Linux package (Arch, .deb, .rpm, AppImage) or build from source, then launch <code>wroom</code>.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-plug"></use></svg></span>
+            <h4>2. Plug in a provider</h4>
+            <p>Open <strong>Providers</strong>, set up local Ollama for text and OpenRouter for images and videos, then click <strong>Test</strong>.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg></span>
+            <h4>3. Create</h4>
+            <p>In the <strong>Studio</strong>, describe your idea in <strong>Auto</strong> mode or choose Images, Video, Chat or Agent. Results land in the <strong>Library</strong>.</p>
+          </div>
+        </div>
+        <div class="doc-callout tip">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-lightbulb"></use></svg></span>
+          <div><p><strong>First launch.</strong> The onboarding assistant initialises <code>agent.db</code> and the encrypted workspace, then invites you to accept the terms and configure a provider. API keys are never written to <code>state.json</code>.</p></div>
+        </div>
+        <h3>Keyboard shortcuts &amp; navigation</h3>
+        <div class="doc-kv">
+          <div><dt>Studio, Queue, Batches, Library</dt><dd><kbd>Ctrl</kbd> + <kbd>1</kbd> to <kbd>4</kbd></dd></div>
+          <div><dt>Providers, Settings, Guide</dt><dd><kbd>Ctrl</kbd> + <kbd>5</kbd>, <kbd>6</kbd>, <kbd>7</kbd></dd></div>
+          <div><dt>Global search (conversations, memories, audit…)</dt><dd><kbd>Ctrl</kbd> + <kbd>K</kbd></dd></div>
+          <div><dt>Library search / shortcut help</dt><dd><kbd>Ctrl</kbd> + <kbd>F</kbd> · <kbd>?</kbd></dd></div>
+        </div>
+        <p>Theme (<strong>System / Light / Dark</strong>), language (<strong>Français / English</strong>), text size (100–130%) and high contrast apply instantly and are remembered in <strong>Settings › General</strong>.</p>
+      </section>
+
+      <!-- ============================================================ 02 -->
+      <section class="doc-section" id="installation">
+        <span class="doc-kicker">02 · Discover</span>
+        <h2>Installation &amp; first run <a class="anchor" href="#installation" aria-label="Link to Installation"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Wroom 0.49.0 is distributed for <strong>Linux x86_64</strong>. GitHub packages are built by the <em>Release</em> workflow on every <code>v*</code> tag; you can also build everything locally without GitHub.</p>
+
+        <h3>Package formats</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Format</th><th>Distributions</th><th>Installation</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Arch</strong> <code>.pkg.tar.zst</code></td><td>Arch Linux, Mainstream OS</td><td><code>./packaging/arch/build-pkg.sh --install</code> (builds then installs via <code>pkexec pacman -U</code>)</td></tr>
+              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.49.0_amd64.deb</code></td></tr>
+              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.49.0-1.x86_64.rpm</code></td></tr>
+              <tr><td><strong>AppImage</strong></td><td>Any x86_64 distribution</td><td><code>chmod +x Wroom_0.49.0_amd64.AppImage &amp;&amp; ./Wroom_0.49.0_amd64.AppImage</code></td></tr>
+              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Any x86_64 distribution</td><td><code>tar -xzf wroom-v0.49.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Published files come with <code>SHA256SUMS.txt</code>. Always verify the digest before installing:</p>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — verification</span></div>
+          <pre><code>cd downloads-folder
+sha256sum -c SHA256SUMS.txt</code></pre>
+        </div>
+
+        <h3>Build every package locally</h3>
+        <p><code>packaging/local/build-all.sh</code> builds the frontend, the Arch package, the <code>.deb</code>, the <code>.rpm</code>, the AppImage, the <code>.tar.gz</code> archive, SHA-256 checksums and an Ed25519-signed update manifest:</p>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — full local build</span></div>
+          <pre><code>./packaging/local/build-all.sh
+# → dist/local-release/wroom-0.49.0/
+#    wroom-0.49.0-1-x86_64.pkg.tar.zst
+#    Wroom_0.49.0_amd64.deb · Wroom-0.49.0-1.x86_64.rpm
+#    Wroom_0.49.0_amd64.AppImage · wroom-v0.49.0-linux-x86_64.tar.gz
+#    SHA256SUMS.txt · update-manifest.json · UPDATE_PUBLIC_KEY.txt</code></pre>
+        </div>
+
+        <h3>Requirements to build from source</h3>
+        <div class="doc-grid cols-2">
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-package"></use></svg></span>
+            <h4>System &amp; Tauri 2</h4>
+            <p>WebKitGTK 4.1, GTK 3, libsoup 3, librsvg, openssl, <code>base-devel</code>, Rust (<code>rustc</code>/<code>cargo</code>), Node.js 22 and npm. For packages: <code>patchelf</code>, <code>desktop-file-utils</code>, <code>libfuse2</code> (AppImage).</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg></span>
+            <h4>Optional features</h4>
+            <p><code>ollama</code> (local chat), <code>ffmpeg</code> and GStreamer (video), <code>bubblewrap</code> and <code>python3</code> (agent), <code>chromium</code> (driven browser), <code>tesseract</code> + <code>tesseract-data-fra</code> (OCR), <code>whisper-cpp</code> / Piper / <code>espeak-ng</code> (voice), <code>cloudflared</code> or Tailscale (tunnel).</p>
+          </div>
+        </div>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — development</span></div>
+          <pre><code>git clone https://github.com/actionazero/wroom.git
+cd wroom/desktop
+npm install
+npm run tauri dev        # development mode
+npm run tauri build      # binary + Tauri bundles</code></pre>
+        </div>
+
+        <h3>Command-line options</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Command</th><th>Effect</th></tr></thead>
+            <tbody>
+              <tr><td><code>wroom --version</code> / <code>-V</code></td><td>Prints the version and exits.</td></tr>
+              <tr><td><code>wroom --help</code> / <code>-h</code></td><td>Prints help.</td></tr>
+              <tr><td><code>wroom --quit</code></td><td>Stops the running Wroom instance.</td></tr>
+              <tr><td><code>wroom --background</code></td><td>Starts Wroom with a hidden window (24/7 service).</td></tr>
+              <tr><td><code>wroom --service-install</code></td><td>Installs and enables the 24/7 systemd user service.</td></tr>
+              <tr><td><code>wroom --service-status</code></td><td>Shows the 24/7 service status.</td></tr>
+              <tr><td><code>wroom --service-uninstall</code></td><td>Disables and removes the user service.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Where your data lives</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Location</th><th>Contents</th></tr></thead>
+            <tbody>
+              <tr><td><code>~/.local/share/wroom/</code></td><td><code>state.json</code> (settings, providers, jobs, favourites), <code>agent.db</code> (sessions, audit, connectors, memory), <code>workspace.db</code>, <code>backups/</code>, <code>thumbs/</code>, <code>logs/</code>, <code>models/</code>, <code>downloads/</code>.</td></tr>
+              <tr><td><code>~/.config/wroom/</code></td><td>Update signing private key (<code>update-signing-key.pem</code>, 600) and <code>secrets.json</code> fallback (600) when the system keychain is unavailable.</td></tr>
+              <tr><td><code>~/Pictures/Wroom/YYYY/MM/</code></td><td>Generated images and videos, organised by month (folder configurable in Settings › General).</td></tr>
+              <tr><td>System keychain</td><td>API keys, OAuth tokens, SQLCipher keys, connector secrets and MCP server secrets.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="doc-callout warn">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+          <div><p><strong>Never delete a keychain entry that holds a SQLCipher key</strong>: the matching encrypted database would become unreadable without a recovery key. Export your recovery key regularly from <strong>Diagnostics</strong>.</p></div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 03 -->
+      <section class="doc-section" id="providers">
+        <span class="doc-kicker">03 · Discover</span>
+        <h2>Providers &amp; models <a class="anchor" href="#providers" aria-label="Link to Providers"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Wroom does not ship models: it orchestrates the ones you choose. The <strong>Providers</strong> screen brings together Ollama, OpenRouter, DeepSeek, NVIDIA NIM and any OpenAI-compatible API.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/providers.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Providers screen with Ollama local, OpenRouter and DeepSeek configured and ready." data-caption="Providers screen — local Ollama, OpenRouter (text, images, videos) and DeepSeek ready.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — Ollama, OpenRouter and DeepSeek configured, with model detection and connection testing.</figcaption>
+        </figure>
+
+        <h3>Supported providers</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Provider</th><th>Use in Wroom</th><th>Typical configuration</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Ollama (local)</strong></td><td>Chat, AI employees, agent, memory/RAG embeddings.</td><td><code>http://127.0.0.1:11434</code> · model <code>gemma4:e2b</code> (or another installed model) · embeddings <code>nomic-embed-text</code>.</td></tr>
+              <tr><td><strong>OpenRouter</strong></td><td>Images, videos, fallback chat, model comparison.</td><td><code>https://openrouter.ai/api/v1</code> · image <code>google/gemini-3.1-flash-image</code> or <code>meta/muse-image-2</code> · video <code>meta/muse-video-2</code> · API key.</td></tr>
+              <tr><td><strong>DeepSeek</strong></td><td>Chat, agent, reasoning models.</td><td>OpenAI-compatible API · API key · model <code>deepseek-chat</code> or <code>deepseek-reasoner</code>.</td></tr>
+              <tr><td><strong>NVIDIA NIM</strong></td><td>Chat through an OpenAI-compatible API.</td><td>NIM base URL · API key · exact model name.</td></tr>
+              <tr><td><strong>OpenAI-compatible</strong></td><td>Any service exposing <code>/models</code> and <code>/chat/completions</code> (gateway, self-hosted server, another cloud).</td><td>Base URL, key, chat/image/video models, “Force models” mode when no catalogue is exposed.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Configure a provider</h3>
+        <div class="doc-steps">
+          <div class="doc-step"><strong>Add a provider</strong> from the <strong>Providers</strong> screen, pick its type (Ollama, OpenRouter, OpenAI-compatible) and give it a name.</div>
+          <div class="doc-step"><strong>Fill in the base URL and API key</strong> if needed. The key goes straight into the system keychain; the field then only shows a hint (<code>…9f3c</code>).</div>
+          <div class="doc-step"><strong>Test the connection</strong>: Wroom checks the catalogue (<code>/api/tags</code> for Ollama, <code>/models</code> elsewhere) and sends a real inference ping to catch a silent provider.</div>
+          <div class="doc-step"><strong>Detect models</strong>: models are listed and categorised as chat, image or video. Select the ones to use, or enable <strong>Force models</strong> to enter a name that is not in the catalogue.</div>
+        </div>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — check local Ollama</span></div>
+          <pre><code>systemctl status ollama
+ollama list
+ollama pull gemma4:e2b
+curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
+        </div>
+        <p>You can also download an Ollama model directly from the Providers screen: progress is shown live and the downloaded model automatically becomes the provider’s chat model. Ollama chat context is raised to <strong>16,384 tokens</strong> to fit the agent’s tool schemas.</p>
+
+        <h3>Keys, locations and privacy</h3>
+        <ul>
+          <li><strong>Key storage</strong>: system keychain (GNOME Keyring / Secret Service) first, otherwise <code>~/.config/wroom/secrets.json</code> with permissions <code>600</code>. Keys are never shown in clear after saving.</li>
+          <li><strong>OpenRouter images</strong>: Wroom uses the unified Images API (<code>POST /images</code>) for image-only models such as <code>meta/muse-image-2</code>, with automatic fallback to <code>/chat/completions</code> for compatible models.</li>
+          <li><strong>Image-to-video</strong>: the reference image is sent in <code>input_references</code>; Wroom falls back automatically if the model rejects <code>frame_images</code> (tested with <code>meta/muse-video-2</code>).</li>
+          <li><strong>Google Places (optional)</strong>: add a key in Providers to enrich <code>places_search</code> and local context (“I’m hungry”, “near me”) with ratings, reviews, “open now” and price level. Without a key, Wroom uses OpenStreetMap.</li>
+          <li><strong>Billing</strong>: calls to cloud providers are billed by those providers under their own pricing. Wroom shows estimated tokens and costs in Activity and supports custom pricing overrides (<code>pricingOverrides</code>).</li>
+        </ul>
+        <div class="doc-callout tip">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-lightbulb"></use></svg></span>
+          <div><p><strong>Automatic routing.</strong> The agent can pick its provider using the <code>auto</code>, <code>cost</code>, <code>latency</code>, <code>local</code> or <code>manual</code> strategy, with a circuit breaker (3 failures → 60 s pause) and automatic failover to a backup provider.</p></div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 04 -->
+      <section class="doc-section" id="studio">
+        <span class="doc-kicker">04 · Create</span>
+        <h2>Studio: Images, Video, Auto, Chat, Agent <a class="anchor" href="#studio" aria-label="Link to Studio"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">The Studio is where every creation starts. One composer, five modes, and jobs executed in the background by the Rust engine (queue, parallelism, cancellation, retry, resume).</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Studio with Auto mode selected, a campaign prompt and recent image generation results." data-caption="Wroom Studio — Auto mode, Aube campaign prompt and generation timeline.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — Auto mode selected, prompt being written and earlier results in the timeline.</figcaption>
+        </figure>
+
+        <h3>The five modes</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Mode</th><th>Use it for…</th><th>Behaviour</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Auto</strong></td><td>Writing naturally without picking a mode.</td><td>Detects intent (chat, image or video) from the text and attachments, then routes to the right engine.</td></tr>
+              <tr><td><strong>Images</strong></td><td>Generating or editing an image.</td><td>Text or reference image, character/style, negative prompt, social formats, repeat ×N.</td></tr>
+              <tr><td><strong>Video</strong></td><td>Creating, animating or extending a video.</td><td>Text or reference image, duration, resolution, format, storyboard, extension.</td></tr>
+              <tr><td><strong>Chat</strong></td><td>Asking questions, analysing documents, comparing models.</td><td>Live streaming, provider/model picker, memory and local context, attachments.</td></tr>
+              <tr><td><strong>Agent</strong></td><td>Accomplishing a multi-step task with tools.</td><td>Plan, tool calls, approvals, local RAG, voice, persistent sessions.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="studio-image"><span class="h3-tag">Images</span> Generate and declinate</h3>
+        <ul>
+          <li><strong>From text</strong> or <strong>from a reference image</strong> (several references allowed; above 8, some models may ignore a few).</li>
+          <li><strong>Character &amp; style</strong>: add a character description, a style and a negative “Avoid” prompt, or select a persistent <strong>character profile</strong> (name, description, style, things to avoid, optional reference image) in the composer or the animation dialog.</li>
+          <li><strong>Social networks</strong>: apply one of 10 presets (Instagram Post/Story/Reels, TikTok, YouTube Thumbnail/Video, X/Twitter, Facebook, LinkedIn, Pinterest) to adapt ratio, dimensions and prompt suffix.</li>
+          <li><strong>Repeat ×N</strong>: launch several variations of the same prompt in one go.</li>
+          <li><strong>Prompt library</strong>: save the current prompt (title, tags, image/video type), mark it as a favourite and reuse it in one click.</li>
+        </ul>
+
+        <h3 id="studio-video"><span class="h3-tag">Video</span> Generate, animate, extend</h3>
+        <ul>
+          <li><strong>Durations</strong>: 4, 5, 6, 8 or 10 s depending on the model, and up to 15, 20 or 30 s if the selected model supports it.</li>
+          <li><strong>Resolution and format</strong>: 480p, 720p or 1080p; 16:9, 9:16 or 1:1. Social presets automatically apply ratio, resolution and duration.</li>
+          <li><strong>From an image</strong>: the image becomes the first reference frame (sent in <code>input_references</code>, automatic fallback if the model rejects <code>frame_images</code>).</li>
+          <li><strong>Extend</strong>: chain extension steps (by step count or target duration, 6 by default) with automatic source + segment assembly through <code>ffmpeg</code>.</li>
+          <li><strong>Storyboard</strong>: deterministic or LLM-generated plan (2 to 6 scenes), editable before launch (title, prompt, duration, transition, order, add/remove), then scene-by-scene launch and final film assembly.</li>
+          <li><strong>Animate to video</strong> from the Library: 8 camera motions (zoom, pan, orbit, push-in, light wind, rain, subtle motion, dance/action), duration, format, character and social preset.</li>
+        </ul>
+
+        <h3 id="studio-auto"><span class="h3-tag">Auto</span> One prompt, the right engine</h3>
+        <p>Auto mode analyses your text and attachments: a question or explanation request goes to chat; an image or video creation request is routed to the matching generator; an attached image with “retouch”, “edit” or “variation” goes to image editing. Reference images and the character/style suffix are preserved.</p>
+        <div class="doc-code">
+          <div class="code-head"><span>examples — Auto mode</span></div>
+          <pre><code>"Explain the difference between SQLCipher and SQLite"        → Chat
+"Generate a packshot of an amber perfume on pale stone"     → Images
+"Animate this image with a slow zoom" (image attached)      → Video / animation
+"What restaurants are open near me?"                        → Chat + local places</code></pre>
+        </div>
+
+        <h3 id="studio-chat"><span class="h3-tag">Chat</span> Questions, documents and comparison</h3>
+        <ul>
+          <li><strong>Model of your choice</strong>: provider + model picker (remembered locally) or “Automatic” to keep the local-first chain. The model actually used is displayed.</li>
+          <li><strong>Live streaming</strong>: OpenAI-compatible SSE or Ollama NDJSON; the answer is written into the card as it arrives.</li>
+          <li><strong>Attachments</strong>: up to 10 files (documents, images, MP4), 20 MB per file and 50 MB total; prompt limit is 32,000 characters.</li>
+          <li><strong>Comparator</strong>: two models side by side on the same question, streaming.</li>
+          <li><strong>Regenerate / Continue</strong>: rerun the same question with the same provider, model and attachments; “Continue” keeps the provider/model of the conversation.</li>
+          <li><strong>Context</strong>: memory (preferences, interests, memories, location) re-injected on every request; local requests (“I’m hungry”, “near me”) enriched with real OpenStreetMap or Google Places venues.</li>
+        </ul>
+
+        <h3 id="studio-agent"><span class="h3-tag">Agent</span> Plan, use tools, report back</h3>
+        <p>Agent mode turns the Studio into an autonomous workspace. Describe a goal: Wroom creates a session and a run, displays the plan, calls tools and streams the answer.</p>
+        <div class="doc-grid cols-2">
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg></span>
+            <h4>Agentic loop</h4>
+            <p>Up to <strong>30 steps</strong> by default (100 max), a <strong>120,000-token</strong> budget (4,000,000 max), automatic context compaction, Auto/Low/Medium/High reasoning effort and a final tool-free summary if the limit is reached.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+            <h4>Approvals &amp; audit</h4>
+            <p>Each tool follows an <code>allow</code>, <code>ask</code> or <code>deny</code> policy. Sensitive actions open an approval dialog with a preview and scope <strong>Once / For this task / For this site / Always allow</strong> (or Session / 1 hour). Everything is logged.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-library"></use></svg></span>
+            <h4>Built-in tools</h4>
+            <p>Workspace files, sandboxed shell/Python (bubblewrap), web, Chromium/CDP browser, PDF/DOCX/XLSX/PPTX documents, OCR, local voice, memory, places, spaces, goals, automations, Computer Use and tools from your connectors/MCP servers.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-activity"></use></svg></span>
+            <h4>Continuity &amp; resume</h4>
+            <p>Checkpoints persisted after every step, exact resume via <code>agent.runResume</code>, automatic crash resume (2 attempts max), immediate cancellation, conversation cloning, branches and side chats, Markdown export.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg></span>
+            <h4>Local RAG &amp; sources</h4>
+            <p>Incremental vector index of the workspace and Library (Ollama embeddings, refreshed every 10 min or manually), hybrid lexical + semantic search, a “Local context used” panel and sources cited under answers.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span>
+            <h4>Sub-agents &amp; procedures</h4>
+            <p><code>delegate_task</code> and <code>delegate_tasks</code> (up to 5 sub-agents in parallel, restricted tools), plan mode with no action before validation, and turning a successful run into a reusable procedure (<code>agent.learnSkill</code>).</p>
+          </div>
+        </div>
+        <p>For the exhaustive reference of tools, policies, connectors and the agent API, see <a href="https://github.com/actionazero/wroom/blob/main/docs/AGENT.md" rel="noopener" target="_blank">docs/AGENT.md</a> and <a href="https://github.com/actionazero/wroom/blob/main/docs/COMPUTER_USE.md" rel="noopener" target="_blank">docs/COMPUTER_USE.md</a>.</p>
+
+        <h3>Queue and batches</h3>
+        <ul>
+          <li>Generations run in the Rust engine, in the background: follow them in the <strong>Queue</strong>, cancel, retry or resume failures.</li>
+          <li>Set the number of simultaneous generations (1 to 8) in <strong>Settings › Queue</strong>.</li>
+          <li><strong>Batches</strong>: import or paste prompts (one per line), export results as CSV, follow each batch.</li>
+          <li>The quick preview when hovering the Queue is rendered in a portal clamped to the window.</li>
+        </ul>
+      </section>
+
+      <!-- ============================================================ 05 -->
+      <section class="doc-section" id="library">
+        <span class="doc-kicker">05 · Create</span>
+        <h2>Library &amp; pro media <a class="anchor" href="#library" aria-label="Link to Library"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">All your generated images and videos land in the Library. It also doubles as a post-production workshop: sorting, views, retouching, upscaling, social formats, video, export and publishing.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Library with fifteen creations, type filters, collections, tags, favourites, sorting and saved views." data-caption="Wroom Library — 15 creations, type filters, collections, tags, favourites and sorting.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — 15 items, filters, collections, tags, favourites and saved views.</figcaption>
+        </figure>
+
+        <h3>Find and organise</h3>
+        <ul>
+          <li><strong>Files</strong>: stored in <code>~/Pictures/Wroom/YYYY/MM/</code>; metadata (prompt, dimensions, duration, SHA-256, tags, collection) lives in Wroom.</li>
+          <li><strong>Filters</strong>: type (All, Images, Video), batches, accounts, collections, tags, favourites, prompt search (<kbd>Ctrl</kbd> + <kbd>F</kbd>).</li>
+          <li><strong>Sorting</strong>: newest, oldest, largest, smallest, longest, shortest.</li>
+          <li><strong>Saved views</strong>: save active filters + sorting, apply or delete a view from the <strong>Views</strong> dialog.</li>
+          <li><strong>Collections &amp; tags</strong>: create/delete collections, bulk move, edit tags in the viewer.</li>
+          <li><strong>Trash, favourites, prompts</strong>: flag, clean up and reuse a media’s prompt in one click in the Studio.</li>
+        </ul>
+
+        <h3 id="library-editing">Image workshop: Transform, Retouch, Upscale, Social</h3>
+        <p>The media viewer opens a four-tab image editor:</p>
+        <div class="doc-grid cols-2">
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg></span>
+            <h4>Transform</h4>
+            <p>Rotation, flips, mouse cropping (handles, quick ratios 1:1, 16:9, 9:16, 4:3), proportional resizing, PNG/JPEG/WebP conversion with quality and preview before applying.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-wand"></use></svg></span>
+            <h4>Retouch</h4>
+            <p>Auto levels, brightness, contrast, saturation, warmth and sharpness with live preview. The original is kept and the edited version becomes a new item.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg></span>
+            <h4>Local upscale</h4>
+            <p>Lanczos3 enlargement ×2, ×3 or ×4 up to 16,384 px, with an optional blur mask. Nothing is sent to an external service.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg></span>
+            <h4>Social networks</h4>
+            <p>10 presets: Instagram Post/Story/Reels, TikTok, YouTube Thumbnail/Video, X/Twitter, Facebook, LinkedIn, Pinterest. Centred crop then exact resize; usable alone or in batch.</p>
+          </div>
+        </div>
+        <p><strong>Batch processing</strong> (<code>image.batchEdit</code>) applies resize, conversion, quality or social preset to a whole selection while keeping the originals, with a success/failure report.</p>
+
+        <h3 id="library-video">Video, audio and subtitles</h3>
+        <ul>
+          <li><strong>Built-in playback</strong>: video thumbnails and playback through GStreamer / <code>ffmpeg</code>; dimensions, duration, favourites, local C2PA provenance (<code>*.c2pa.json</code>).</li>
+          <li><strong>Trim &amp; keyframe</strong>: <code>video.trim</code> and <code>video.frame</code> at a precise timestamp.</li>
+          <li><strong>Local Whisper subtitles</strong>: audio extraction, <code>-osrt</code> transcription, <code>.srt</code> file next to the video, preview, copy and optional burn-in through <code>ffmpeg</code>.</li>
+          <li><strong>Audio</strong>: extraction to MP3/WAV/M4A, replacement with volume and fades, local voice-over (Piper or espeak-ng) with sidechain ducking of music under the voice.</li>
+          <li><strong>Multi-scene timeline</strong>: persistent projects (segments, transitions, audio tracks, texts, logo), per-segment effects (0.25×–4× speed, reverse playback, Ken Burns), waveform, snapping, keyframe thumbnails, undo/redo and export presets (Timeline 720p, YouTube 1080p, Reels/TikTok 9:16, square, WebM VP9).</li>
+          <li><strong>Batch exports</strong>: trimming, audio extraction, subtitles or preset video export across several files.</li>
+        </ul>
+
+        <h3 id="library-organisation">Duplicates, metadata and export</h3>
+        <ul>
+          <li><strong>SHA-256 duplicates</strong>: detection of identical groups and safe cleanup.</li>
+          <li><strong>EXIF metadata</strong> (<code>kamadak-exif</code>), file information, side-by-side comparison of two assets.</li>
+          <li><strong>Multi-selection ZIP export</strong> with a manifest, or individual export.</li>
+          <li><strong>Publishing</strong>: the <strong>Publish (Instagram / Facebook)</strong> button right in the viewer — see the next section.</li>
+        </ul>
+      </section>
+
+      <!-- ============================================================ 06 -->
+      <section class="doc-section" id="meta-connectors">
+        <span class="doc-kicker">06 · Create</span>
+        <h2>Meta connectors: Instagram, Facebook, Ads, WhatsApp <a class="anchor" href="#meta-connectors" aria-label="Link to Meta connectors"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Wroom integrates the Meta ecosystem both for the agent <em>and</em> in the Library: read ad performance, draft a post, publish a photo or Reels to Instagram, send a WhatsApp message or answer an incoming webhook.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors screen with Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendar and GitHub configured and tested." data-caption="Wroom Connectors — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendar and GitHub.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — Meta connectors and complementary services configured, secrets set and tests OK.</figcaption>
+        </figure>
+
+        <h3>The four Meta connectors</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Connector</th><th>Fields</th><th>Tools &amp; uses</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Instagram</strong><br><span class="dl-ext">type <code>instagram</code></span></td><td>Meta access token (secret) · Instagram Business account ID (<code>igUserId</code>).</td><td><code>instagram_profile</code>, <code>instagram_list_media</code>, <code>instagram_publish_image</code> (approval), plus photo/Reels publishing from the Library.</td></tr>
+              <tr><td><strong>Facebook Page</strong><br><span class="dl-ext">type <code>facebook</code></span></td><td>Page token (secret) · Page ID (<code>pageId</code>).</td><td><code>facebook_page_info</code>, <code>facebook_page_post</code> (approval), plus photo/video publishing from the Library.</td></tr>
+              <tr><td><strong>Meta Ads</strong><br><span class="dl-ext">type <code>metaAds</code></span></td><td>Meta access token with ads access (secret) · ad account (<code>adAccountId</code>, <code>act_…</code> or digits) · Graph API version (default <code>v20.0</code>).</td><td><code>meta_ads_insights</code> (spend, impressions, clicks, CTR, CPC, CPM, reach, actions) and <code>meta_ads_campaigns</code>. Read-only.</td></tr>
+              <tr><td><strong>WhatsApp Business</strong><br><span class="dl-ext">type <code>whatsapp</code></span></td><td>Meta access token · sender phone number ID (<code>phoneNumberId</code>) · default recipient (optional) · <code>verifyToken</code> and <code>appSecret</code> (webhook, optional).</td><td><code>whatsapp_send_message</code>, incoming webhook <code>GET/POST /v1/connectors/whatsapp/webhook</code>, automatic agent reply.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="meta-prerequisites">Prepare your Meta app</h3>
+        <p>The connectors use Meta’s Graph API with <strong>your own credentials</strong>. Wroom embeds no Meta account and stores no token outside the keychain and the isolated connector worker.</p>
+        <div class="doc-steps">
+          <div class="doc-step"><strong>Create a Meta app</strong> on <a href="https://developers.facebook.com/apps/" rel="noopener" target="_blank">developers.facebook.com</a> (Business type), then add the products you need: Facebook Login, Instagram Graph API / Instagram API, Marketing API, WhatsApp.</div>
+          <div class="doc-step"><strong>Link your assets</strong> in a Business portfolio: your Facebook Page, your Instagram <strong>Business or Creator</strong> account linked to that Page, your ad account and, for WhatsApp, your WhatsApp Business phone number.</div>
+          <div class="doc-step"><strong>Generate an access token</strong> (preferably long-lived) with the relevant permissions: <code>pages_show_list</code>, <code>pages_read_engagement</code>, <code>pages_manage_posts</code>, <code>instagram_basic</code>, <code>instagram_content_publish</code>, <code>ads_read</code>, <code>whatsapp_business_messaging</code>, <code>whatsapp_business_management</code>. Exact names may change with Graph API versions.</div>
+          <div class="doc-step"><strong>Note the IDs</strong>: the numeric Page ID (<code>pageId</code>), your Instagram Business account ID (<code>igUserId</code>), your ad account ID (<code>act_…</code>) and, for WhatsApp, the sender phone number ID (<code>phoneNumberId</code>).</div>
+          <div class="doc-step"><strong>Add the connector in Wroom</strong>: <strong>Connectors › New connector</strong>, choose the type, a readable name, paste the token into the secret field and the IDs into the public fields. Save, then click <strong>Test</strong>.</div>
+          <div class="doc-step"><strong>Enable the local API</strong> if you publish to Instagram or receive WhatsApp webhooks: <strong>Settings › API &amp; agent</strong>, then start a public tunnel when needed (see below).</div>
+        </div>
+        <div class="doc-callout warn">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+          <div><p><strong>Tokens and permissions.</strong> An expired, revoked or under-scoped token returns an error on test or publish. Regenerate it on Meta’s side, then edit the connector (leave the secret field empty to keep the existing secret, or paste the new token). Never share or commit a token.</p></div>
+        </div>
+
+        <h3 id="meta-instagram">Publish to Instagram from the Library</h3>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Publish media dialog in Wroom: Instagram caption, 2,200-character counter, temporary public URL and Publish button." data-caption="Publish media — Instagram selected, caption edited and temporary public URL.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — publishing a packshot to Instagram from the Library viewer.</figcaption>
+        </figure>
+        <div class="doc-steps">
+          <div class="doc-step"><strong>Open the media</strong> in the Library, then click <strong>Publish (Instagram / Facebook)</strong>.</div>
+          <div class="doc-step"><strong>Choose Instagram</strong> and the connector if you have several. Write the <strong>caption</strong> (2,200 characters max, live counter).</div>
+          <div class="doc-step"><strong>Check the temporary public URL</strong>: the local API must be running (otherwise an “Enable local API” button appears) and a <code>cloudflared</code> tunnel must be available, or enter a public base URL. A Tailscale tunnel is not reachable by Meta to fetch the media.</div>
+          <div class="doc-step"><strong>Click Publish</strong>: Wroom serves the media through an unpredictable <code>GET /v1/public/media/{token}</code> URL valid for 1 h, waits for the container status and publishes. The result shows the media ID and a link to the post.</div>
+        </div>
+        <ul>
+          <li><strong>Images</strong>: automatic JPEG conversion when needed, resized to 2048 px max.</li>
+          <li><strong>Videos</strong>: published as <strong>Reels</strong> (MP4/MOV), converted through <code>ffmpeg</code> if the format does not fit; the container status is tracked before publishing.</li>
+          <li><strong>Traceability</strong>: every publication is recorded in the audit log (<code>kind=publish</code>) and Graph API calls and tokens stay in the isolated worker.</li>
+        </ul>
+
+        <h3 id="meta-facebook">Publish to a Facebook Page</h3>
+        <ul>
+          <li>In the same dialog, choose <strong>Facebook Page</strong>: the photo or video is sent in <strong>multipart directly from the local file</strong> to <code>/{page}/photos</code> or <code>/{page}/videos</code>. No public exposure is needed.</li>
+          <li>The agent can also publish a text post with <code>facebook_page_post</code> (subject to approval) and read Page information with <code>facebook_page_info</code> (name, followers, category).</li>
+        </ul>
+
+        <h3 id="meta-ads">Meta Ads: read performance</h3>
+        <ul>
+          <li><code>meta_ads_insights</code> accepts <code>date_preset</code> (<code>today</code>, <code>yesterday</code>, <code>last_7d</code>, <code>last_30d</code>, <code>this_month</code>…) and <code>level</code> (<code>account</code>, <code>campaign</code>, <code>adset</code>, <code>ad</code>).</li>
+          <li><code>meta_ads_campaigns</code> lists campaigns in the ad account.</li>
+          <li>The connector is <strong>read-only</strong>: Wroom does not change your budgets, bids or ads. The agent can summarise figures, compare them and suggest actions for you to execute in Meta Ads Manager.</li>
+        </ul>
+
+        <h3 id="meta-whatsapp">WhatsApp Business: sending and incoming webhooks</h3>
+        <ul>
+          <li>Fill in the Meta token, <code>phoneNumberId</code>, an optional default recipient and, for the webhook, <code>verifyToken</code> and <code>appSecret</code>.</li>
+          <li>In the Meta console, set the callback URL to <code>https://&lt;your-tunnel&gt;/v1/connectors/whatsapp/webhook</code> with the same <code>verifyToken</code>. The <code>GET</code> request answers the verification challenge; <code>POST</code> requests are authenticated by the <code>X-Hub-Signature-256</code> signature compared in constant time.</li>
+          <li>An incoming message triggers an agent run, then the reply is sent back through <code>whatsapp_send_message</code>. The public tunnel is started from <strong>Connectors › Browser, voice &amp; agent</strong> (<code>cloudflared</code> or Tailscale).</li>
+        </ul>
+        <div class="doc-callout tip">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-lightbulb"></use></svg></span>
+          <div><p><strong>Good practice.</strong> For a campaign launch, ask the agent: “Prepare the Aube campaign: Instagram visual, Facebook post and last week’s Meta Ads report.” It will call the Meta tools, draft the copy and wait for your approval before publishing anything.</p></div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 07 -->
+      <section class="doc-section" id="other-connectors">
+        <span class="doc-kicker">07 · Create</span>
+        <h2>Other connectors, MCP &amp; Computer Use <a class="anchor" href="#other-connectors" aria-label="Link to Other connectors"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Beyond Meta, Wroom plugs into your daily tools. Each connector exposes tools to the agent with suitable approval policies: reads are generally allowed, sends and writes ask for your consent.</p>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Connector</th><th>Tools / capabilities</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Email (SMTP / IMAP)</strong></td><td><code>email_list</code>, <code>email_read</code>, <code>email_send</code>; Gmail and Outlook through OAuth2 (“Sign in with Google / Microsoft” buttons), labels, threads, drafts, attachments, IMAP search, OTP/password filter on read emails.</td></tr>
+              <tr><td><strong>Calendar</strong></td><td><code>calendar_upcoming</code>, <code>calendar_add_event</code>, <code>calendar_delete_event</code>; local ICS, ICS feeds, bidirectional CalDAV, Google Calendar OAuth2, Microsoft Graph.</td></tr>
+              <tr><td><strong>Telegram</strong></td><td><code>telegram_send_message</code>; BotFather bot, polling of allowed messages → agent run and automatic reply.</td></tr>
+              <tr><td><strong>Discord / Slack</strong></td><td>Sending and reading messages (webhook and/or bot); signed incoming events (<code>/v1/connectors/slack/events</code>, <code>/v1/connectors/discord/interactions</code>), persistent Slack Socket Mode and Discord Gateway.</td></tr>
+              <tr><td><strong>Generic webhook</strong></td><td><code>webhook_post</code> to n8n, Make, Zapier or your service; incoming webhook <code>/v1/hooks/{secret}</code> signed with HMAC-SHA256, rotatable secret.</td></tr>
+              <tr><td><strong>GitHub / Notion / RSS</strong></td><td>Notifications, issue search and creation; Notion search and page creation; RSS/Atom reading and automation trigger on new items.</td></tr>
+              <tr><td><strong>Productivity &amp; finance</strong></td><td>HubSpot CRM, Xero (invoices, contacts, refresh token rotation), Google Drive, Dropbox, Stripe (customers, payments — read-only), PayPal (transactions).</td></tr>
+              <tr><td><strong>Remote VM / server (SSH)</strong></td><td><code>vm_status</code>, <code>vm_exec</code>, <code>vm_upload</code>, <code>vm_download</code>; private key in the keychain, <code>StrictHostKeyChecking=accept-new</code>, transfers capped at 20 MB.</td></tr>
+              <tr><td><strong>Custom HTTP / OpenAPI</strong></td><td>Base URL, auth header, secret token and JSON tool list; import of an OpenAPI JSON spec (up to 40 operations as <code>custom_*</code> tools).</td></tr>
+              <tr><td><strong>Poppy</strong></td><td><code>poppy_manifest</code>, <code>poppy_call</code> for Poppy-compatible merchant agents.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>MCP servers</h3>
+        <p>Wroom is an MCP client for external servers over <strong>HTTP JSON-RPC</strong> or <strong>stdio</strong>. Add a server in <strong>Connectors › MCP servers</strong>; its tools are prefixed <code>mcp__&lt;id&gt;__&lt;tool&gt;</code>, require approval by default and are executed through <code>initialize</code> → <code>tools/list</code> / <code>tools/call</code>. HTTP sessions are persistent (session ID cached, retried on expiry) and stdio processes are restarted automatically. Header, token and environment secrets are stored in the keychain.</p>
+
+        <h3>Tools, skills and policies</h3>
+        <ul>
+          <li><strong>Policies</strong>: in <strong>Connectors › Tools &amp; skills</strong>, each tool is <code>Allow</code> (run directly), <code>Ask</code> (confirm inside Wroom) or <code>Deny</code> (blocked). Every action is logged.</li>
+          <li><strong>Custom skills</strong>: create a <code>skill_&lt;name&gt;</code> tool (sandboxed bash or Python script, input via <code>SKILL_INPUT</code>). Procedures learned by the agent (<code>agent.learnSkill</code>) join this list.</li>
+          <li><strong>Purchase guard</strong>: any browser, shell, webhook or skill action mentioning purchase, payment, cart, subscription or bank card is escalated to approval even if the tool is set to <code>allow</code>.</li>
+          <li><strong>Wroom agent kit</strong>: the <code>agent-kit/wroom</code> folder contains a ready-to-install skill for <code>~/.claude/skills/wroom</code> or ZIP export.</li>
+        </ul>
+
+        <h3>Computer Use (Wayland, disabled by default)</h3>
+        <p>Computer Use lets the agent capture the screen and drive keyboard and mouse on <strong>Wayland only</strong>: <code>screenshot</code>, <code>cursor_move</code>, <code>click</code>, <code>type_text</code>, <code>press_key</code>. Enable it explicitly in <strong>Settings › Computer Use</strong>; every action goes through the standard approval flow (screen preview, critical notification, “ask every time” or “always allow” scope).</p>
+        <ul>
+          <li><strong>Hyprland / wlroots</strong>: <code>grim</code> for capture, <code>wtype</code> + <code>wlrctl</code> for keyboard/pointer (fallback <code>ydotool</code>).</li>
+          <li><strong>KDE Plasma</strong>: <code>spectacle</code> and <code>ydotool</code> (<code>ydotoold</code> running, access to <code>/dev/uinput</code>).</li>
+          <li>Screenshots are confined to <code>~/.local/share/wroom/screenshots</code>; the matching REST/MCP API requires a <code>staff</code>-scoped key. Dedicated guide: <a href="https://github.com/actionazero/wroom/blob/main/docs/COMPUTER_USE.md" rel="noopener" target="_blank">docs/COMPUTER_USE.md</a>.</li>
+        </ul>
+      </section>
+
+      <!-- ============================================================ 08 -->
+      <section class="doc-section" id="memory">
+        <span class="doc-kicker">08 · Automate</span>
+        <h2>Memory &amp; context <a class="anchor" href="#memory" aria-label="Link to Memory"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Wroom keeps the thread: preferences, interests, memories, location and indexed documents are reused in Chat, Auto and the Agent — and always remain editable or removable.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/memory.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Memory screen: summary of preferences, interests, memories and saved location, with editable fields." data-caption="Settings › Memory — preferences, interests, memories and location, editable one by one.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — Memory panel: every item can be edited, deleted or cleared entirely.</figcaption>
+        </figure>
+
+        <h3>What Wroom remembers</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Item</th><th>Content</th><th>Used for</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Preferences</strong></td><td>Food, budget, style, habits, expected tone.</td><td>Injected into agent and Chat/Auto prompts; enriched by preferences expressed in conversation (“I like…”, “I prefer…”, “my budget…”).</td></tr>
+              <tr><td><strong>Interests</strong></td><td>Hobbies, projects, personal context.</td><td>Same prompt injection; helps the agent prioritise and personalise.</td></tr>
+              <tr><td><strong>Location</strong></td><td>City / neighbourhood and coordinates, saved manually or detected by IP once then cached.</td><td><code>places_search</code> and Chat/Auto local context (“I’m hungry” → restaurants around the location, radius expansion, OpenStreetMap fallback).</td></tr>
+              <tr><td><strong>Memories</strong></td><td>Durable facts saved by the agent (<code>memory_save</code>) or automatic reflection, with tags.</td><td>Semantic / keyword search (<code>memory.search</code>), deduplication on add, JSON import/export.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Automatic reflection &amp; embeddings</h3>
+        <ul>
+          <li>After every successful run, a light model call extracts 1 to 3 durable preferences or facts, deduplicated, vectorised and stored with the <code>reflection</code> tag. Can be disabled with <code>memoryReflection</code>.</li>
+          <li>Embeddings use Ollama (<code>nomic-embed-text</code> by default); if unavailable, Wroom falls back to keyword search.</li>
+          <li>Prompts <strong>re-read memory on every request</strong>: a deletion or clear-all takes effect immediately.</li>
+        </ul>
+
+        <h3>Edit, export, erase</h3>
+        <ul>
+          <li><strong>Settings › Memory</strong> (or the <strong>Memory</strong> button in Agent/Connectors): edit or delete each item, or click <strong>Clear all</strong> (preferences, interests, memories and location).</li>
+          <li><strong>Memory profile</strong>: import/export as ZIP or Markdown (Identity, Soul, Memory, Interests) from agent settings — handy to back up or move your profile.</li>
+          <li><strong>Cleanup</strong>: <code>memory.cleanup</code> removes duplicates and empty entries; memories can be imported/exported as JSON.</li>
+        </ul>
+        <div class="doc-callout tip">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg></span>
+          <div><p><strong>Local RAG.</strong> Beyond memory, Wroom indexes your workspace and Library inside <code>agent.db</code> (chunks + embeddings). The index refreshes every 10 min or via <code>agent.ragIndex</code>; the agent cites its sources and shows the “Local context used” panel.</p></div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 09 -->
+      <section class="doc-section" id="reminders">
+        <span class="doc-kicker">09 · Automate</span>
+        <h2>Reminders, automations &amp; 24/7 service <a class="anchor" href="#reminders" aria-label="Link to Reminders and automations"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Ask in natural language, or schedule precise scenarios: Wroom runs the agent, notifies you and keeps a record of every run.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/automations.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Automations screen: RSS watch, daily briefing, customer email monitoring and evening reminders." data-caption="Automations screen — RSS, daily, email and cron triggers, with dry run and run now.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — automations driven by an RSS feed, a daily time, unread email and a cron expression.</figcaption>
+        </figure>
+
+        <h3>Natural-language reminders</h3>
+        <p>In Chat, Auto or the Agent, simply write:</p>
+        <div class="doc-code">
+          <div class="code-head"><span>reminder examples</span></div>
+          <pre><code>"Remind me tomorrow at 10 to send the quote to Horizon"
+"Remind me in 30 minutes to check the Aube publication"
+"Tonight at 8:30 pm: back up the database"
+"Monday 9 am: weekly Meta Ads review"                  (weekly repeat)
+"2027-01-15 18:00: publish the launch post"            (ISO date)</code></pre>
+        </div>
+        <ul>
+          <li>Natural language accepts “tomorrow at 10”, “in 30 minutes”, “tonight at 8:30 pm”, “Monday 9 am” and ISO dates <code>YYYY-MM-DD HH:MM</code>.</li>
+          <li>Repeat: <code>once</code> (default), <code>daily</code> or <code>weekly</code>.</li>
+          <li>Agent tools: <code>reminder_create</code>, <code>reminder_list</code>, <code>reminder_delete</code>.</li>
+          <li>When due, Wroom delivers a <strong>notification</strong> and posts the reminder in the <strong>“Reminders”</strong> session. The scheduler checks due reminders continuously.</li>
+        </ul>
+
+        <h3>Automations</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Trigger</th><th>When the agent runs</th><th>Configuration</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Interval</strong></td><td>Every N minutes.</td><td><code>intervalMinutes</code></td></tr>
+              <tr><td><strong>Daily</strong></td><td>Every day at a given time.</td><td><code>time</code> (HH:MM)</td></tr>
+              <tr><td><strong>Cron</strong></td><td>Five-field cron expression.</td><td><code>cron</code> (e.g. <code>0 9 * * 1-5</code>)</td></tr>
+              <tr><td><strong>New RSS items</strong></td><td>A new article appears in an RSS/Atom feed (seen GUID/link remembered).</td><td><code>url</code> or connector, interval</td></tr>
+              <tr><td><strong>Incoming webhook</strong></td><td>Call to <code>POST /v1/hooks/{secret}</code> with <code>workflow_id</code> or <code>prompt</code>.</td><td>Secret in Connectors, API enabled, optional HMAC signature</td></tr>
+              <tr><td><strong>Unread email</strong></td><td>An unread email is detected in the configured connector.</td><td>Email connector, interval</td></tr>
+              <tr><td><strong>Calendar event</strong></td><td>An event is approaching (X minutes before, window in days).</td><td><code>leadMinutes</code>, <code>days</code>, calendar connector</td></tr>
+              <tr><td><strong>Manual</strong></td><td>On demand through “Run”.</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>Dry run</strong>: checks the trigger, prompt and next run without launching the agent.</li>
+          <li><strong>History</strong>: browse past runs, their status and result.</li>
+          <li><strong>Goals &amp; heartbeat</strong>: create goals (title, description, status, progress, milestones) and let the agent move them forward. The heartbeat periodically reviews active goals (configurable interval and quiet hours) and proposes or completes the next useful step.</li>
+        </ul>
+
+        <h3>24/7 service (window closed)</h3>
+        <p>Enable the systemd user service from <strong>Connectors › Browser, voice &amp; agent</strong> or from the command line. The unit <code>~/.config/systemd/user/wroom.service</code> starts <code>wroom --background</code> after the graphical session, with automatic restart on failure.</p>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — user service</span></div>
+          <pre><code>wroom --service-install     # install and enable the 24/7 service
+wroom --service-status      # check status
+journalctl --user -u wroom.service -f
+wroom --service-uninstall   # disable and remove the service</code></pre>
+        </div>
+        <p>With the service active, the agent, automations, heartbeat, reminders and webhooks keep running with the window closed. Launching <code>wroom</code> again from the launcher simply brings the existing window back to the front.</p>
+      </section>
+
+      <!-- ============================================================ 10 -->
+      <section class="doc-section" id="api-mcp">
+        <span class="doc-kicker">10 · Automate</span>
+        <h2>Local API, MCP &amp; mobile PWA <a class="anchor" href="#api-mcp" aria-label="Link to Local API and MCP"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Wroom exposes a REST API and an MCP server on <code>127.0.0.1:47821</code>, plus an installable mobile PWA. Everything is off or limited to your machine by default; you open network access knowingly.</p>
+
+        <h3>Enable the API</h3>
+        <div class="doc-steps">
+          <div class="doc-step"><strong>Settings › API &amp; agent</strong>: enable the local API. The default port is <code>47821</code>; Wroom suggests another one if it is busy.</div>
+          <div class="doc-step"><strong>Access</strong>: “This PC only” (recommended) or “Local network” (with LAN URLs). For outside access, use a TLS tunnel (<code>cloudflared</code> or Tailscale) or your own public URL.</div>
+          <div class="doc-step"><strong>API keys</strong>: create a <code>wsk_…</code> key with scope <code>read</code> (read-only) or <code>staff</code> (actions, Computer Use, approvals). Keys are SHA-256 hashed and rate-limited to 240 requests/minute per key.</div>
+        </div>
+
+        <h3>Main endpoints</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Method &amp; path</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /v1/health</code></td><td>Public health: score, checks, storage, maintenance and performance metrics (no secrets).</td></tr>
+              <tr><td><code>GET /v1/status</code></td><td>Service, egress, providers and API status.</td></tr>
+              <tr><td><code>POST /v1/chat</code> · <code>POST /v1/agent/runs</code></td><td>Start a chat question or an agent run (<code>{prompt, session_id?, employee_id?, provider_id?}</code>).</td></tr>
+              <tr><td><code>GET /v1/jobs</code> · <code>GET /v1/jobs/{id}</code> · <code>POST /v1/jobs/{id}/cancel</code></td><td>Track, read and cancel generations.</td></tr>
+              <tr><td><code>GET /v1/agent/runs/{id}</code> · <code>/stream</code> · <code>/cancel</code></td><td>Follow an agent run by polling or SSE, or cancel it immediately.</td></tr>
+              <tr><td><code>GET /v1/agent/sessions</code> · <code>/v1/agent/tools</code> · <code>/v1/agent/audit</code></td><td>Sessions, available tools, audit log.</td></tr>
+              <tr><td><code>GET/POST /v1/goals</code> · <code>/v1/workflows</code> · <code>POST /v1/workflows/{id}/run</code></td><td>Goals and automations.</td></tr>
+              <tr><td><code>POST /v1/hooks/{secret}</code></td><td>Incoming webhook: <code>{"workflow_id":"…"}</code> or <code>{"prompt":"…"}</code>, optional HMAC signature.</td></tr>
+              <tr><td><code>GET/POST /v1/connectors/whatsapp/webhook</code></td><td>WhatsApp Business verification and incoming messages.</td></tr>
+              <tr><td><code>POST /v1/computer/tool</code> · <code>GET /v1/computer/status</code></td><td>Computer Use (<code>staff</code> key, tool enabled).</td></tr>
+              <tr><td><code>POST /mcp</code> · <code>GET /app</code> · <code>GET /v1/public/media/{token}</code></td><td>MCP server, mobile PWA, temporary media URL for Instagram (valid 1 h).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — API examples</span></div>
+          <pre><code>export WROOM_KEY="wsk_…"
+curl -s http://127.0.0.1:47821/v1/health
+curl -s -H "Authorization: Bearer $WROOM_KEY" http://127.0.0.1:47821/v1/agent/tools
+curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
+  -H "Authorization: Bearer $WROOM_KEY" -H "Content-Type: application/json" \
+  -d '{"prompt":"Review my active goals"}'</code></pre>
+        </div>
+
+        <h3>MCP server (<code>/mcp</code>)</h3>
+        <p>Connect Claude, Cursor, n8n or any MCP client to <code>http://127.0.0.1:47821/mcp</code> with a Wroom key. Main tools: <code>wroom_status</code>, <code>wroom_generate</code>, <code>wroom_chat</code>, <code>wroom_get_job</code>, <code>wroom_list_jobs</code>, <code>wroom_cancel_job</code>, <code>wroom_list_employees</code>, <code>wroom_assign_task</code>, <code>wroom_agent_run</code>, <code>wroom_agent_status</code>, <code>wroom_audit</code>, <code>wroom_goal_list</code>, <code>wroom_goal_add</code>, <code>wroom_workflow_list</code>, <code>wroom_workflow_run</code>, plus Computer Use tools (<code>wroom_computer_status</code>, <code>wroom_screenshot</code>, <code>wroom_cursor_move</code>, <code>wroom_click</code>, <code>wroom_type_text</code>, <code>wroom_press_key</code>).</p>
+
+        <h3>Mobile PWA, tunnel and notifications</h3>
+        <ul>
+          <li><strong>PWA</strong>: open <code>http://127.0.0.1:47821/app</code> or the tunnel URL; sign in with a <code>staff</code> key stored locally on the device. Installable interface (manifest + service worker), offline queue replayed when the network returns, drag-and-drop attachments, SSE streaming, whisper dictation, audio playback, remote approvals and live browser view.</li>
+          <li><strong>Web Push notifications</strong>: VAPID key generated on first use (private key in the keychain); subscription stored via <code>POST /v1/push/subscribe</code>. Notifications work even with the PWA closed over HTTPS or localhost; the <code>/app/sw.js</code> service worker also handles Allow / Deny actions.</li>
+          <li><strong>Public tunnel</strong>: <code>cloudflared tunnel --url http://127.0.0.1:47821</code> or Tailscale fallback from <strong>Connectors › Browser, voice &amp; agent</strong>. The tunnel stops automatically when Wroom closes.</li>
+        </ul>
+
+        <h3>Docker &amp; VPS</h3>
+        <p>For an always-on runtime without a local graphical session:</p>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — headless container</span></div>
+          <pre><code>docker compose -f packaging/docker/docker-compose.yml up -d --build
+# Variables: WROOM_API_ENABLED=1, WROOM_API_PORT, WROOM_API_ACCESS=lan,
+#            WROOM_BOOTSTRAP_API_KEY=wsk_… (initial staff key, SHA-256 hashed)</code></pre>
+        </div>
+        <p>The multi-arch image <code>ghcr.io/actionazero/wroom:latest</code> (amd64 + arm64) is published by the Docker workflow. The <code>packaging/remote/</code> kit provides <code>setup-vps.sh</code>, <code>deploy-vps.sh</code>, <code>rollback-vps.sh</code> and <code>auto-update.sh</code> (daily systemd timer with SHA-256 verification). Never expose port 47821 in clear on the internet.</p>
+      </section>
+
+      <!-- ============================================================ 11 -->
+      <section class="doc-section" id="security">
+        <span class="doc-kicker">11 · Operate</span>
+        <h2>Security &amp; local-first <a class="anchor" href="#security" aria-label="Link to Security"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Wroom applies defence in depth: isolated secrets, encrypted databases, filtered network, sandbox, explicit approvals and a tamper-evident audit log. None of it leaves your machine without your consent.</p>
+
+        <h3>Secrets &amp; encryption at rest</h3>
+        <ul>
+          <li><strong>System keychain</strong> (GNOME Keyring / Secret Service) for API keys, OAuth tokens, SQLCipher keys and connector/MCP secrets. Fallback <code>~/.config/wroom/secrets.json</code> in mode <code>600</code> when the keychain is unavailable; legacy keys are migrated out of the data folder automatically.</li>
+          <li><strong>SQLCipher AES-256</strong> for <code>agent.db</code> and <code>workspace.db</code>, with automatic migration of plaintext SQLite databases. The workspace is differentially synced into a temporary working view (tmpfs): no plaintext workspace file is written to disk.</li>
+          <li><strong>Optional vault</strong>: lock/unlock with a passphrase stored in the keychain, key rotation (<code>vault.rotateKeys</code>), password-encrypted exportable/importable recovery key (<code>vault.exportRecovery</code> / <code>vault.importRecovery</code>).</li>
+          <li><strong>Browser profile encrypted at rest</strong> (AES-256-CBC ZIP via <code>openssl</code>, key in the keychain, decrypted only while Chromium runs).</li>
+        </ul>
+
+        <h3>Approvals, audit and integrity</h3>
+        <ul>
+          <li><strong>Tool policies</strong>: <code>allow</code> / <code>ask</code> / <code>deny</code>, with fine-grained scopes <strong>Once / For this task / For this site / Always allow</strong> (and Session / 1 hour). The approval dialog times out after 120 s (automatic denial).</li>
+          <li><strong>HMAC-signed audit log</strong>: HMAC-SHA256 chain (<code>prev_hash</code>/<code>hash</code>), periodic checkpoints (<code>agent.auditCheckpoint</code>, <code>agent.auditCheckpointVerify</code>), writes serialised with a <code>BEGIN IMMEDIATE</code> transaction. Sensitive arguments are redacted.</li>
+          <li><strong>Full backups</strong>: ZIP archive of <code>state.json</code>, <code>agent.db</code> and the workspace, optional AES-256 encryption with a passphrase, SHA-256 digest verified before any restore. Live restore with automatic safety backup; automatic repair of an unreadable <code>agent.db</code> from the latest verified backup.</li>
+        </ul>
+
+        <h3>Network, browser and sandbox</h3>
+        <ul>
+          <li><strong>Anti-SSRF</strong>: <code>web_fetch</code>, the browser, RSS feeds, webhooks and calendars reject <code>localhost</code>, <code>.local</code>, <code>.internal</code> and private, link-local or CGNAT addresses by default. The “Allow local / private network” option is off by default.</li>
+          <li><strong>L4/L7 egress proxy</strong>: web calls, connectors, remote MCP servers, network shell and Chromium go through a local proxy (<code>127.0.0.1</code>) with DNS pinning, re-validated redirects, blocked domains, optional allow-list, blocked methods (TRACE/TRACK always refused), maximum response size and executable download blocking. Browser downloads are confined to <code>~/.local/share/wroom/downloads</code> and quarantined when dangerous.</li>
+          <li><strong>Untrusted content &amp; anti-injection</strong>: web, email, RSS, MCP and browser outputs wrapped in <code>&lt;untrusted_content&gt;</code>; FR/EN classifier (17 families: prompt leaks, secret exfiltration, approval bypass, encoded payloads…) with strict mode and custom patterns; OTP/password filter on read emails.</li>
+          <li><strong>Bubblewrap sandbox</strong> for <code>run_shell</code> and <code>run_python</code>: only <code>/usr</code>, <code>/etc</code>, <code>/proc</code>, <code>/dev</code>, a disposable <code>/tmp</code> and the workspace mounted at <code>/workspace</code> are accessible; network is cut unless explicitly requested; CPU, process and file-size limits apply.</li>
+          <li><strong>Isolated connector worker</strong>: connectors and their secrets run in <code>wroom --connector-worker</code> (JSON-lines over stdin/stdout), supervised and restarted automatically; the main process only handles secret references.</li>
+          <li><strong>Computer Use</strong>: disabled by default, Wayland only, confined screenshots, standard approval and <code>staff</code>-scoped API key.</li>
+        </ul>
+        <div class="doc-callout danger">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+          <div><p><strong>Your responsibility.</strong> The cloud providers and connectors you enable receive the data you send them. Use least-privilege tokens, app passwords, dedicated API keys and review your audit log regularly.</p></div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 12 -->
+      <section class="doc-section" id="health-performance">
+        <span class="doc-kicker">12 · Operate</span>
+        <h2>Health &amp; performance <a class="anchor" href="#health-performance" aria-label="Link to Health and performance"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">The <strong>Diagnostics</strong> screen gives a clear view of Wroom’s and your machine’s health, and gathers safe maintenance operations: optimisation, vacuum, cache cleanup and benchmark.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Diagnostics screen: 98 out of 100 health score, nine OK checks, process metrics, storage breakdown and benchmark." data-caption="Wroom Diagnostics — 98/100 health, nine checks, metrics and local benchmark.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — health score, checks, performance metrics, storage and latest benchmark.</figcaption>
+        </figure>
+
+        <h3>Health score /100 and nine checks</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Check</th><th>What is verified</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Encrypted database</strong> <span class="chip warm">critical</span></td><td><code>PRAGMA quick_check</code> / <code>integrity_check</code> on SQLCipher <code>agent.db</code>, size, free pages.</td></tr>
+              <tr><td><strong>Audit log</strong> <span class="chip warm">critical</span></td><td>HMAC-SHA256 chain, checkpoint, number of verified entries.</td></tr>
+              <tr><td><strong>Backups</strong></td><td>Number of backups, age of the latest one, passphrase configured.</td></tr>
+              <tr><td><strong>Disk space</strong> <span class="chip warm">critical</span></td><td>Free space left on the data disk.</td></tr>
+              <tr><td><strong>Encrypted workspace</strong></td><td>Files, bytes, versions, conflicts, sync and encryption status.</td></tr>
+              <tr><td><strong>Connector worker</strong></td><td>Worker process active, restarts and crashes.</td></tr>
+              <tr><td><strong>Database maintenance</strong></td><td>Last optimisation, last VACUUM, last cleanup, free-page ratio.</td></tr>
+              <tr><td><strong>Process memory</strong></td><td>Resident memory (RSS), peak, CPU, threads, file descriptors.</td></tr>
+              <tr><td><strong>Active providers</strong></td><td>Number of enabled and ready providers.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Safe maintenance</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Action</th><th>Effect</th><th>Guarantees</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Optimise database</strong><br><code>diagnostics.optimize</code></td><td><code>ANALYZE</code> + <code>PRAGMA optimize</code> + WAL checkpoint. Reports bytes freed, free pages before/after, duration.</td><td>No VACUUM by default.</td></tr>
+              <tr><td><strong>Vacuum database</strong></td><td>Rewrites the database to reclaim free space (confirmation required).</td><td>Heavy but safe operation; backup recommended first.</td></tr>
+              <tr><td><strong>Scan / clean caches</strong><br><code>diagnostics.cleanup</code></td><td>Dry-run scan then two-step deletion of thumbnails, temporary files and publish cache older than 24 h, logs older than 7 days, screenshots older than 30 days.</td><td>Never touches databases, backups, workspace, models or downloads.</td></tr>
+              <tr><td><strong>Local benchmark</strong><br><code>diagnostics.benchmark</code></td><td>Measures SQLCipher read/write, audit verification, workspace status and total duration.</td><td>Result graded (fast / ok / slow), kept with history.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The history of the last 20 maintenance operations and the latest benchmark are stored in <code>agent.db</code>.</p>
+
+        <h3>Instrumented performance</h3>
+        <ul>
+          <li><strong>Process</strong>: RSS, peak RSS, CPU, threads, file descriptors, system load.</li>
+          <li><strong>Startup</strong>: backend duration (<code>startupMs</code>) and UI (<code>uiReadyMs</code>, <code>uiScriptMs</code>, <code>uiSnapshotMs</code>), UI heap.</li>
+          <li><strong>Database</strong>: SQLCipher connection pool (opened / cached), SQLite v10 indexes (<code>idx_runs_session</code>, <code>idx_usage_run</code>, <code>idx_audit_run</code>, <code>idx_sessions_updated</code>).</li>
+          <li><strong>IPC commands</strong>: ranking of the 25 slowest commands by cumulative time (count, average, max, last duration).</li>
+          <li><strong>Storage</strong>: breakdown by category (databases, backups, models, browser profile, caches, logs, other).</li>
+          <li><strong>Refresh</strong>: every 30 s, paused while the window is hidden to avoid wasting resources.</li>
+        </ul>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — health through the API</span></div>
+          <pre><code>curl -s http://127.0.0.1:47821/v1/health | python3 -m json.tool | head -40
+# → health.score, health.checks[], health.storage, health.maintenance,
+#   performance.runtime, performance.slowCommands… (no secrets)</code></pre>
+        </div>
+      </section>
+
+      <!-- ============================================================ 13 -->
+      <section class="doc-section" id="updates">
+        <span class="doc-kicker">13 · Operate</span>
+        <h2>Updates &amp; rollback <a class="anchor" href="#updates" aria-label="Link to Updates"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Wroom offers two complementary channels: GitHub Releases packages (for every distribution) and built-in Ed25519-signed updates (Arch package installation, one-click rollback).</p>
+        <div class="doc-grid cols-2">
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-github"></use></svg></span>
+            <h4>GitHub Releases</h4>
+            <p>On every <code>v*</code> tag, the <em>Release</em> workflow builds <code>.deb</code>, <code>.rpm</code>, AppImage, <code>.tar.gz</code> archive, <code>SHA256SUMS.txt</code> and release notes. Download and install the format for your distribution.</p>
+          </div>
+          <div class="doc-tile">
+            <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></span>
+            <h4>Built-in updates</h4>
+            <p>In <strong>Settings › About › Updates</strong>: Wroom checks a manifest (GitHub Releases API, generic JSON or local <code>file://</code>), downloads with SHA-256 verification and installs the Arch <code>.pkg.tar.zst</code> package via <code>pkexec pacman -U</code>.</p>
+          </div>
+        </div>
+
+        <h3>Configure built-in updates</h3>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Field</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Manifest URL</strong></td><td>GitHub Releases API (e.g. <code>https://api.github.com/repos/actionazero/wroom/releases/latest</code>), HTTPS generic JSON or a local <code>file:///…/update-manifest.json</code> file.</td></tr>
+              <tr><td><strong>GitHub token (optional)</strong></td><td>Required for a private repository; stored in the keychain, never shown again.</td></tr>
+              <tr><td><strong>Ed25519 public key (optional, 64 hex chars)</strong></td><td>Once set, Wroom <strong>rejects any unsigned or badly signed manifest</strong>. Paste the value from the generated <code>UPDATE_PUBLIC_KEY.txt</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Automatic check every 12 h (when enabled) and buttons <strong>Check now</strong>, <strong>Download</strong>, <strong>Install and restart</strong>. The Ed25519 signature covers the <code>version</code> + <code>SHA-256</code> pair; the package digest is then verified before installation.</p>
+
+        <h3>Publish a signed local release</h3>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — local release + signed manifest</span></div>
+          <pre><code>./packaging/local/build-all.sh
+# Also generates:
+#   dist/local-release/wroom-0.49.0/update-manifest.json
+#   dist/local-release/wroom-0.49.0/UPDATE_PUBLIC_KEY.txt
+#
+# Ed25519 private key: ~/.config/wroom/update-signing-key.pem (mode 600)
+# → back it up: without it you cannot sign a manifest accepted by
+#   installations that pinned the public key.</code></pre>
+        </div>
+        <p>In <strong>Settings › About › Updates</strong>, set the URL to <code>file:///path/to/update-manifest.json</code>, paste the public key into “Ed25519 public key”, save, then click <strong>Check now</strong>.</p>
+        <div class="doc-code">
+          <div class="code-head"><span>json — sample manifest</span></div>
+          <pre><code>{
+  "version": "0.49.0",
+  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.49.0/wroom-0.49.0-1-x86_64.pkg.tar.zst",
+  "sha256": "&lt;package sha256 digest&gt;",
+  "bytes": 14283270,
+  "signature": "&lt;Ed25519 signature hex (128 chars)&gt;",
+  "notes": "Signed local update Wroom 0.49.0",
+  "page": null
+}</code></pre>
+        </div>
+
+        <h3>Rollback</h3>
+        <ul>
+          <li>Before every update, the installed binary is backed up; <code>update.rollback</code> (the <strong>Roll back to …</strong> button) restores the previous version.</li>
+          <li>An “Update installed” banner invites you to restart Wroom to use the new version.</li>
+          <li><strong>VPS</strong>: <code>auto-update.sh</code> and its systemd timer keep the previous package in <code>/var/lib/wroom/previous.pkg.tar.zst</code>; <code>rollback-vps.sh</code> reinstalls this restore point and restarts the service.</li>
+        </ul>
+        <div class="doc-callout warn">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+          <div><p><strong>Formats.</strong> Built-in automatic installation targets the Arch <code>.pkg.tar.zst</code> package via <code>pkexec pacman -U</code>. For <code>.deb</code>, <code>.rpm</code> or AppImage, use GitHub Releases or your usual system tools.</p></div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 14 -->
+      <section class="doc-section" id="troubleshooting">
+        <span class="doc-kicker">14 · Operate</span>
+        <h2>Troubleshooting <a class="anchor" href="#troubleshooting" aria-label="Link to Troubleshooting"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <p class="doc-lead">Most problems come from a misconfigured provider, a missing system tool or an expired Meta token. Here are the most common cases and how to fix them.</p>
+        <div class="doc-table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Symptom</th><th>Likely cause</th><th>Fix</th></tr></thead>
+            <tbody>
+              <tr><td><strong>A provider stays in error or the test fails</strong></td><td>Service stopped, wrong URL/port, invalid key, unknown model, silent provider.</td><td>Check the base URL and key, then <strong>Test</strong>. For Ollama: <code>systemctl status ollama</code>, <code>ollama list</code>, <code>curl http://127.0.0.1:11434/api/tags</code>. If a model is missing from the catalogue, enable <strong>Force models</strong>.</td></tr>
+              <tr><td><strong>Models do not show up</strong></td><td>Catalogue not detected, gateway without <code>/models</code>.</td><td>Click <strong>Detect models</strong>; otherwise enter exact names manually (chat / image / video) and enable <strong>Force models</strong>.</td></tr>
+              <tr><td><strong>Image or video generation fails</strong></td><td>OpenRouter credits exhausted, image-only model called on the wrong endpoint, unsupported duration, rejected reference.</td><td>Check the provider’s credit and logs. For OpenRouter, Wroom falls back to the unified Images API then <code>/chat/completions</code>; for video, shorten the duration (4–10 s) or change format/ratio.</td></tr>
+              <tr><td><strong>A video does not play in Wroom</strong></td><td>Missing GStreamer plugins or <code>ffmpeg</code>.</td><td>Install <code>gst-plugins-base/good/bad/ugly</code>, <code>gst-libav</code> and <code>ffmpeg</code>, then restart Wroom.</td></tr>
+              <tr><td><strong>Keychain locked or unavailable</strong></td><td>Session without an unlocked Secret Service.</td><td>Unlock the keychain (kwallet / gnome-keyring) and restart Wroom. Do not delete Wroom entries: Wroom never regenerates an existing SQLCipher key. Fallback: <code>secrets.json</code> in mode 600.</td></tr>
+              <tr><td><strong>Database unreadable at startup</strong></td><td>Corrupted <code>agent.db</code>, abrupt shutdown.</td><td>Wroom attempts automatic repair from the latest verified backup (old DB kept in <code>backups/unreadable-agent-*.db</code>). Otherwise restore a backup or import your recovery key from <strong>Diagnostics</strong>.</td></tr>
+              <tr><td><strong>Instagram refuses to publish</strong></td><td>Local API disabled, no <code>cloudflared</code> tunnel, Tailscale tunnel, expired token, missing permissions, personal account, caption &gt; 2,200 characters.</td><td>Enable the local API, install <code>cloudflared</code> or enter a public base URL, check the account is Business/Creator linked to a Page, regenerate the token with <code>instagram_content_publish</code>, shorten the caption.</td></tr>
+              <tr><td><strong>Facebook Page or Meta Ads returns an error</strong></td><td>Wrong ID, token without <code>pages_manage_posts</code> or <code>ads_read</code>, expired token, inaccessible ad account.</td><td>Check <code>pageId</code> / <code>act_…</code>, regenerate a token with the right permissions, edit the connector and <strong>Test</strong>. Meta Ads is read-only.</td></tr>
+              <tr><td><strong>The WhatsApp webhook does not answer</strong></td><td>Non-public URL, different <code>verifyToken</code>, invalid <code>appSecret</code> signature, API disabled.</td><td>Enable the local API and tunnel, use the HTTPS URL <code>…/v1/connectors/whatsapp/webhook</code>, copy the same <code>verifyToken</code> to Meta and Wroom, set <code>appSecret</code>.</td></tr>
+              <tr><td><strong>PWA or tunnel unreachable</strong></td><td>No tunnel tool, busy port, missing <code>staff</code> key, HTTP instead of HTTPS for notifications.</td><td>Install <code>cloudflared</code> (or Tailscale), change the API port in Settings, open <code>/app</code> with a <code>staff</code> key, use HTTPS or <code>localhost</code> for the service worker and push.</td></tr>
+              <tr><td><strong>Computer Use fails</strong></td><td>X11 session, missing Wayland tool, <code>ydotoold</code> stopped, inaccessible <code>/dev/uinput</code>, option disabled.</td><td>Enable Computer Use in Settings, check Wayland, install <code>grim</code> + <code>wtype</code> + <code>wlrctl</code> (Hyprland/wlroots) or <code>spectacle</code> + <code>ydotool</code> (KDE), add your user to the <code>input</code> group, enable <code>ydotool.service</code> and log back in.</td></tr>
+              <tr><td><strong>Sandboxed shell or Python refuses to start</strong></td><td>Missing <code>bubblewrap</code> or sandbox disabled.</td><td>Install <code>bubblewrap</code> and <code>python3</code>. Only enable <code>allowUnsandboxed</code> if you fully understand the risk.</td></tr>
+              <tr><td><strong>API port 47821 is busy</strong></td><td>Another instance or service on the port.</td><td>Stop the other program (<code>ss -ltnp | grep 47821</code>), use the suggested port or pick another one in Settings › API &amp; agent.</td></tr>
+              <tr><td><strong>Invalid update signature</strong></td><td>Unsigned manifest, wrong public key, modified package.</td><td>Regenerate the manifest with <code>make-manifest.sh</code>, check the pinned public key matches <code>UPDATE_PUBLIC_KEY.txt</code> and the package SHA-256 is identical.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>Diagnostic tools</h3>
+        <ul>
+          <li><strong>Diagnostics › Self-test</strong>: verifies SQLite database, prompt-injection heuristic, purchase guard, OTP email filter, OpenAPI import, keychain, <code>bubblewrap</code>, Chromium, Whisper, TTS and <code>openssl</code>.</li>
+          <li><strong>Diagnostics ZIP export</strong>: <code>state.json</code>, <code>agent.db</code> and logs, without keychain secrets — useful to attach to a GitHub issue.</li>
+          <li><strong>Global self-test</strong> (<code>diagnostics.testAll</code>): tests every provider and connector.</li>
+        </ul>
+        <div class="doc-code">
+          <div class="code-head"><span>bash — collect useful information</span></div>
+          <pre><code>wroom --version
+wroom --service-status
+journalctl --user -u wroom.service -n 80 --no-pager
+curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
+        </div>
+      </section>
+
+      <!-- ============================================================ 15 -->
+      <section class="doc-section" id="faq">
+        <span class="doc-kicker">15 · Operate</span>
+        <h2>Technical FAQ <a class="anchor" href="#faq" aria-label="Link to Technical FAQ"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Does Wroom send any data to Action Azero?</summary>
+            <div class="faq-body"><p>No. Wroom has no central server and requires no account. The only outbound requests are those you trigger to AI providers, connectors, MCP servers or the update source you configure. Agent and browser traffic goes through the local egress proxy, which logs contacted domains.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>What is the difference between Chat, Auto and Agent?</summary>
+            <div class="faq-body"><p><strong>Chat</strong> answers a question with the selected provider/model, streaming, with memory, attachments and local context. <strong>Auto</strong> adds a routing layer: based on your text and files, it sends the request to Chat, Images or Video. <strong>Agent</strong> executes a multi-step task with tools, a plan, approvals and an audit trail.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>Can I use several providers at the same time?</summary>
+            <div class="faq-body"><p>Yes. Every enabled provider contributes its detected models: Ollama can handle local chat and embeddings, OpenRouter images and videos, DeepSeek or another OpenAI-compatible API reasoning. The agent can route by cost, latency, local preference or manual choice, and fail over to a backup on error.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>How do I back up and restore Wroom?</summary>
+            <div class="faq-body"><p>Create a full backup from <strong>Connectors › Browser, voice &amp; agent</strong> or <strong>Diagnostics</strong>: it archives <code>state.json</code>, <code>agent.db</code> and the workspace into a ZIP (encryptable with AES-256 using a passphrase) with a SHA-256 digest. Restore verifies the archive before applying it on restart; live restore creates an automatic safety backup. Also export your SQLCipher recovery key.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>Can the agent work while I am away from the screen?</summary>
+            <div class="faq-body"><p>Yes, with the 24/7 service: automations, reminders, heartbeat, webhooks and API runs keep going with the window closed. Tools marked <code>allow</code> run directly; those marked <code>ask</code> wait for your approval in Wroom or the mobile PWA and expire after 120 s.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>Does Wroom run on Windows or macOS?</summary>
+            <div class="faq-body"><p>Official packages and documentation target <strong>Linux x86_64</strong>. The Tauri 2 + Rust + React stack is cross-platform in principle, but Windows and macOS are neither packaged nor tested in this repository. For mobile access, use the PWA served by the local API.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>How do I run tests and contribute?</summary>
+            <div class="faq-body"><p>The repository is MIT licensed. The local CI <code>./scripts/check-all.sh</code> runs formatting, clippy, Rust tests, typecheck, Vitest, build, Playwright, shellcheck and real Tauri WebDriver E2E. GitHub Actions covers CI, release, Docker and Tauri E2E tests. Open an issue or pull request on <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">github.com/actionazero/wroom</a>.</p></div>
+          </details>
+        </div>
+      </section>
+
+      <div class="doc-end">
+        <div>
+          <h3>Didn’t find your answer?</h3>
+          <p>Open a GitHub issue with your version, distribution and steps to reproduce the problem.</p>
+        </div>
+        <div class="doc-end-actions">
+          <a class="btn btn-primary btn-sm" href="https://github.com/actionazero/wroom/issues/new" rel="noopener" target="_blank"><svg class="icon" aria-hidden="true"><use href="#i-github"></use></svg>Open an issue</a>
+          <a class="btn btn-secondary btn-sm" href="https://github.com/actionazero/wroom/blob/main/docs/AGENT.md" rel="noopener" target="_blank"><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>Agent reference</a>
+          <a class="btn btn-ghost btn-sm" href="#content"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>Back to top</a>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="../" aria-label="Wroom — home">
+            <img src="../../assets/img/wroom-logo.png" alt="" width="40" height="40">
+            <span class="brand-text"><span class="brand-name">Wroom</span></span>
+          </a>
+          <p>Local-first AI studio to create images and videos, chat with several models, delegate to an autonomous agent and publish to your social networks.</p>
+          <div class="footer-badges">
+            <span class="chip">MIT</span><span class="chip">Linux</span><span class="chip">Tauri 2 + Rust</span><span class="chip">FR / EN</span>
+          </div>
+        </div>
+        <div class="footer-col">
+          <h3>Product</h3>
+          <ul>
+            <li><a href="../#features">Features</a></li>
+            <li><a href="../#preview">App preview</a></li>
+            <li><a href="../#security">Security &amp; local-first</a></li>
+            <li><a href="../#downloads">Downloads</a></li>
+            <li><a href="../#faq">FAQ</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Documentation</h3>
+          <ul>
+            <li><a href="../documentation/">Full guide</a></li>
+            <li><a href="#installation">Installation</a></li>
+            <li><a href="#providers">Providers</a></li>
+            <li><a href="#meta-connectors">Meta connectors</a></li>
+            <li><a href="#troubleshooting">Troubleshooting</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Project</h3>
+          <ul>
+            <li><a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">Source code on GitHub<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="https://github.com/actionazero/wroom/releases" rel="noopener" target="_blank">Releases &amp; packages<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="https://github.com/actionazero/wroom/issues" rel="noopener" target="_blank">Report a bug<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="https://github.com/actionazero/wroom/blob/main/LICENSE" rel="noopener" target="_blank">MIT License<svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a></li>
+            <li><a href="../../documentation/" lang="fr">Guide français</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© <span data-year>2027</span> Action Azero · Wroom is released under the MIT License.</span>
+        <div class="footer-legal">
+          <a href="../">Home</a>
+          <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
+          <span>Documentation v0.49.0.</span>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../../assets/js/site.js" defer></script>
+</body>
+</html>

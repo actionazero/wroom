@@ -1,20 +1,119 @@
-# Wroom 0.49.0
+<div align="center">
 
-**Wroom** est une application de bureau locale-first (Tauri 2 + Rust + React) pour générer des images et des vidéos, discuter avec des IA et faire travailler des employés IA (identité, mémoire, compétences). Elle ne dépend d'aucun service imposé : vous choisissez vos propres fournisseurs.
+<img src="docs/assets/img/wroom-logo.png" width="96" alt="Logo Wroom">
 
-- Interface : **français** (par défaut) et **anglais**.
-- Licence MIT — © 2026 Action Azero (voir `LICENSE`).
+# Wroom
 
-## Fournisseurs IA (sans compte externe obligatoire)
+**Votre studio IA, en local.**  
+Images · Vidéos · Discussion multi-modèles · Agent autonome · Connecteurs Meta
 
-- **Ollama (local)** : chat et employés IA avec un modèle installé localement (par défaut `gemma4:e2b`, service `ollama` d'Arch Linux).
-- **OpenRouter** : images (`google/gemini-3.1-flash-image`), vidéos (`meta/muse-video-2`, génération et extension) et chat de secours ; clé API à renseigner dans l'application.
-- **DeepSeek** et **NVIDIA NIM** : chat via API compatible OpenAI.
-- Tout autre fournisseur **compatible OpenAI** peut être ajouté (URL de base, clé, modèle).
+[![Site officiel](https://img.shields.io/badge/site-actionazero.github.io%2Fwroom-7c6cff?style=flat-square)](https://actionazero.github.io/wroom/)
+[![Documentation](https://img.shields.io/badge/documentation-FR%20%2F%20EN-8b7bff?style=flat-square)](https://actionazero.github.io/wroom/documentation/)
+[![Licence MIT](https://img.shields.io/badge/licence-MIT-5be0b4?style=flat-square)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.49.0-ffb16e?style=flat-square)](desktop/package.json)
+[![Plateforme](https://img.shields.io/badge/Linux-x86__64-17142b?style=flat-square)](#téléchargements)
 
-Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexion, **détection automatique des modèles** (`/api/tags` pour Ollama, `/models` pour OpenRouter/OpenAI-compatible, avec catégorisation chat/image/vidéo), sélection des modèles détectés et **mode « Forcer les modèles »** pour utiliser des noms absents de la liste détectée (passerelles sans `/models`, modèles image/vidéo personnalisés). Les clés restent dans le trousseau système.
+[**Site vitrine**](https://actionazero.github.io/wroom/) · [**Documentation (FR)**](https://actionazero.github.io/wroom/documentation/) · [**Docs (EN)**](https://actionazero.github.io/wroom/en/documentation/) · [**Téléchargements**](https://github.com/actionazero/wroom/releases) · [**Signaler un bug**](https://github.com/actionazero/wroom/issues)
 
-## Fonctionnalités
+</div>
+
+![Wroom — Studio créatif en mode Auto](docs/assets/screens/studio.webp)
+
+**Wroom** est une application de bureau **local-first** (Tauri 2 + Rust + React) pour créer des images et des vidéos, discuter avec plusieurs modèles, organiser une bibliothèque média pro, publier sur Instagram et Facebook, et déléguer des tâches à un agent autonome. Elle n'impose aucun service : vous choisissez vos fournisseurs, vos clés restent dans le trousseau système et vos données vivent sur votre machine.
+
+- Interface **française** (par défaut) et **anglaise**, thèmes **sombre / clair / système**.
+- Licence **MIT** — © 2026 Action Azero.
+- Site officiel & documentation complète : **https://actionazero.github.io/wroom/** (sources dans [`docs/`](docs/), déployé par [`.github/workflows/pages.yml`](.github/workflows/pages.yml)).
+
+## Aperçu
+
+| Bibliothèque média pro | Agent autonome | Publication Instagram / Facebook |
+| :---: | :---: | :---: |
+| ![Bibliothèque Wroom](docs/assets/screens/library.webp) | ![Agent Wroom](docs/assets/screens/agent.webp) | ![Publier sur Instagram](docs/assets/screens/publish.webp) |
+| **Connecteurs Meta & outils** | **Santé & diagnostics** | **Fournisseurs & modèles** |
+| ![Connecteurs Wroom](docs/assets/screens/connectors.webp) | ![Diagnostics Wroom](docs/assets/screens/diagnostics.webp) | ![Fournisseurs Wroom](docs/assets/screens/providers.webp) |
+
+## Fonctionnalités clés
+
+- **Studio créatif** — modes **Auto**, **Images**, **Vidéo**, **Discuter** et **Agent** dans un composeur unique. Génération d'images (texte ou référence, personnages, presets sociaux, promptothèque), vidéos de 4–10 s jusqu'à 30 s selon le modèle (480p/720p/1080p, 16:9, 9:16, 1:1), storyboard multi-scènes, prolongation par étapes, streaming et comparateur de deux modèles.
+- **Bibliothèque média pro** — stockage dans `~/Pictures/Wroom/AAAA/MM/`, filtres, collections, tags, favoris, tri, vues enregistrées, recherche par prompt, corbeille, doublons SHA-256, EXIF, comparaison, export ZIP. Édition d'image (Transformer, Retouche, **upscale Lanczos ×2–×4**, 10 formats sociaux), animation image → vidéo, timeline vidéo multi-pistes, sous-titres Whisper, audio et voix off.
+- **Agent autonome** — plan, appels d'outils, approbations fines (une fois / tâche / site / toujours), checkpoints et reprise, RAG local, mémoire, sous-agents, mode plan, sources citées, sessions par projet, export Markdown. Outils : fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix locale, connecteurs et MCP.
+- **Connecteurs Meta** — **Instagram** (profil, médias, publication photo/Reels), **Facebook Page** (post, statistiques, publication photo/vidéo en multipart local), **Meta Ads** (insights et campagnes en lecture seule), **WhatsApp Business** (envoi + webhook entrant signé). Publication directe depuis la Bibliothèque avec légende éditable, URL publique temporaire (1 h) pour Instagram, conversion JPEG/Reels automatique et audit `publish`.
+- **Autres connecteurs** — e-mail SMTP/IMAP (OAuth2 Google/Microsoft), calendrier (ICS, CalDAV, Google, Microsoft), Telegram, Discord, Slack, webhooks, GitHub, Notion, RSS, HubSpot, Xero, Google Drive, Dropbox, Stripe, PayPal, Poppy, VM SSH, HTTP personnalisé/OpenAPI et serveurs MCP (HTTP + stdio).
+- **Mémoire & rappels** — préférences, intérêts, souvenirs et position modifiables ou effaçables (Réglages › Mémoire), réflexion automatique, embeddings Ollama avec repli mots-clés. Rappels en langage naturel (« rappelle-moi demain à 10 h », « dans 30 minutes », « lundi 9 h », dates ISO, répétition daily/weekly), automatisations intervalle / quotidien / cron / RSS / webhook / e-mail / calendrier, objectifs, heartbeat et service 24/7.
+- **Local-first & sécurité** — aucun serveur Wroom ; clés au trousseau système (repli `secrets.json` 600) ; `agent.db` et workspace chiffrés en continu avec **SQLCipher AES-256** ; coffre volontaire et clé de récupération ; audit signé HMAC-SHA256 avec points d'ancrage ; anti-SSRF, proxy egress L4/L7 avec DNS pinning ; anti-injection FR/EN ; worker connecteurs isolé ; sauvegardes vérifiées SHA-256 et restauration live ; Computer Use Wayland désactivé par défaut ; mises à jour signées **Ed25519**.
+- **Santé & performances** — écran Diagnostics avec **score /100** et neuf contrôles, optimisation (`ANALYZE`, `PRAGMA optimize`, checkpoint WAL), `VACUUM`, nettoyage sécurisé des caches en deux temps, benchmark local, métriques processus/démarrage/commandes IPC lentes, index SQLite v10 et `GET /v1/health` enrichi.
+- **API locale, MCP & PWA** — REST et MCP sur `127.0.0.1:47821` avec clés `wsk_…` (portées `read` / `staff`), PWA mobile installable (`/app`) avec file hors ligne, approbations à distance et notifications Web Push, déploiement Docker/VPS et kit agent (`agent-kit/wroom`).
+
+## Téléchargements
+
+Les paquets Linux x86_64 sont publiés dans les [GitHub Releases](https://github.com/actionazero/wroom/releases) (workflow `.github/workflows/release.yml` à chaque tag `v*`), avec `SHA256SUMS.txt` :
+
+| Format | Distributions | Installation |
+| --- | --- | --- |
+| **Arch** `.pkg.tar.zst` | Arch Linux / Mainstream OS | `./packaging/arch/build-pkg.sh --install` (build local + `pkexec pacman -U`) |
+| **Debian** `.deb` | Debian, Ubuntu, Linux Mint… | `sudo apt install ./Wroom_0.49.0_amd64.deb` |
+| **Fedora** `.rpm` | Fedora, RHEL, Rocky, Alma, openSUSE | `sudo dnf install ./Wroom-0.49.0-1.x86_64.rpm` |
+| **AppImage** | Toutes distributions x86_64 | `chmod +x Wroom_0.49.0_amd64.AppImage && ./Wroom_0.49.0_amd64.AppImage` |
+| **Archive** `.tar.gz` | Toutes distributions x86_64 | `tar -xzf wroom-v0.49.0-linux-x86_64.tar.gz && ./wroom` |
+
+Construire tous les paquets localement (Arch, `.deb`, `.rpm`, AppImage, archive, `SHA256SUMS.txt`, manifeste signé) :
+
+```bash
+./packaging/local/build-all.sh
+# → dist/local-release/wroom-0.49.0/
+```
+
+Guide détaillé (prérequis, compilation, chemins de données, mises à jour) : [Installation & mise en route](https://actionazero.github.io/wroom/documentation/#installation).
+
+## Documentation
+
+- **Site & guide complet** : [Français](https://actionazero.github.io/wroom/documentation/) · [English](https://actionazero.github.io/wroom/en/documentation/)
+- **Références dans le dépôt** : [`docs/AGENT.md`](docs/AGENT.md) (plateforme agent, outils, connecteurs, MCP, audit) · [`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md) (Wayland, outils, sécurité) · [`docs/E2E.md`](docs/E2E.md) (tests Playwright et WebDriver Tauri).
+- **Pages du site** : [`docs/index.html`](docs/index.html) (FR), [`docs/en/index.html`](docs/en/index.html) (EN), [`docs/documentation/index.html`](docs/documentation/index.html) (FR), [`docs/en/documentation/index.html`](docs/en/documentation/index.html) (EN). Vérification locale : `node scripts/check-site.mjs`.
+
+## Développement & tests
+
+```bash
+cd desktop
+npm install
+npm run tauri dev             # lancement en développement
+npm run tauri build           # binaire + paquets Tauri
+npm test                      # tests UI / i18n / logique (Vitest)
+npm run build && npm run test:e2e   # E2E Playwright (app réelle + PWA)
+cd src-tauri && cargo test --lib     # tests Rust
+```
+
+CI locale complète (sans GitHub) : `./scripts/check-all.sh` (fmt, clippy, tests Rust, typecheck, Vitest, build, Playwright, shellcheck, smoke + E2E Tauri WebDriver réels). CI GitHub Actions : `.github/workflows/ci.yml`, `release.yml`, `docker.yml`, `tauri-e2e.yml` et `pages.yml`.
+
+Prérequis principaux : WebKitGTK 4.1, GTK 3, libsoup 3, librsvg, openssl, `base-devel`, Rust, Node.js 22, npm ; Ollama (chat local), `ffmpeg` + GStreamer (vidéo), `bubblewrap` + `python3` (agent), `chromium` (navigateur piloté), `tesseract` (OCR), `whisper-cpp` / Piper / `espeak-ng` (voix), `cloudflared` ou Tailscale (tunnel). Voir [Installation](https://actionazero.github.io/wroom/documentation/#installation).
+
+## Structure
+
+```text
+wroom/
+├── docs/                         # Site GitHub Pages (HTML/CSS/JS, FR + EN, captures) + docs/AGENT.md, COMPUTER_USE.md, E2E.md
+├── scripts/check-site.mjs        # Vérification des liens, ancres et assets du site
+├── .github/workflows/pages.yml   # Workflow GitHub Actions Pages
+├── agent-kit/wroom/              # Skill agent (SKILL.md + références)
+├── branding/                     # Sources SVG/PNG des avatars Wroom & Action Azero
+├── packaging/                    # Arch, AppImage/deb/rpm, Docker, Flatpak, VPS, manifeste signé
+└── desktop/
+    ├── src/renderer/             # UI React (Studio, Bibliothèque, Agent, Connecteurs, Diagnostics…)
+    ├── src/shared/               # Types, règles partagées, i18n FR/EN
+    ├── e2e/                      # Tests Playwright
+    └── src-tauri/                # Backend Rust (moteur, agent, connecteurs, API, chiffrement…)
+```
+
+## Licence
+
+Wroom est distribué sous **licence MIT** — © 2026 Action Azero. Voir [`LICENSE`](LICENSE).
+
+---
+
+## Historique des versions
+
+> Journal détaillé des évolutions, de la version 0.49.0 à la version 0.6.0. Pour une vue synthétique et à jour, consultez le [site officiel](https://actionazero.github.io/wroom/) et la [documentation](https://actionazero.github.io/wroom/documentation/).
 
 - **Studio** : génération d'images, de vidéos et chat. Les tâches sont exécutées en arrière-plan par le moteur Rust (file d'attente, plusieurs tâches en parallèle, annulation, relance, reprise des échecs).
 - **Images et vidéos** enregistrées dans la bibliothèque (`~/Pictures/Wroom/AAAA/MM/`), avec vignettes vidéo et lecture intégrée (ffmpeg/GStreamer), dimensions, durée, favoris, corbeille, recherche et filtres.
@@ -135,92 +234,3 @@ Les fournisseurs se configurent dans l'écran **Fournisseurs** : test de connexi
 - **Annulation fiable** : une tâche annulée pendant sa génération n'est plus écrasée par le résultat tardif du fournisseur.
 - **Notifications système** : à la fin d'une génération ou en cas d'échec (désactivables dans Réglages › Notifications).
 - **Réglages nettoyés** : onglets Sécurité/Diagnostic/À propos/File d'attente/API & agent sans restes de l'ancienne version, suppression des options Cloudflare/domaine non prises en charge, page Employés simplifiée (plus de gestion de comptes).
-
-## Prérequis (Arch Linux / Mainstream OS)
-
-- WebKitGTK 4.1, GTK 3, libsoup 3, librsvg, openssl, `base-devel`.
-- Rust (`rustc`/`cargo`), Node.js + npm.
-- Ollama (service `ollama.service`, modèle `gemma4:e2b` installé) pour le chat local ; clé OpenRouter pour les images et vidéos.
-- GStreamer (`gst-plugins-base/good/bad/ugly`, `gst-libav`) pour la lecture vidéo dans l'application.
-- Computer Use (optionnel, Wayland uniquement) : `grim` + `wtype` + `wlrctl` (Hyprland/wlroots, `wlrctl` est sur l'AUR) ou `spectacle` + `ydotool` (KDE Plasma). Wroom bascule automatiquement sur `ydotool` si `wlrctl` manque. Voir `docs/COMPUTER_USE.md`.
-- Agent : `bubblewrap` (sandbox shell/Python) et `python3` (connecteur e-mail) ; optionnels : `chromium` (navigateur piloté CDP), `tesseract` + `tesseract-data-fra` (OCR FR/EN), `whisper-cpp` + modèle ggml-base (transcription locale, téléchargeable depuis l’UI), `espeak-ng` (repli TTS), Piper (voix neuronale installable depuis l’UI), `cloudflared` ou `tailscale` (tunnel public / accès distant).
-
-## Installation native (Arch Linux / Mainstream OS)
-
-Le paquet Arch est construit à partir du binaire release et installé proprement par `pacman` (binaire `/usr/bin/wroom`, lanceur et icônes dans `/usr/share`, suivi des mises à jour et désinstallation via `pacman -R wroom`) :
-
-```bash
-./packaging/arch/build-pkg.sh --install   # compile, fabrique le paquet et l'installe via pkexec pacman -U
-pacman -Q wroom                           # vérifie l'installation
-wroom --version                           # affiche la version
-```
-
-- `packaging/arch/build-pkg.sh` utilise `makepkg` et écrit le paquet dans `desktop/src-tauri/target/release/bundle/arch/`.
-- Options de ligne de commande : `wroom --version`, `wroom --help`, `wroom --quit` (arrête l'instance en cours) ; une seconde instance sans option ramène simplement la fenêtre existante au premier plan.
-
-## Tests
-
-```bash
-cd desktop
-npm test                      # tests UI / i18n / parseur de lots / agent (Vitest)
-npm run build && npm run test:e2e  # 19 scénarios Playwright dans Chromium (app réelle + PWA)
-cd src-tauri && cargo test --lib   # tests Rust (fournisseurs, snapshot, jobs, batch, moteur, Computer Use, agent, MCP, connecteurs, documents, sandbox)
-```
-
-La CI locale complète (sans GitHub) : `./scripts/check-all.sh`. Elle enchaîne fmt/clippy/tests Rust, typecheck/Vitest/build/Playwright, shellcheck et les E2E Tauri WebDriver réels (smoke + interactif). Pour construire tous les paquets localement : `./packaging/local/build-all.sh` (Arch, deb, rpm, AppImage, tar.gz, SHA256SUMS). La CI GitHub Actions (`.github/workflows/ci.yml`) reste disponible lorsque le quota le permet. Voir `docs/E2E.md`.
-
-## Développement et build
-
-```bash
-cd desktop
-npm install
-npm run tauri dev
-npm run tauri build
-```
-
-Sorties :
-- `desktop/src-tauri/target/release/wroom`
-- `desktop/src-tauri/target/release/bundle/deb/Wroom_0.45.0_amd64.deb`
-- `desktop/src-tauri/target/release/bundle/rpm/Wroom-0.45.0-1.x86_64.rpm`
-- paquet Arch : `./packaging/arch/build-pkg.sh --skip-build` → `desktop/src-tauri/target/release/bundle/arch/wroom-0.45.0-1-x86_64.pkg.tar.zst`
-
-## Structure
-
-```
-wroom/
-├── agent-kit/wroom/        # skill agent (SKILL.md + références)
-├── docs/COMPUTER_USE.md    # Computer Use Wayland (outils, prérequis, sécurité)
-├── docs/AGENT.md           # Plateforme agent (boucle, outils, connecteurs, MCP, audit, sécurité)
-├── branding/               # sources SVG/PNG des avatars Wroom & Action Azero
-├── packaging/arch/         # PKGBUILD, wroom.desktop et build-pkg.sh (paquet Arch/Mainstream OS)
-├── desktop/
-│   ├── src/renderer/       # UI React (écrans : Studio, File d'attente, Bibliothèque, Employés, Fournisseurs, Réglages, Guide)
-│   ├── src/shared/         # types et règles partagés (TS) + i18n fr/en
-│   ├── package.json
-│   └── src-tauri/          # backend Rust (Tauri 2)
-│       ├── src/models.rs   # modèle de données sérialisé (camelCase)
-│       ├── src/store.rs    # état, persistance, vues snapshot, fournisseurs
-│       ├── src/commands.rs # dispatcher IPC + commandes
-│       ├── src/engine.rs   # moteur de génération (Ollama, OpenRouter images/vidéos, OpenAI-compatible)
-│       ├── src/jobs.rs     # jobs, lots, références, chat, bibliothèque
-│       ├── src/staff.rs    # employés, profils, tâches
-│       ├── src/api_server.rs # serveur REST + MCP (axum)
-│       ├── src/computer.rs # Computer Use Wayland (outils, approbations, backends)
-│       ├── src/agent.rs    # Boucle agent, approbations, audit, planificateur, heartbeat
-│       ├── src/agent_db.rs # Stockage SQLite (sessions, runs, audit, objectifs, workflows, connecteurs…)
-│       ├── src/agent_llm.rs # Chat tool-calling (Ollama + OpenAI-compatible), embeddings
-│       ├── src/agent_tools.rs # Outils intégrés (fichiers, sandbox, web, navigateur, documents, mémoire…)
-│       ├── src/browser.rs  # Navigateur Chromium piloté via CDP
-│       ├── src/sandbox.rs  # Exécution shell/Python sandboxée (bubblewrap)
-│       ├── src/documents.rs # Génération PDF/DOCX/XLSX/PPTX/HTML/MD
-│       ├── src/connectors.rs # Connecteurs (e-mail, calendrier, Telegram, GitHub, Notion, RSS…)
-│       ├── src/mcp_client.rs # Client MCP (HTTP JSON-RPC + stdio)
-│       ├── src/voice.rs    # Voix locale (whisper.cpp, Piper neuronale, espeak-ng)
-│       ├── src/tunnel.rs   # Tunnel public cloudflared / Tailscale
-│       ├── src/push.rs     # Notifications Web Push PWA (VAPID + aes128gcm)
-│       ├── src/net_guard.rs # Anti-SSRF, domaines bloqués, redirections sûres
-│       ├── src/update.rs   # Vérification/téléchargement/installation des mises à jour
-│       └── src/lib.rs      # setup Tauri, protocole wroom-media, heartbeat
-├── LICENSE
-└── README.md
-```
