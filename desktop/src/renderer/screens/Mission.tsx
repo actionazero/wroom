@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowRight, Bot, CheckCircle2, CircleStop, Clock3, ExternalLink, Film, Image as ImageIcon, LayoutDashboard, ListChecks, Play, RefreshCw, ShieldAlert, Sparkles, Timer, Wrench, XCircle } from "lucide-react";
+import { Activity, ArrowRight, BookOpen, Bot, CheckCircle2, CircleStop, Clock3, ExternalLink, Film, Image as ImageIcon, LayoutDashboard, ListChecks, Play, RefreshCw, ShieldAlert, Sparkles, Timer, Wrench, XCircle } from "lucide-react";
 import { t } from "@shared/i18n";
 import { formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
 import { call } from "../lib/api";
@@ -84,6 +84,8 @@ export interface MissionInboxItem {
   tokens?: number;
   costUsd?: number;
   ideaId?: string;
+  skillId?: string;
+  version?: number;
   title?: string;
   body?: string;
   source?: string;
@@ -242,7 +244,7 @@ export function Mission() {
 
   // Rafraîchissement événementiel (runs, outils, plans, médias) avec un léger debounce.
   useEffect(() => {
-    const interesting = new Set(["agent.run", "agent.message", "agent.tool", "agent.tool_result", "agent.plan", "agent.status", "agent.security", "job", "asset"]);
+    const interesting = new Set(["agent.run", "agent.message", "agent.tool", "agent.tool_result", "agent.plan", "agent.status", "agent.security", "goal.task", "skill", "job", "asset"]);
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onEntity((type) => {
       if (!interesting.has(type)) return;
@@ -562,6 +564,27 @@ export function Mission() {
                               {item.sessionId && (
                                 <Button size="sm" variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => openSession(item.sessionId)} className="ml-auto">{t("Voir")}</Button>
                               )}
+                            </div>
+                          </article>
+                        );
+                      }
+                      if (item.kind === "skill") {
+                        return (
+                          <article key={item.id} className="glass-card rounded-[16px] p-3.5" data-testid={`mission-skill-${item.skillId ?? ""}`}>
+                            <div className="flex items-start gap-2.5">
+                              <span className="flex size-9 shrink-0 items-center justify-center rounded-[11px] bg-accent-soft text-accent-ink"><BookOpen className="size-4" aria-hidden /></span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[11px] font-medium uppercase tracking-wide text-ink-3">{t("Compétence apprise")}</span>
+                                  <span className="ml-auto font-mono text-[10px] text-ink-3">{formatTime(Number(item.ts))}</span>
+                                </div>
+                                <h3 className="mt-0.5 text-sm font-semibold text-ink">{item.title}</h3>
+                                {item.body && <p className="mt-1 line-clamp-3 text-xs leading-relaxed text-ink-2">{item.body}</p>}
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                  <Button size="sm" variant="secondary" icon={<BookOpen className="size-3.5" />} onClick={() => navigate("/connectors/tools")}>{t("Voir les compétences")}</Button>
+                                  <span className="ml-auto font-mono text-[10px] text-ink-3">{t("v{version}", { version: item.version ?? 1 })} · {item.source === "auto" ? t("Auto") : t("Apprise")}</span>
+                                </div>
+                              </div>
                             </div>
                           </article>
                         );

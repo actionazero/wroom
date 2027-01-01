@@ -86,6 +86,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "retentionRunsDays": kv_i64(store, "retentionRunsDays", kv_i64(store, "retentionDays", 90)).clamp(0, 3650),
         "retentionBackupsDays": kv_i64(store, "retentionBackupsDays", kv_i64(store, "backupRetentionDays", 14)).clamp(1, 365),
         "memoryReflection": kv_bool(store, "memoryReflection", true),
+        "autoLearnSkills": kv_bool(store, "autoLearnSkills", true),
         "maxTokensPerRun": kv_i64(store, "maxTokensPerRun", 120_000).clamp(0, 4_000_000),
         "purchaseGuard": kv_bool(store, "purchaseGuard", true),
         "blockedDomains": kv_str(store, "blockedDomains", ""),
@@ -1235,6 +1236,207 @@ pub async fn reflect_memory(
     Ok(saved)
 }
 
+fn compact_skill_slug(text: &str, max_len: usize) -> String {
+    let slug: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let mut compact = String::new();
+    let mut last_us = false;
+    for c in slug.chars() {
+        if c == '_' {
+            if !last_us && !compact.is_empty() {
+                compact.push('_');
+            }
+            last_us = true;
+        } else {
+            compact.push(c);
+            last_us = false;
+        }
+    }
+    compact
+        .trim_matches('_')
+        .chars()
+        .take(max_len)
+        .collect::<String>()
+}
+
+fn auto_skill_name(store: &AgentStore, run_id: &str, goal: &str) -> String {
+    let base = if let Some(task) = store.goal_task_by_run(run_id) {
+        task["title"].as_str().unwrap_or(goal).to_string()
+    } else {
+        goal.to_string()
+    };
+    let compact = compact_skill_slug(&base, 28);
+    if compact.len() >= 3 {
+        format!("proc_{compact}")
+    } else {
+        format!("proc_{}", &run_id.chars().rev().take(8).collect::<String>())
+    }
+}
+
+/// Transforme une exécution réussie en procédure réutilisable (source `learned` pour le bouton
+/// explicite, `auto` pour l'apprentissage en arrière-plan). Retourne la compétence complète.
+pub async fn learn_skill_from_run(
+    store: &AgentStore,
+    providers: &[Provider],
+    run_id: &str,
+    requested_name: &str,
+    description_in: &str,
+    source: &str,
+) -> Result<Value, String> {
+    let run = store
+        .run_get(run_id)
+        .ok_or("Aucune exécution trouvée pour apprendre une procédure.")?;
+    if run["status"].as_str() != Some("completed") {
+        return Err("Seule une exécution réussie peut être transformée en procédure.".into());
+    }
+    let sid = run["sessionId"].as_str().unwrap_or("").to_string();
+    let goal = run["goal"].as_str().unwrap_or("").to_string();
+    let result = run["result"].as_str().unwrap_or("").to_string();
+    let steps = store.audit_list_for_run(run_id, 120).unwrap_or_default();
+    let mut trace = String::new();
+    let mut trace_tools = 0usize;
+    for step in steps.iter() {
+        let kind = step["kind"].as_str().unwrap_or("");
+        if kind == "skill" {
+            continue;
+        }
+        let tool = step["tool"]
+            .as_str()
+            .or_else(|| step["kind"].as_str())
+            .unwrap_or("action");
+        if matches!(kind, "tool" | "subagent_tool") {
+            trace_tools += 1;
+        }
+        let status = step["status"].as_str().unwrap_or("");
+        let args = crate::sandbox::truncate_chars(&step["arguments"].to_string(), 220);
+        let res = crate::sandbox::truncate_chars(step["result"].as_str().unwrap_or(""), 260);
+        trace.push_str(&format!(
+            "- `{tool}` ({status}, {} ms) args={args} → {res}\n",
+            step["durationMs"].as_i64().unwrap_or(0)
+        ));
+    }
+    let fallback = format!(
+        "## Objectif\n{}\n\n## Étapes observées\n{}\n## Résultat final\n{}\n\n## Méthode réutilisable\n1. Reformuler l'objectif et vérifier les informations disponibles (recherche locale `local_search`, fichiers, mémoire).\n2. Décomposer en étapes courtes avec `update_plan` et mettre à jour l'avancement.\n3. Utiliser les outils de la même manière que dans les étapes observées, en vérifiant chaque résultat.\n4. Contrôler le résultat final et citer les sources utilisées.\n",
+        crate::sandbox::truncate_chars(&goal, 400),
+        if trace.trim().is_empty() {
+            "- Aucune action outil enregistrée.\n".to_string()
+        } else {
+            trace.clone()
+        },
+        crate::sandbox::truncate_chars(&result, 1600)
+    );
+    let mut instructions = fallback;
+    let mut used_model = false;
+    let (upid, umodel) = utility_target(store);
+    let msgs = vec![
+        json!({"role": "system", "content": "Transforme une exécution agent réussie en procédure réutilisable claire et concise en Markdown. Structure : Objectif, Prérequis, Étapes numérotées, Vérifications, Pièges éventuels. Ne fabrique aucune étape absente de la trace ; généralise seulement ce qui est utile."}),
+        json!({"role": "user", "content": format!("Objectif : {}\n\nTrace des outils :\n{}\n\nRésultat final :\n{}", crate::sandbox::truncate_chars(&goal, 800), crate::sandbox::truncate_chars(&trace, 5000), crate::sandbox::truncate_chars(&result, 2500))}),
+    ];
+    if let Ok((reply, _, _)) = crate::agent_llm::chat_with_tools(
+        providers,
+        upid.as_deref(),
+        umodel.as_deref(),
+        None,
+        &msgs,
+        &[],
+    )
+    .await
+    {
+        let txt = reply.content.trim();
+        if txt.chars().count() > 80 {
+            instructions = crate::sandbox::truncate_chars(txt, 7000);
+            used_model = true;
+        }
+    }
+    let source = match source {
+        "auto" | "learned" | "manual" => source,
+        _ => "learned",
+    };
+    let mut name = if requested_name.trim().is_empty() {
+        auto_skill_name(store, run_id, &goal)
+    } else {
+        requested_name.trim().to_lowercase()
+    };
+    name = name
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+        .take(40)
+        .collect();
+    if name.len() < 2 {
+        name = format!("proc_{}", &run_id.chars().rev().take(8).collect::<String>());
+    }
+    // Évite d'écraser une compétence manuelle ou une autre origine avec l'apprentissage auto.
+    if let Some(existing) = store.skill_get(&name) {
+        let existing_source = existing["source"].as_str().unwrap_or("manual");
+        let reuse = (source == "auto" && existing_source == "auto")
+            || (source == "learned" && existing_source != "manual");
+        if !reuse {
+            let base: String = name.chars().take(32).collect();
+            let mut chosen = None;
+            for i in 2..=9 {
+                let candidate = format!("{base}_{i}");
+                if store.skill_get(&candidate).is_none() {
+                    chosen = Some(candidate);
+                    break;
+                }
+            }
+            name = chosen.unwrap_or_else(|| {
+                format!("{base}_{}", &uuid::Uuid::new_v4().simple().to_string()[..4])
+            });
+        }
+    }
+    let description = if description_in.trim().is_empty() {
+        let prefix = if source == "auto" {
+            "Procédure apprise automatiquement"
+        } else {
+            "Procédure apprise"
+        };
+        format!("{prefix} — {}", crate::sandbox::truncate_chars(&goal, 80))
+    } else {
+        crate::sandbox::truncate_chars(description_in.trim(), 200)
+    };
+    let id = store.skill_save_full(
+        &name,
+        &description,
+        "procedure",
+        &instructions,
+        source,
+        Some(run_id),
+    )?;
+    let skill = store.skill_get_by_id(&id).unwrap_or(Value::Null);
+    store.audit_add(
+        Some(run_id),
+        if sid.is_empty() { None } else { Some(&sid) },
+        "skill",
+        None,
+        None,
+        Some(source),
+        "ok",
+        Some(&name),
+        None,
+    );
+    Ok(json!({
+        "id": id, "name": name, "language": "procedure",
+        "usedModel": used_model, "instructions": instructions,
+        "traceTools": trace_tools, "source": source, "skill": skill
+    }))
+}
+
+fn record_run_skill_outcomes(store: &AgentStore, run_id: &str, ok: bool) {
+    let key = format!("runSkills:{run_id}");
+    let Some(raw) = store.kv_get(&key) else {
+        return;
+    };
+    let ids: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    if !ids.is_empty() {
+        let _ = store.skills_record_use(&ids, ok);
+    }
+    let _ = store.kv_set(&key, "[]");
+}
+
 /// Sends run results to the PWA (Web Push) and optionally Telegram/WhatsApp connectors.
 async fn notify_external(
     store: &AgentStore,
@@ -1681,6 +1883,64 @@ fn to_llm_history(rows: &[Value], current_run_id: &str) -> Vec<Value> {
     out
 }
 
+/// Procédures apprises actives, triées par usage puis fraîcheur (max 12 dans le prompt).
+pub(crate) fn procedure_skills_for_prompt(store: &AgentStore) -> Vec<Value> {
+    let mut list: Vec<Value> = store
+        .skills_list()
+        .into_iter()
+        .filter(|s| {
+            s["language"].as_str() == Some("procedure") && s["enabled"].as_bool() != Some(false)
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        let ua = a["usageCount"].as_i64().unwrap_or(0);
+        let ub = b["usageCount"].as_i64().unwrap_or(0);
+        let sa = a["successCount"].as_i64().unwrap_or(0);
+        let sb = b["successCount"].as_i64().unwrap_or(0);
+        ub.cmp(&ua).then_with(|| sb.cmp(&sa)).then_with(|| {
+            b["updatedAt"]
+                .as_i64()
+                .unwrap_or(0)
+                .cmp(&a["updatedAt"].as_i64().unwrap_or(0))
+        })
+    });
+    list.truncate(12);
+    list
+}
+
+/// Contexte partagé avec les sous-agents : mémoire, position et procédures actives.
+pub(crate) fn subagent_context_prompt(store: &AgentStore) -> String {
+    let mut out = String::new();
+    let mem = memory_prompt_context(store, 10);
+    if !mem.trim().is_empty() {
+        out.push_str(&mem);
+        out.push('\n');
+    }
+    if let Some((label, lat, lon, source)) = crate::agent_tools::stored_user_location(store) {
+        let source_label = if source == "ip" {
+            "détectée par IP"
+        } else {
+            "enregistrée"
+        };
+        out.push_str(&format!(
+            "Position de l'utilisateur ({source_label}) : {label} ({lat:.4}, {lon:.4}).\n"
+        ));
+    }
+    let procs = procedure_skills_for_prompt(store);
+    if !procs.is_empty() {
+        out.push_str("Procédures apprises réutilisables (inspire-toi de leur démarche) :\n");
+        for p in procs.iter().take(8) {
+            out.push_str(&format!(
+                "### {} — {}\n{}\n",
+                p["name"].as_str().unwrap_or(""),
+                p["description"].as_str().unwrap_or(""),
+                crate::sandbox::truncate_chars(p["code"].as_str().unwrap_or(""), 1000)
+            ));
+        }
+    }
+    out
+}
+
 fn build_system_prompt(
     paths: &crate::store::AppPaths,
     store: &AgentStore,
@@ -1747,14 +2007,10 @@ Règles :\n\
     if !names.is_empty() {
         sys.push_str(&format!("Outils disponibles : {}.\n", names.join(", ")));
     }
-    let procedures: Vec<Value> = store
-        .skills_list()
-        .into_iter()
-        .filter(|s| s["language"].as_str() == Some("procedure"))
-        .collect();
+    let procedures = procedure_skills_for_prompt(store);
     if !procedures.is_empty() {
         sys.push_str("\nProcédures apprises réutilisables (méthodes éprouvées lors d'exécutions précédentes ; inspire-toi de leur démarche sans les répéter aveuglément) :\n");
-        for p in procedures.iter().take(12) {
+        for p in procedures.iter() {
             sys.push_str(&format!(
                 "### {} — {}\n{}\n",
                 p["name"].as_str().unwrap_or(""),
@@ -1972,7 +2228,7 @@ fn persist_run_checkpoint(
 /// Sentinel local : politique effective d'un appel d'outil.
 /// Priorités : `deny` > garde-fou achats (toujours humain, jamais de capacité) > grant de portée
 /// (tâche/site/session) > capacité Sentinel (outil + site + quota + expiration) > `ask`.
-async fn resolve_tool_policy(
+pub(crate) async fn resolve_tool_policy(
     app: &AppHandle,
     store: &AgentStore,
     tool: &str,
@@ -2008,7 +2264,7 @@ async fn resolve_tool_policy(
 }
 
 /// Journalise l'utilisation d'une capacité Sentinel (audit signé + événement UI).
-fn audit_sentinel_capability(
+pub(crate) fn audit_sentinel_capability(
     app: &AppHandle,
     store: &AgentStore,
     run_id: Option<&str>,
@@ -2437,7 +2693,7 @@ fn parse_goal_plan(content: &str) -> Vec<Value> {
 
 /// Délai maximal par outil dans la boucle agent (les générations et publications Meta peuvent
 /// dépasser 200 s ; les outils rendent la main avant la limite avec un jobId suivi via media_job_status).
-fn tool_timeout_secs(name: &str) -> u64 {
+pub(crate) fn tool_timeout_secs(name: &str) -> u64 {
     match name {
         "generate_image" | "generate_video" | "media_job_status" => 230,
         "library_publish" => 240,
@@ -2541,6 +2797,15 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
             computer_enabled,
             &defs,
         );
+        let proc_ids: Vec<String> = procedure_skills_for_prompt(&store)
+            .iter()
+            .filter_map(|p| p["id"].as_str().map(String::from))
+            .collect();
+        if !proc_ids.is_empty() {
+            if let Ok(raw) = serde_json::to_string(&proc_ids) {
+                let _ = store.kv_set(&format!("runSkills:{run_id}"), &raw);
+            }
+        }
         llm_messages.insert(0, json!({"role": "system", "content": system}));
         if kv_bool(&store, "ragAutoContext", true) && !goal.trim().is_empty() {
             let emb_model = kv_str(&store, "embeddingModel", "nomic-embed-text");
@@ -3553,6 +3818,7 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         "agent.run",
         json!({"run": run_json, "sessionId": session_id}),
     );
+    record_run_skill_outcomes(&store, &run_id, status == "completed");
     // Objectifs orchestrés : clôture la tâche liée et enchaîne la suivante en mode auto.
     let finished_goal = finish_goal_task_for_run(
         &app,
@@ -3596,6 +3862,44 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                     Some(&sid2),
                 )
                 .await;
+            });
+        }
+    }
+    // Apprentissage continu : transforme une exécution réussie et substantielle en procédure
+    // réutilisable (si l'option autoLearnSkills est active). Le run reste la source d'audit.
+    if status == "completed"
+        && kv_bool(&store, "autoLearnSkills", true)
+        && run_json["source"].as_str() != Some("reflection")
+        && store.skills_list().len() < 120
+    {
+        let tool_events = store
+            .audit_list_for_run(&run_id, 120)
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| matches!(a["kind"].as_str(), Some("tool") | Some("subagent_tool")))
+            .count();
+        let result_len = final_result
+            .as_ref()
+            .map(|r| r.chars().count())
+            .unwrap_or(0);
+        if tool_events >= 2 && result_len >= 80 {
+            let app_learn = app.clone();
+            let store_learn = store.clone();
+            let providers_learn = providers.clone();
+            let rid_learn = run_id.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(res) =
+                    learn_skill_from_run(&store_learn, &providers_learn, &rid_learn, "", "", "auto")
+                        .await
+                {
+                    if let Some(skill) = res.get("skill") {
+                        emit_agent(
+                            &app_learn,
+                            "skill",
+                            json!({"action": "learned", "skill": skill}),
+                        );
+                    }
+                }
             });
         }
     }
@@ -6733,6 +7037,28 @@ fn build_mission_snapshot(
             "source": idea["source"]
         }));
     }
+    // Compétences apprises récemment (auto ou explicite) : suggestion actionnable dans l'Inbox.
+    let recent_skills: Vec<Value> = store
+        .skills_list()
+        .into_iter()
+        .filter(|s| {
+            matches!(s["source"].as_str(), Some("auto") | Some("learned"))
+                && now - s["updatedAt"].as_i64().unwrap_or(0) <= 48 * 3_600_000
+        })
+        .take(3)
+        .collect();
+    for skill in recent_skills {
+        inbox.push(json!({
+            "id": format!("skill:{}", skill["id"].as_str().unwrap_or("")),
+            "kind": "skill",
+            "ts": skill["updatedAt"],
+            "skillId": skill["id"],
+            "title": skill["name"],
+            "body": skill["description"],
+            "source": skill["source"],
+            "version": skill["version"]
+        }));
+    }
     // Approbations en tête, puis éléments les plus récents.
     inbox.sort_by(|a, b| {
         let ap = a["kind"].as_str() == Some("approval");
@@ -8017,127 +8343,43 @@ pub async fn handle_command(
                 .to_string();
             let store2 = store.clone();
             let db = state.db.clone();
+            let app2 = app.clone();
             Some(ok(async move {
-                let run = if !run_id_in.is_empty() {
-                    store2.run_get(&run_id_in)
+                let run_id = if !run_id_in.is_empty() {
+                    run_id_in
                 } else if !session_id.is_empty() {
                     store2
                         .runs_list(Some(&session_id), 1, false)
                         .ok()
                         .and_then(|v| v.into_iter().next())
+                        .and_then(|r| r["id"].as_str().map(String::from))
+                        .unwrap_or_default()
                 } else {
-                    None
-                }
-                .ok_or("Aucune exécution trouvée pour apprendre une procédure.")?;
-                if run["status"].as_str() != Some("completed") {
+                    String::new()
+                };
+                if run_id.is_empty() {
                     return Err(
-                        "Seule une exécution réussie peut être transformée en procédure.".into(),
+                        "Aucune exécution trouvée pour apprendre une procédure.".into(),
                     );
                 }
-                let run_id = run["id"].as_str().unwrap_or("").to_string();
-                let sid = run["sessionId"].as_str().unwrap_or("").to_string();
-                let goal = run["goal"].as_str().unwrap_or("").to_string();
-                let result = run["result"].as_str().unwrap_or("").to_string();
-                let steps = store2.audit_list_for_run(&run_id, 120).unwrap_or_default();
-                let mut trace = String::new();
-                for s in steps.iter() {
-                    let tool = s["tool"]
-                        .as_str()
-                        .or_else(|| s["kind"].as_str())
-                        .unwrap_or("action");
-                    let status = s["status"].as_str().unwrap_or("");
-                    let args = crate::sandbox::truncate_chars(&s["arguments"].to_string(), 220);
-                    let res = crate::sandbox::truncate_chars(s["result"].as_str().unwrap_or(""), 260);
-                    trace.push_str(&format!(
-                        "- `{tool}` ({status}, {} ms) args={args} → {res}\n",
-                        s["durationMs"].as_i64().unwrap_or(0)
-                    ));
-                }
-                let fallback = format!(
-                    "## Objectif\n{}\n\n## Étapes observées\n{}\n## Résultat final\n{}\n\n## Méthode réutilisable\n1. Reformuler l'objectif et vérifier les informations disponibles (recherche locale `local_search`, fichiers, mémoire).\n2. Décomposer en étapes courtes avec `update_plan` et mettre à jour l'avancement.\n3. Utiliser les outils de la même manière que dans les étapes observées, en vérifiant chaque résultat.\n4. Contrôler le résultat final et citer les sources utilisées.\n",
-                    crate::sandbox::truncate_chars(&goal, 400),
-                    if trace.trim().is_empty() {
-                        "- Aucune action outil enregistrée.\n".to_string()
-                    } else {
-                        trace.clone()
-                    },
-                    crate::sandbox::truncate_chars(&result, 1600)
-                );
-                let mut instructions = fallback;
-                let mut used_model = false;
                 let providers = db.lock().await.providers.clone();
-                let (upid, umodel) = utility_target(&store2);
-                let msgs = vec![
-                    json!({"role": "system", "content": "Transforme une exécution agent réussie en procédure réutilisable claire et concise en Markdown. Structure : Objectif, Prérequis, Étapes numérotées, Vérifications, Pièges éventuels. Ne fabrique aucune étape absente de la trace ; généralise seulement ce qui est utile."}),
-                    json!({"role": "user", "content": format!("Objectif : {}\n\nTrace des outils :\n{}\n\nRésultat final :\n{}", crate::sandbox::truncate_chars(&goal, 800), crate::sandbox::truncate_chars(&trace, 5000), crate::sandbox::truncate_chars(&result, 2500))}),
-                ];
-                if let Ok((reply, _, _)) = crate::agent_llm::chat_with_tools(
+                let res = learn_skill_from_run(
+                    &store2,
                     &providers,
-                    upid.as_deref(),
-                    umodel.as_deref(),
-                    None,
-                    &msgs,
-                    &[],
+                    &run_id,
+                    &requested_name,
+                    &description_in,
+                    "learned",
                 )
-                .await
-                {
-                    let txt = reply.content.trim();
-                    if txt.chars().count() > 80 {
-                        instructions = crate::sandbox::truncate_chars(txt, 7000);
-                        used_model = true;
-                    }
+                .await?;
+                if let Some(skill) = res.get("skill") {
+                    emit_agent(
+                        &app2,
+                        "skill",
+                        json!({"action": "learned", "skill": skill}),
+                    );
                 }
-                let mut name = if requested_name.trim().is_empty() {
-                    let slug: String = goal
-                        .to_lowercase()
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                        .collect();
-                    let mut compact = String::new();
-                    let mut last_us = false;
-                    for c in slug.chars() {
-                        if c == '_' {
-                            if !last_us && !compact.is_empty() {
-                                compact.push('_');
-                            }
-                            last_us = true;
-                        } else {
-                            compact.push(c);
-                            last_us = false;
-                        }
-                    }
-                    let compact = compact.trim_matches('_').to_string();
-                    let take: String = compact.chars().take(24).collect();
-                    if take.len() >= 2 {
-                        format!("proc_{take}")
-                    } else {
-                        format!("proc_{}", &run_id.chars().rev().take(8).collect::<String>())
-                    }
-                } else {
-                    requested_name.trim().to_lowercase()
-                };
-                name = name
-                    .chars()
-                    .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
-                    .take(40)
-                    .collect();
-                if name.len() < 2 {
-                    name = format!("proc_{}", &run_id.chars().rev().take(8).collect::<String>());
-                }
-                let description = if description_in.trim().is_empty() {
-                    format!(
-                        "Procédure apprise — {}",
-                        crate::sandbox::truncate_chars(&goal, 90)
-                    )
-                } else {
-                    crate::sandbox::truncate_chars(description_in.trim(), 200)
-                };
-                let _ = sid;
-                let id = store2.skill_save(&name, &description, "procedure", &instructions)?;
-                Ok(json!({
-                    "id": id, "name": name, "language": "procedure",
-                    "usedModel": used_model, "instructions": instructions
-                }))
+                Ok::<Value, String>(res)
             }.await))
         }
         "agent.settingsSet" => Some(ok((|| {
@@ -8172,6 +8414,7 @@ pub async fn handle_command(
                 | "injectionStrict"
                 | "ragAutoContext"
                 | "ragAutoIndex"
+                | "autoLearnSkills"
                 | "autoResumeInterrupted" => {
                     let b = value.as_bool().unwrap_or(sval == "true");
                     store.kv_set(key, if b { "true" } else { "false" })?;
@@ -9388,6 +9631,13 @@ pub async fn handle_command(
             .await))
         }
         "skill.list" => Some(ok(Ok(json!({"items": store.skills_list()})))),
+        "skill.get" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            store
+                .skill_get_by_id(id)
+                .map(|skill| json!({"skill": skill}))
+                .ok_or_else(|| "Compétence introuvable.".into())
+        })())),
         "skill.save" => Some(ok((|| {
             let name = input
                 .get("name")
@@ -9418,11 +9668,33 @@ pub async fn handle_command(
             if code.trim().is_empty() {
                 return Err("Code vide.".into());
             }
-            let id = store.skill_save(&name, description, language, code)?;
-            Ok(json!({"id": id, "name": name}))
+            let id = store.skill_save_full(&name, description, language, code, "manual", None)?;
+            let skill = store.skill_get_by_id(&id);
+            emit_agent(&app, "skill", json!({"action": "saved", "skill": skill}));
+            Ok(json!({"id": id, "name": name, "skill": skill}))
+        })())),
+        "skill.toggle" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let enabled = input
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if !store.skill_set_enabled(id, enabled)? {
+                return Err("Compétence introuvable.".into());
+            }
+            let skill = store.skill_get_by_id(id);
+            emit_agent(&app, "skill", json!({"action": "toggled", "skill": skill}));
+            Ok(json!({"id": id, "enabled": enabled, "skill": skill}))
         })())),
         "skill.delete" => Some(ok((|| {
-            store.skill_delete(input.get("id").and_then(|v| v.as_str()).unwrap_or(""))?;
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let existing = store.skill_get_by_id(id);
+            store.skill_delete(id)?;
+            emit_agent(
+                &app,
+                "skill",
+                json!({"action": "deleted", "id": id, "skill": existing}),
+            );
             Ok(json!({"deleted": true}))
         })())),
         "tunnel.status" => Some(ok(Ok(crate::tunnel::status().await))),
@@ -9754,6 +10026,16 @@ mod tests {
                 "agent",
             )
             .unwrap();
+        store
+            .skill_save_full(
+                "proc_aube",
+                "Procédure apprise automatiquement — Campagne Aube",
+                "procedure",
+                "## Objectif\nCréer le visuel.",
+                "auto",
+                Some(&run_id),
+            )
+            .unwrap();
         let now = now_ms();
         let approvals = vec![
             json!({"id": "apr_1", "tool": "library_publish", "arguments": {"asset_id": "ast_1", "target": "instagram"}, "taskId": run_id, "site": null, "createdAt": now}),
@@ -9780,6 +10062,11 @@ mod tests {
             .unwrap()
             .iter()
             .any(|i| i["kind"] == "suggestion"));
+        assert!(snap["inbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["kind"] == "skill" && i["title"] == "proc_aube"));
         assert_eq!(snap["recentAssets"][0]["id"], "ast_1");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -9853,6 +10140,125 @@ mod tests {
         let updated = recompute_goal_progress(&store, &gid).unwrap();
         assert_eq!(updated["progress"], 100);
         assert_eq!(updated["status"], "done");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auto_skill_learning_names_versions_and_shares_context() {
+        let dir = std::env::temp_dir().join(format!(
+            "wroom-skill-learn-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = AgentStore::new(&dir);
+        store.init().unwrap();
+        store
+            .kv_set("userPreferences", "- aime les explications courtes")
+            .unwrap();
+        store
+            .memory_add("Projet Aube en cours", "projet", None)
+            .unwrap();
+        let sid = store.session_create("Campagne Aube", None).unwrap();
+        let rid = store
+            .run_create(
+                &sid,
+                "Préparer le packshot Aube",
+                "ui",
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .run_update(
+                &rid,
+                &[
+                    ("status", json!("completed")),
+                    (
+                        "result",
+                        json!(
+                            "Packshot généré et retouché au format Instagram avec légende validée."
+                        ),
+                    ),
+                    ("steps", json!(2)),
+                ],
+            )
+            .unwrap();
+        for tool in ["generate_image", "edit_image"] {
+            store.audit_add(
+                Some(&rid),
+                Some(&sid),
+                "tool",
+                Some(tool),
+                Some(&json!({"prompt": "Aube"})),
+                Some("allowed"),
+                "ok",
+                Some("ok"),
+                Some(120),
+            );
+        }
+        let first = learn_skill_from_run(&store, &[], &rid, "", "", "auto")
+            .await
+            .unwrap();
+        let name = first["name"].as_str().unwrap().to_string();
+        assert!(name.starts_with("proc_"), "nom: {name}");
+        assert_eq!(first["source"], "auto");
+        let saved = store.skill_get(&name).unwrap();
+        assert_eq!(saved["source"], "auto");
+        assert_eq!(saved["version"], 1);
+        assert_eq!(saved["enabled"], true);
+        assert!(saved["code"].as_str().unwrap().contains("## Objectif"));
+        assert!(store
+            .audit_list(20, None, None)
+            .unwrap()
+            .iter()
+            .any(|a| a["kind"] == "skill" && a["decision"] == "auto"));
+
+        // Réapprentissage du même run : même nom et même version (contenu inchangé).
+        let second = learn_skill_from_run(&store, &[], &rid, "", "", "auto")
+            .await
+            .unwrap();
+        assert_eq!(second["name"], name);
+        assert_eq!(store.skill_get(&name).unwrap()["version"], 1);
+
+        // Une compétence manuelle du même nom n'est jamais écrasée.
+        store
+            .skill_save(&name, "manuel", "procedure", "## Manuel")
+            .unwrap();
+        let third = learn_skill_from_run(&store, &[], &rid, "", "", "auto")
+            .await
+            .unwrap();
+        let alt = third["name"].as_str().unwrap();
+        assert_ne!(alt, name);
+        assert!(alt.ends_with("_2"), "nom alternatif: {alt}");
+        assert_eq!(store.skill_get(&name).unwrap()["source"], "manual");
+
+        // Prompt : seules les procédures actives sont injectées, avec leur code et leur usage.
+        let disabled = store
+            .skill_save_full(
+                "proc_off",
+                "désactivée",
+                "procedure",
+                "## Inactive",
+                "manual",
+                None,
+            )
+            .unwrap();
+        store.skill_set_enabled(&disabled, false).unwrap();
+        let active = procedure_skills_for_prompt(&store);
+        assert!(active.iter().all(|p| p["enabled"] != false));
+        assert!(active.iter().any(|p| p["name"] == name));
+        assert!(!active.iter().any(|p| p["name"] == "proc_off"));
+        assert!(active[0]["code"].as_str().unwrap().contains("##"));
+
+        // Contexte partagé aux sous-agents : préférences, souvenirs et procédures.
+        let shared = subagent_context_prompt(&store);
+        assert!(shared.contains("explications courtes"));
+        assert!(shared.contains("Projet Aube"));
+        assert!(shared.contains("## Manuel"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

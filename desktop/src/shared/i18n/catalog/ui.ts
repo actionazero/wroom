@@ -1243,4 +1243,23 @@ export default {
   "Action externe (publication, e-mail, web) : capacité sensible.": "External action (publishing, email, web): sensitive capability.",
   "Tous les outils : les achats et paiements demandent toujours votre accord.": "All tools: purchases and payments always require your approval.",
   "Astuce : pour un usage autonome borné (quota + expiration), créez une capacité Sentinel dans Objectifs.": "Tip: for bounded autonomous use (quota + expiry), create a Sentinel capability in Goals.",
+
+  // Compétences V2 & apprentissage continu (0.52)
+  "Active": "Active",
+  "v{version}": "v{version}",
+  "Utilisée {used} fois · {rate}% de réussite": "Used {used} {used|time|times} · {rate}% success",
+  "Procédure réutilisable": "Reusable procedure",
+  "Code de l'outil": "Tool code",
+  "Aucune instruction enregistrée.": "No instructions recorded.",
+  "Apprentissage automatique activé": "Automatic learning enabled",
+  "Apprentissage automatique désactivé": "Automatic learning disabled",
+  "Compétences & outils personnalisés": "Skills & custom tools",
+  "Scripts bash/python et procédures apprises par l'agent, exécutés dans la sandbox avec l'entrée dans SKILL_INPUT ou réinjectés comme méthode.": "Bash/Python scripts and procedures learned by the agent, run in the sandbox with input in SKILL_INPUT or reinjected as a method.",
+  "Apprentissage automatique des procédures": "Automatic procedure learning",
+  "Après une mission réussie avec au moins deux outils, Wroom en extrait une procédure réutilisable, classée et activable ci-dessous.": "After a successful mission using at least two tools, Wroom extracts a reusable procedure, ranked and toggleable below.",
+  "Jamais utilisée": "Never used",
+  "Compétence activée": "Skill enabled",
+  "Compétence apprise": "Skill learned",
+  "Voir les compétences": "View skills",
+  "Apprise": "Learned",
 } satisfies Catalog;

@@ -57,29 +57,29 @@ jobs:
       - name: Build structured release notes
         run: |
           cat <<'NOTES' > release-notes.md
-          # Wroom v0.51.0
+          # Wroom v0.52.0
 
-          **Studio IA local-first — objectifs orchestrés en DAG et capacités Sentinel bornées.**
+          **Studio IA local-first — compétences auto-apprises, apprentissage continu et savoir partagé.**
 
           ## Points forts
 
-          ### Objectifs orchestrés (DAG)
-          - **Plan de tâches** : décomposition d'un objectif par IA (`goal.plan`) ou édition manuelle (`goal.tasksSet`), dépendances validées sans cycle (jusqu'à 50 tâches), progression recalculée automatiquement.
-          - **Orchestration manuelle ou automatique** : en mode Auto, les tâches prêtes s'enchaînent en arrière-plan (application ou service 24/7) dans une session continue par objectif ; les résultats des tâches préalables sont transmis à la suivante.
-          - **Contrôle et reprise** : lancement tâche par tâche, pause/reprise, réessai après échec ou annulation, arrêt depuis l'Agent/Mission, reprise après crash rattachée à la tâche ; après un échec, l'enchaînement attend une décision humaine.
-          - **Suivi** : statuts par tâche (à faire, en cours, terminée, échouée, annulée), résultats consultables, événements `goal.task` en direct, migration SQLite v11.
+          ### Compétences V2 & apprentissage continu
+          - **Procédures auto-apprises** : après une mission réussie avec au moins deux outils, Wroom extrait en arrière-plan une procédure réutilisable (modèle utilitaire ou repli local), la nomme, la versionne et l'audite (`kind=skill`). Option `autoLearnSkills` activée par défaut, débrayable dans Connecteurs › Outils & skills.
+          - **Compétences V2** : source (`Auto` / `Apprise` / `Manuel`), version, activation/désactivation, statistiques d'utilisation et de réussite, détail des instructions, suppression. Les procédures et outils désactivés sont exclus des prompts et des outils exposés au modèle.
+          - **Correction du contexte procédural** : le code des procédures apprises est désormais réellement injecté dans le prompt système (auparavant vide), trié par usage et réussite ; les procédures utilisées sont notées à chaque exécution.
+          - **Inbox Mission** : les compétences apprises récemment apparaissent comme suggestions actionnables avec accès direct à Connecteurs › Outils & skills ; l'onglet est adressable par `/connectors/tools`.
 
-          ### Capacités Sentinel
-          - **Pré-autorisations bornées** : autorisez un outil soumis à approbation sans redemander, avec un site/domaine optionnel, un quota d'utilisations et une expiration ; création et révocation depuis l'écran Objectifs.
-          - **Priorité de sécurité** : `deny` > garde-fou achats > autorisation de portée (tâche/site/toujours) > capacité Sentinel > `ask`. Les achats et paiements demandent toujours une validation humaine et les capacités échouent en mode fermé.
-          - **Traçabilité** : chaque consommation, création ou révocation est journalisée (`kind=sentinel`, audit signé HMAC) et émise en temps réel (`agent.sentinel`, `capability`).
+          ### Sous-agents gouvernés & contexte partagé
+          - Les sous-agents (`delegate_task` / `delegate_tasks`) héritent désormais de la mémoire, des préférences, de la position et des procédures actives de l'agent principal.
+          - Ils appliquent la même résolution de politique que l'agent principal : `deny` > garde-fou achats > autorisation de portée > capacité Sentinel > `ask`, avec audit `sentinel` et délais d'outils média dédiés.
+          - Migration SQLite v12 (compétences V2).
 
-          ### Agent multimédia & vision (0.50)
-          - Outils natifs `library_search`, `generate_image`, `generate_video`, `edit_image`, `media_job_status` et `library_publish` (approbation obligatoire).
-          - Vision dans la boucle avec repli texte automatique pour les modèles sans vision ; checkpoints sans base64.
+          ### Rappel des nouveautés 0.51.0
+          - **Objectifs orchestrés (DAG)** : plan IA ou manuel, dépendances validées, orchestration manuelle/auto, reprise après crash rattachée à la tâche.
+          - **Capacités Sentinel** : pré-autorisations bornées (outil, site, quota, expiration), révocables, audit signé, achats toujours soumis à validation humaine.
 
-          ### Mission Control & Inbox (0.50)
-          - Écran **Mission** : KPI, missions actives avec plan coché, appels d'outils, durée, tokens et coût, Inbox actionnable (approbations, résultats, échecs, suggestions) et lancement rapide.
+          ### Rappel des nouveautés 0.50.0
+          - Agent multimédia & vision, Mission Control & Inbox actionnable.
 
           ## Vérification
 
@@ -98,11 +98,11 @@ jobs:
 
           ## Installation
 
-          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.51.0_amd64.deb`
-          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.51.0-1.x86_64.rpm`
-          - **Portable** : `chmod +x Wroom_0.51.0_amd64.AppImage && ./Wroom_0.51.0_amd64.AppImage`
-          - **Archive** : `tar -xzf wroom-v0.51.0-linux-x86_64.tar.gz && ./wroom`
-          - **Arch Linux / Mainstream OS** : paquet `wroom-0.51.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
+          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.52.0_amd64.deb`
+          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.52.0-1.x86_64.rpm`
+          - **Portable** : `chmod +x Wroom_0.52.0_amd64.AppImage && ./Wroom_0.52.0_amd64.AppImage`
+          - **Archive** : `tar -xzf wroom-v0.52.0-linux-x86_64.tar.gz && ./wroom`
+          - **Arch Linux / Mainstream OS** : paquet `wroom-0.52.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
 
           ## Prérequis
 

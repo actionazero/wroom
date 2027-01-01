@@ -40,7 +40,7 @@
         "name": "Wroom",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Linux",
-        "softwareVersion": "0.51.0",
+        "softwareVersion": "0.52.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://actionazero.github.io/wroom/",
         "downloadUrl": "https://github.com/actionazero/wroom/releases",
@@ -94,7 +94,7 @@
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Wroom — accueil">
         <img src="assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.51.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.52.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Navigation principale">
         <a class="nav-link" href="#fonctionnalites">Fonctionnalités</a>
@@ -234,10 +234,10 @@
 
           <article class="feature-card span-4 reveal">
             <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg></span>
-            <h3>Agent autonome</h3>
-            <p>Il planifie, décompose vos objectifs en tâches orchestrées, appelle ses outils et montre chaque étape. Il cherche dans votre workspace, navigue, génère et inspecte des images ou des vidéos, rédige des documents et vous demande l’accord avant toute action sensible.</p>
+            <h3>Agent autonome qui apprend</h3>
+            <p>Il planifie, décompose vos objectifs en tâches orchestrées, apprend de ses missions réussies et partage sa mémoire avec ses sous-agents. Il génère et inspecte images ou vidéos, rédige des documents et demande l’accord avant toute action sensible.</p>
             <div class="chips">
-              <span class="chip">Objectifs DAG</span><span class="chip">Média &amp; vision</span><span class="chip">Mission Control</span><span class="chip">Capacités Sentinel</span><span class="chip">RAG local</span>
+              <span class="chip">Objectifs DAG</span><span class="chip">Compétences apprises</span><span class="chip">Mission Control</span><span class="chip">Capacités Sentinel</span><span class="chip">RAG local</span>
             </div>
           </article>
 
@@ -315,12 +315,15 @@
             <button class="tour-tab" type="button" role="tab" id="tab-objectifs" aria-controls="panel-objectifs" aria-selected="false" tabindex="-1">
               <span class="tour-tab-num">08</span><span><strong>Objectifs</strong><span>Tâches orchestrées &amp; Sentinel</span></span>
             </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-competences" aria-controls="panel-competences" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">09</span><span><strong>Compétences</strong><span>Apprentissage continu</span></span>
+            </button>
           </div>
 
           <div class="tour-view">
             <div class="tour-panel is-active" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Studio Wroom avec le mode Auto sélectionné, un prompt de campagne Aube et les résultats de génération d’images dans la timeline." data-caption="Studio Wroom — mode Auto, composition de prompt et timeline de génération.">
               </figure>
               <div class="tour-caption">
@@ -339,7 +342,7 @@
 
             <div class="tour-panel" id="panel-bibliotheque" role="tabpanel" aria-labelledby="tab-bibliotheque" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Bibliothèque</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Bibliothèque</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Bibliothèque Wroom avec quinze visuels en grille, filtres par type, collections, tags, favoris, tri et vues enregistrées." data-caption="Bibliothèque Wroom — quinze créations, filtres, collections, tags et vues enregistrées.">
               </figure>
               <div class="tour-caption">
@@ -358,7 +361,7 @@
 
             <div class="tour-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/agent.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Mode Agent de Wroom : plan coché, appels d’outils Meta Ads et Facebook Page, réponse rédigée et sessions de conversation." data-caption="Agent Wroom — plan, appels d’outils, réponse et gestion des sessions.">
               </figure>
               <div class="tour-caption">
@@ -377,7 +380,7 @@
 
             <div class="tour-panel" id="panel-mission" role="tabpanel" aria-labelledby="tab-mission" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/mission.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Mission Control Wroom : mission active Campagne Aube avec plan coché, derniers appels d’outils, Inbox avec approbation de publication Instagram, suggestion et résultat." data-caption="Mission Control Wroom — mission en direct, plan, appels d’outils et Inbox actionnable.">
               </figure>
               <div class="tour-caption">
@@ -396,7 +399,7 @@
 
             <div class="tour-panel" id="panel-connecteurs" role="tabpanel" aria-labelledby="tab-connecteurs" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connecteurs</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connecteurs</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Connecteurs de Wroom avec Instagram, Page Facebook, Meta Ads, WhatsApp Business, Calendrier et GitHub configurés et testés." data-caption="Connecteurs Wroom — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendrier et GitHub.">
               </figure>
               <div class="tour-caption">
@@ -415,7 +418,7 @@
 
             <div class="tour-panel" id="panel-publication" role="tabpanel" aria-labelledby="tab-publication" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publier le média</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publier le média</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Dialogue de publication Wroom : légende Instagram éditée avec compteur, URL publique temporaire et choix Instagram ou Page Facebook." data-caption="Publication depuis la Bibliothèque — légende Instagram, URL publique temporaire et choix du réseau.">
               </figure>
               <div class="tour-caption">
@@ -434,7 +437,7 @@
 
             <div class="tour-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Diagnostics de Wroom avec score de santé 98 sur 100, neuf contrôles OK, métriques de performances, répartition du stockage et dernier benchmark." data-caption="Diagnostics Wroom — santé 98/100, neuf contrôles, métriques et benchmark.">
               </figure>
               <div class="tour-caption">
@@ -453,7 +456,7 @@
 
             <div class="tour-panel" id="panel-objectifs" role="tabpanel" aria-labelledby="tab-objectifs" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Objectifs orchestrés</span><span class="shot-tag">Capture réelle · v0.51.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Objectifs orchestrés</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
                 <img data-zoom src="assets/screens/goals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Objectifs de Wroom : objectifs Campagne Aube et Veille marché découpés en tâches avec dépendances, orchestration automatique active et capacités Sentinel bornées (publication Instagram, génération d’images)." data-caption="Objectifs Wroom — plan DAG, orchestration automatique et capacités Sentinel.">
               </figure>
               <div class="tour-caption">
@@ -466,6 +469,25 @@
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Décomposition IA ou manuelle en DAG, progression recalculée</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Orchestration manuelle ou automatique, pause, réessai et reprise après crash</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Capacités Sentinel : outil, site, quota, expiration et révocation</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-competences" role="tabpanel" aria-labelledby="tab-competences" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Compétences apprises</span><span class="shot-tag">Capture réelle · v0.52.0</span></div>
+                <img data-zoom src="assets/screens/skills.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Connecteurs › Outils &amp; skills de Wroom : apprentissage automatique des procédures activé, compétences apprises avec source Auto ou Apprise, version, taux de réussite, activation et détail des instructions." data-caption="Compétences Wroom — procédures apprises, versions, statistiques et apprentissage automatique.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>L’agent apprend de chaque mission</h3>
+                  <p>Après une mission réussie avec au moins deux outils, Wroom en extrait une procédure réutilisable. Vous gardez la main : source, version, statistiques d’usage, activation et détail des instructions.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Cliquez sur la capture pour l’agrandir</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Procédures auto-apprises, versionnées et classées par usage</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Compétences désactivées exclues des prompts et des outils</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Sous-agents partageant mémoire, préférences et procédures</li>
                 </ul>
               </div>
             </div>
@@ -684,6 +706,12 @@
               <summary>Puis-je publier directement sur Instagram et Facebook ?</summary>
               <div class="faq-body">
                 <p>Oui, depuis la Bibliothèque avec les <strong>connecteurs Meta</strong> : Instagram (compte Business ou Creator, photo ou Reels), Page Facebook (photo ou vidéo envoyée en multipart local) et Meta Ads pour les performances publicitaires. Pour Instagram, Wroom sert le média via une URL publique temporaire (1 h) grâce à l’API locale et au tunnel <code>cloudflared</code>.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Comment l’agent apprend-il de ses missions ?</summary>
+              <div class="faq-body">
+                <p>Après une exécution réussie avec au moins deux outils, Wroom peut en extraire automatiquement une <strong>procédure réutilisable</strong> (option « Apprentissage automatique des procédures »). Chaque compétence affiche sa source (Auto, Apprise ou Manuel), sa version, son nombre d’utilisations et son taux de réussite ; vous pouvez la consulter, la désactiver ou la supprimer. Les compétences actives sont réinjectées dans le prompt de l’agent et de ses sous-agents, les désactivées sont ignorées. Aucun modèle externe n’est entraîné : tout reste dans votre base locale.</p>
               </div>
             </details>
             <details class="faq-item">

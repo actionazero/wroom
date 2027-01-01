@@ -266,7 +266,7 @@ export function App() {
       view = <Automations />;
       break;
     case "connectors":
-      view = <Connectors />;
+      view = <Connectors initialTab={r.tab} />;
       break;
     case "activity":
       view = <Activity />;

@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Brain, CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Upload, Volume2, XCircle } from "lucide-react";
+import { Brain, CheckCircle2, Copy, Download, Eye, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Sparkles, Terminal, Trash2, Upload, Volume2, XCircle } from "lucide-react";
 import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, RagStatus, RoutingStatus, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
-import { pushToast, useUi } from "../lib/store";
+import { onEntity, pushToast, useUi } from "../lib/store";
 import { navigate } from "../lib/router";
 import { Confirm, Dialog } from "../components/Overlay";
 import { Button, Field, IconButton, Pill, SectionTitle, Segmented, Spinner, Switch, TextInput } from "../components/ui";
 
 type Tab = "connectors" | "mcp" | "tools" | "runtime";
+
+const SKILL_SOURCE_LABEL: Record<string, string> = { auto: "Auto", learned: "Apprise", manual: "Manuel" };
+
+function skillSuccessRate(s: SkillTool): number {
+  const used = s.usageCount ?? 0;
+  if (used <= 0) return 0;
+  return Math.round(((s.successCount ?? 0) / used) * 100);
+}
 
 interface ConnectorForm {
   id?: string;
@@ -392,6 +400,36 @@ function SkillDialog({ open, onClose, onSaved }: { open: boolean; onClose: () =>
           <textarea id="skill-code" rows={9} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} spellCheck={false} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
         </Field>
         {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+function SkillDetailDialog({ skill, onClose }: { skill: SkillTool | null; onClose: () => void }) {
+  if (!skill) return null;
+  const used = skill.usageCount ?? 0;
+  const rate = skillSuccessRate(skill);
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={`skill_${skill.name}`}
+      width={720}
+      footer={<Button variant="primary" onClick={onClose}>{t("Fermer")}</Button>}
+    >
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-ink-2">{skill.description}</p>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Pill tone={skill.source === "auto" ? "accent" : skill.source === "learned" ? "ok" : "neutral"}>{t(SKILL_SOURCE_LABEL[skill.source ?? "manual"] ?? "Manuel")}</Pill>
+          <Pill tone={skill.enabled === false ? "attention" : "ok"}>{skill.enabled === false ? t("Désactivée") : t("Active")}</Pill>
+          <span className="rounded bg-ink/5 px-2 py-1 font-mono text-ink-2">{skill.language}</span>
+          <span className="rounded bg-ink/5 px-2 py-1 font-mono text-ink-2">{t("v{version}", { version: skill.version ?? 1 })}</span>
+          <span className="rounded bg-ink/5 px-2 py-1 text-ink-2">{t("Utilisée {used} fois · {rate}% de réussite", { used, rate })}</span>
+        </div>
+        <div>
+          <div className="text-sm font-medium text-ink">{skill.language === "procedure" ? t("Procédure réutilisable") : t("Code de l'outil")}</div>
+          <pre className="scroll-area mt-1.5 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-[12px] bg-ink/5 p-3 font-mono text-xs leading-relaxed text-ink" data-selectable>{skill.code?.trim() || t("Aucune instruction enregistrée.")}</pre>
+        </div>
       </div>
     </Dialog>
   );
@@ -1586,8 +1624,12 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
   );
 }
 
-export function Connectors() {
-  const [tab, setTab] = useState<Tab>("connectors");
+export function Connectors({ initialTab }: { initialTab?: string }) {
+  const validTab = (value?: string): Tab => value === "mcp" || value === "tools" || value === "runtime" ? value : "connectors";
+  const [tab, setTab] = useState<Tab>(() => validTab(initialTab));
+  useEffect(() => {
+    setTab(validTab(initialTab));
+  }, [initialTab]);
   const [loading, setLoading] = useState(true);
   const [kinds, setKinds] = useState<ConnectorKind[]>([]);
   const [connectors, setConnectors] = useState<Connector[]>([]);
@@ -1613,6 +1655,7 @@ export function Connectors() {
     }
   };
   const [skillDialog, setSkillDialog] = useState(false);
+  const [skillDetail, setSkillDetail] = useState<SkillTool | null>(null);
   const [memoryDialog, setMemoryDialog] = useState<{ id?: number; text: string; tags: string } | null>(null);
   const [settings, setSettings] = useState<AgentSettings | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ type: "connector" | "mcp" | "skill" | "memory"; id: string; label: string } | null>(null);
@@ -1641,6 +1684,31 @@ export function Connectors() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = onEntity((type) => {
+      if (type !== "skill") return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), 250);
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [refresh]);
+
+  const toggleSkill = async (skill: SkillTool, enabled: boolean) => {
+    setSkills((cur) => cur.map((x) => x.id === skill.id ? { ...x, enabled } : x));
+    await call("skill.toggle", { id: skill.id, enabled }, { quiet: true }).catch(() => undefined);
+    void refresh();
+  };
+
+  const setAutoLearn = async (enabled: boolean) => {
+    setSettings((cur) => (cur ? { ...cur, autoLearnSkills: enabled } : cur));
+    await call("agent.settingsSet", { key: "autoLearnSkills", value: enabled }, { quiet: true }).catch(() => undefined);
+    pushToast({ tone: "ok", title: enabled ? t("Apprentissage automatique activé") : t("Apprentissage automatique désactivé") }, 2500);
+  };
 
   const filteredTools = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -1826,24 +1894,45 @@ export function Connectors() {
             <section className="glass-card rounded-lg p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-md font-semibold text-ink">{t("Outils personnalisés (skills)")}</h2>
-                  <p className="mt-1 text-sm text-ink-2">{t("Scripts bash/python créés ici ou par l'agent (skill_create), exécutés dans la sandbox avec l'entrée dans SKILL_INPUT.")}</p>
+                  <h2 className="text-md font-semibold text-ink">{t("Compétences & outils personnalisés")}</h2>
+                  <p className="mt-1 text-sm text-ink-2">{t("Scripts bash/python et procédures apprises par l'agent, exécutés dans la sandbox avec l'entrée dans SKILL_INPUT ou réinjectés comme méthode.")}</p>
                 </div>
                 <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setSkillDialog(true)}>{t("Nouvel outil")}</Button>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-line/70 bg-ink/[0.02] px-3 py-2.5">
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <Sparkles className="mt-0.5 size-4 shrink-0 text-accent-ink" aria-hidden />
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-ink">{t("Apprentissage automatique des procédures")}</div>
+                    <p className="text-xs text-ink-2">{t("Après une mission réussie avec au moins deux outils, Wroom en extrait une procédure réutilisable, classée et activable ci-dessous.")}</p>
+                  </div>
+                </div>
+                <Switch label={t("Apprentissage automatique des procédures")} checked={settings?.autoLearnSkills ?? true} onChange={(v) => void setAutoLearn(v)} />
               </div>
               {skills.length === 0 ? (
                 <p className="mt-3 text-sm text-ink-3">{t("Aucun outil personnalisé.")}</p>
               ) : (
                 <div className="mt-3 flex flex-col divide-y divide-line/60">
-                  {skills.map((s) => (
-                    <div key={s.id} className="flex items-center gap-3 py-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="font-mono text-xs font-medium text-ink">skill_{s.name} <span className="ml-1 rounded bg-ink/5 px-1.5 py-0.5 text-[10px] text-ink-3">{s.language}</span></div>
-                        <p className="text-xs text-ink-2">{s.description}</p>
+                  {skills.map((s) => {
+                    const used = s.usageCount ?? 0;
+                    return (
+                      <div key={s.id} data-testid={`skill-row-${s.id}`} className={`flex flex-wrap items-center gap-3 py-2.5 ${s.enabled === false ? "opacity-60" : ""}`}>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-medium text-ink">skill_{s.name}</span>
+                            <span className="rounded bg-ink/5 px-1.5 py-0.5 text-[10px] text-ink-3">{s.language}</span>
+                            <Pill tone={s.source === "auto" ? "accent" : s.source === "learned" ? "ok" : "neutral"}>{t(SKILL_SOURCE_LABEL[s.source ?? "manual"] ?? "Manuel")}</Pill>
+                            <span className="text-[10px] text-ink-3">{t("v{version}", { version: s.version ?? 1 })}</span>
+                          </div>
+                          <p className="text-xs text-ink-2">{s.description}</p>
+                          <p className="mt-0.5 text-[11px] text-ink-3">{used > 0 ? t("Utilisée {used} fois · {rate}% de réussite", { used, rate: skillSuccessRate(s) }) : t("Jamais utilisée")}</p>
+                        </div>
+                        <Switch label={t("Compétence activée")} checked={s.enabled !== false} onChange={(v) => void toggleSkill(s, v)} />
+                        <IconButton label={t("Voir")} size="sm" onClick={() => setSkillDetail(s)}><Eye className="size-4" /></IconButton>
+                        <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "skill", id: s.id, label: `skill_${s.name}` })}><Trash2 className="size-4" /></IconButton>
                       </div>
-                      <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteTarget({ type: "skill", id: s.id, label: `skill_${s.name}` })}><Trash2 className="size-4" /></IconButton>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -1917,6 +2006,7 @@ export function Connectors() {
       {connDialog && <ConnectorDialog open kinds={kinds} initial={connDialog} onClose={() => setConnDialog(null)} onSaved={() => void refresh()} />}
       {mcpDialog && <McpDialog open initial={mcpDialog} onClose={() => setMcpDialog(null)} onSaved={() => void refresh()} />}
       <SkillDialog open={skillDialog} onClose={() => setSkillDialog(false)} onSaved={() => void refresh()} />
+      <SkillDetailDialog skill={skillDetail} onClose={() => setSkillDetail(null)} />
       {memoryDialog && <MemoryDialog open initial={memoryDialog} onClose={() => setMemoryDialog(null)} onSaved={() => void refresh()} />}
       <Confirm
         open={!!deleteTarget}

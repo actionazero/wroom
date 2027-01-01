@@ -763,6 +763,32 @@ PRAGMA user_version = 11;
 "#,
             );
         }
+        if version < 12 {
+            // 0.52 — compétences V2 : activation, source, statistiques d'usage et version.
+            let skill_cols: Vec<String> = conn
+                .prepare("PRAGMA table_info(skills)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).collect())
+                })
+                .unwrap_or_default();
+            for (col, ddl) in [
+                ("enabled", "INTEGER NOT NULL DEFAULT 1"),
+                ("source", "TEXT NOT NULL DEFAULT 'manual'"),
+                ("source_run_id", "TEXT"),
+                ("usage_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("success_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("failure_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_used_at", "INTEGER"),
+                ("version", "INTEGER NOT NULL DEFAULT 1"),
+            ] {
+                if !skill_cols.iter().any(|c| c == col) {
+                    let _ = conn.execute(&format!("ALTER TABLE skills ADD COLUMN {col} {ddl}"), []);
+                }
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 12;");
+        }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
             .query_row(
@@ -1850,22 +1876,55 @@ PRAGMA user_version = 11;
             .unwrap_or_default()
     }
 
-    // ------------------------------------------------------------ skills
+    // ------------------------------------------------------------ skills (compétences V2)
+    const SKILL_COLS: &'static str = "id,name,description,language,code,created_at,updated_at,COALESCE(enabled,1),COALESCE(source,'manual'),source_run_id,COALESCE(usage_count,0),COALESCE(success_count,0),COALESCE(failure_count,0),last_used_at,COALESCE(version,1)";
+
+    fn skill_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?,
+            "description": r.get::<_, String>(2)?, "language": r.get::<_, String>(3)?,
+            "code": r.get::<_, String>(4)?,
+            "createdAt": r.get::<_, i64>(5)?, "updatedAt": r.get::<_, i64>(6)?,
+            "enabled": r.get::<_, i64>(7)? != 0,
+            "source": r.get::<_, String>(8)?,
+            "sourceRunId": r.get::<_, Option<String>>(9)?,
+            "usageCount": r.get::<_, i64>(10)?,
+            "successCount": r.get::<_, i64>(11)?,
+            "failureCount": r.get::<_, i64>(12)?,
+            "lastUsedAt": r.get::<_, Option<i64>>(13)?,
+            "version": r.get::<_, i64>(14)?
+        }))
+    }
+
     pub fn skills_list(&self) -> Vec<Value> {
         let Ok(conn) = self.conn() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = conn.prepare("SELECT id,name,description,language,created_at,updated_at FROM skills ORDER BY name ASC") else { return Vec::new() };
-        let rows = stmt.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?, "language": r.get::<_, String>(3)?, "createdAt": r.get::<_, i64>(4)?, "updatedAt": r.get::<_, i64>(5)?}))).ok();
+        let sql = format!("SELECT {} FROM skills ORDER BY name ASC", Self::SKILL_COLS);
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], Self::skill_row).ok();
         rows.map(|it| it.filter_map(|x| x.ok()).collect())
             .unwrap_or_default()
     }
 
     pub fn skill_get(&self, name: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,name,description,language,code FROM skills WHERE name=?1", params![name], |r| {
-            Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?, "language": r.get::<_, String>(3)?, "code": r.get::<_, String>(4)?}))
-        }).optional().ok().flatten()
+        let sql = format!("SELECT {} FROM skills WHERE name=?1", Self::SKILL_COLS);
+        conn.query_row(&sql, params![name], Self::skill_row)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn skill_get_by_id(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        let sql = format!("SELECT {} FROM skills WHERE id=?1", Self::SKILL_COLS);
+        conn.query_row(&sql, params![id], Self::skill_row)
+            .optional()
+            .ok()
+            .flatten()
     }
 
     pub fn skill_save(
@@ -1875,8 +1934,26 @@ PRAGMA user_version = 11;
         language: &str,
         code: &str,
     ) -> Result<String, String> {
+        self.skill_save_full(name, description, language, code, "manual", None)
+    }
+
+    /// Crée ou met à jour une compétence. La version est incrémentée uniquement quand le contenu
+    /// change ; une compétence manuelle n'est jamais rétrogradée en compétence automatique.
+    pub fn skill_save_full(
+        &self,
+        name: &str,
+        description: &str,
+        language: &str,
+        code: &str,
+        source: &str,
+        source_run_id: Option<&str>,
+    ) -> Result<String, String> {
         let conn = self.conn()?;
         let now = now_ms();
+        let source = match source {
+            "auto" | "learned" | "manual" => source,
+            _ => "manual",
+        };
         let existing_id: Option<String> = conn
             .query_row("SELECT id FROM skills WHERE name=?1", params![name], |r| {
                 r.get(0)
@@ -1887,12 +1964,57 @@ PRAGMA user_version = 11;
             .clone()
             .unwrap_or_else(|| format!("skl_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
         conn.execute(
-            "INSERT INTO skills(id,name,description,language,code,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)
-             ON CONFLICT(name) DO UPDATE SET description=excluded.description,language=excluded.language,code=excluded.code,updated_at=excluded.updated_at",
-            params![id, name, description, language, code, now],
+            "INSERT INTO skills(id,name,description,language,code,created_at,updated_at,enabled,source,source_run_id,usage_count,success_count,failure_count,last_used_at,version)
+             VALUES(?1,?2,?3,?4,?5,?6,?6,1,?7,?8,0,0,0,NULL,1)
+             ON CONFLICT(name) DO UPDATE SET
+               description=excluded.description,
+               language=excluded.language,
+               code=excluded.code,
+               updated_at=CASE WHEN skills.code!=excluded.code OR skills.description!=excluded.description OR skills.language!=excluded.language THEN excluded.updated_at ELSE skills.updated_at END,
+               version=CASE WHEN skills.code!=excluded.code OR skills.description!=excluded.description OR skills.language!=excluded.language THEN COALESCE(skills.version,1)+1 ELSE COALESCE(skills.version,1) END,
+               source=CASE WHEN excluded.source='manual' THEN 'manual' WHEN skills.source='manual' THEN 'manual' ELSE excluded.source END,
+               source_run_id=CASE WHEN excluded.source='manual' THEN NULL ELSE COALESCE(excluded.source_run_id, skills.source_run_id) END",
+            params![id, name, description, language, code, now, source, source_run_id],
         )
         .map_err(|e| e.to_string())?;
         Ok(id)
+    }
+
+    pub fn skill_set_enabled(&self, id: &str, enabled: bool) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE skills SET enabled=?2, updated_at=?3 WHERE id=?1",
+                params![id, if enabled { 1 } else { 0 }, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    /// Enregistre l'utilisation d'une compétence et son issue (réussite ou échec).
+    pub fn skill_record_use(&self, id: &str, ok: bool) -> Result<bool, String> {
+        self.skills_record_use(std::slice::from_ref(&id.to_string()), ok)
+            .map(|n| n > 0)
+    }
+
+    /// Enregistre en lot l'utilisation de plusieurs compétences (procédures injectées dans un run).
+    pub fn skills_record_use(&self, ids: &[String], ok: bool) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn()?;
+        let now = now_ms();
+        let mut updated = 0usize;
+        for id in ids {
+            let n = conn
+                .execute(
+                    "UPDATE skills SET usage_count=COALESCE(usage_count,0)+1, success_count=COALESCE(success_count,0)+?3, failure_count=COALESCE(failure_count,0)+?4, last_used_at=?2 WHERE id=?1",
+                    params![id, now, if ok { 1 } else { 0 }, if ok { 0 } else { 1 }],
+                )
+                .map_err(|e| e.to_string())?;
+            updated += n;
+        }
+        Ok(updated)
     }
 
     pub fn skill_delete(&self, id: &str) -> Result<(), String> {
@@ -4329,5 +4451,82 @@ mod tests {
         assert_eq!(g["orchestrating"], true);
         store.goal_delete(&gid).unwrap();
         assert!(store.goal_tasks_list(&gid).is_empty());
+    }
+    #[test]
+    fn skills_v2_tracks_source_version_usage_and_enabled() {
+        let store = temp_store("skills-v2");
+        let id = store
+            .skill_save_full(
+                "proc_test",
+                "desc",
+                "procedure",
+                "## Étape 1",
+                "auto",
+                Some("run_1"),
+            )
+            .unwrap();
+        let sk = store.skill_get("proc_test").unwrap();
+        assert_eq!(sk["id"], id);
+        assert_eq!(sk["source"], "auto");
+        assert_eq!(sk["sourceRunId"], "run_1");
+        assert_eq!(sk["version"], 1);
+        assert_eq!(sk["enabled"], true);
+        assert_eq!(sk["usageCount"], 0);
+        assert_eq!(sk["code"], "## Étape 1");
+
+        // Même contenu : pas de nouvelle version.
+        store
+            .skill_save_full(
+                "proc_test",
+                "desc",
+                "procedure",
+                "## Étape 1",
+                "auto",
+                Some("run_2"),
+            )
+            .unwrap();
+        let sk = store.skill_get("proc_test").unwrap();
+        assert_eq!(sk["version"], 1);
+        assert_eq!(sk["sourceRunId"], "run_2");
+
+        // Contenu modifié : version incrémentée.
+        store
+            .skill_save_full(
+                "proc_test",
+                "desc",
+                "procedure",
+                "## Étape 1\n## Étape 2",
+                "auto",
+                Some("run_3"),
+            )
+            .unwrap();
+        let sk = store.skill_get("proc_test").unwrap();
+        assert_eq!(sk["version"], 2);
+        assert_eq!(sk["sourceRunId"], "run_3");
+
+        // Une édition manuelle ne peut pas être rétrogradée en automatique.
+        store
+            .skill_save("proc_test", "desc", "procedure", "## Étape manuelle")
+            .unwrap();
+        let sk = store.skill_get("proc_test").unwrap();
+        assert_eq!(sk["source"], "manual");
+        assert_eq!(sk["sourceRunId"], Value::Null);
+        assert_eq!(sk["version"], 3);
+
+        // Statistiques d'usage.
+        assert!(store.skill_record_use(&id, true).unwrap());
+        assert_eq!(store.skills_record_use(&[id.clone()], false).unwrap(), 1);
+        let sk = store.skill_get_by_id(&id).unwrap();
+        assert_eq!(sk["usageCount"], 2);
+        assert_eq!(sk["successCount"], 1);
+        assert_eq!(sk["failureCount"], 1);
+        assert!(sk["lastUsedAt"].as_i64().unwrap_or(0) > 0);
+
+        // Activation / désactivation.
+        assert!(store.skill_set_enabled(&id, false).unwrap());
+        assert_eq!(store.skill_get_by_id(&id).unwrap()["enabled"], false);
+        assert_eq!(store.skills_list()[0]["enabled"], false);
+        assert!(!store.skill_set_enabled("skl_missing", true).unwrap());
+        assert!(store.skill_get("absent").is_none());
     }
 }

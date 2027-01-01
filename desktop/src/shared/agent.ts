@@ -252,6 +252,15 @@ export interface SkillTool {
   name: string;
   description: string;
   language: string;
+  code?: string;
+  enabled?: boolean;
+  source?: "manual" | "learned" | "auto" | string;
+  sourceRunId?: string | null;
+  usageCount?: number;
+  successCount?: number;
+  failureCount?: number;
+  lastUsedAt?: number | null;
+  version?: number;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -274,6 +283,7 @@ export interface AgentSettings {
   allowPrivateNetwork: boolean;
   retentionDays: number;
   memoryReflection: boolean;
+  autoLearnSkills?: boolean;
   maxTokensPerRun: number;
   contextCompaction: boolean;
   contextMaxTokens: number;

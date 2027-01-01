@@ -27,6 +27,7 @@ export interface MockOptions {
   ideas?: Record<string, unknown>[];
   goals?: Record<string, unknown>[];
   sentinelCapabilities?: Record<string, unknown>[];
+  skills?: Record<string, unknown>[];
 }
 
 const SETTINGS = {
@@ -100,6 +101,7 @@ const AGENT_SETTINGS = {
   allowPrivateNetwork: false,
   retentionDays: 90,
   memoryReflection: true,
+  autoLearnSkills: true,
   maxTokensPerRun: 120000,
   contextCompaction: true,
   contextMaxTokens: 24000,
@@ -244,7 +246,7 @@ function buildOptions(opts: MockOptions) {
       { name: "web_fetch", description: "Lire une page web", policy: "allow" },
       { name: "run_shell", description: "Exécuter une commande", policy: "ask" },
     ],
-    skills: [] as Record<string, unknown>[],
+    skills: opts.skills ?? [],
     mcpServers: [] as Record<string, unknown>[],
     connectorKinds: CONNECTOR_KINDS,
     agentSettings: { ...AGENT_SETTINGS, ...(opts.agentSettings ?? {}) },
@@ -586,8 +588,11 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         case "agent.learnSkill": {
           const name = inp.name ? String(inp.name) : "proc_test_e2e";
           const id = `skl_proc_${seq++}`;
-          state.skills.push({ id, name, description: "Procédure apprise — test", language: "procedure", code: "## Objectif\nTest", createdAt: Date.now() });
-          return ok({ id, name, language: "procedure", usedModel: false, instructions: "## Objectif\nTest" });
+          const now = Date.now();
+          const skill = { id, name, description: "Procédure apprise — test", language: "procedure", code: "## Objectif\nTest", enabled: true, source: "learned", sourceRunId: inp.runId ?? null, usageCount: 0, successCount: 0, failureCount: 0, lastUsedAt: null, version: 1, createdAt: now, updatedAt: now };
+          state.skills.push(skill);
+          emit("skill", { action: "learned", skill: clone(skill) });
+          return ok({ id, name, language: "procedure", usedModel: false, instructions: "## Objectif\nTest", skill: clone(skill) });
         }
         case "goal.list":
           return ok({ items: clone(state.goals) });
@@ -923,13 +928,33 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({});
         case "skill.list":
           return ok({ items: clone(state.skills) });
-        case "skill.save": {
-          const id = `skill_e2e_${seq++}`;
-          state.skills.push({ id, name: inp.name, description: inp.description ?? "", language: inp.language ?? "python", createdAt: Date.now() });
-          return ok({ id });
+        case "skill.get": {
+          const skill = (state.skills as Any[]).find((s) => s.id === inp.id);
+          return skill ? ok({ skill: clone(skill) }) : fail("Compétence introuvable.");
         }
-        case "skill.delete":
-          return ok({});
+        case "skill.save": {
+          const now = Date.now();
+          let skill = (state.skills as Any[]).find((s) => s.name === inp.name);
+          if (!skill) {
+            skill = { id: `skill_e2e_${seq++}`, name: inp.name, enabled: true, source: "manual", sourceRunId: null, usageCount: 0, successCount: 0, failureCount: 0, lastUsedAt: null, version: 1, createdAt: now };
+            state.skills.push(skill);
+          }
+          Object.assign(skill, { description: inp.description ?? "", language: inp.language ?? "python", code: inp.code ?? "", source: "manual", updatedAt: now });
+          emit("skill", { action: "saved", skill: clone(skill) });
+          return ok({ id: skill.id, name: skill.name, skill: clone(skill) });
+        }
+        case "skill.toggle": {
+          const skill = (state.skills as Any[]).find((s) => s.id === inp.id);
+          if (!skill) return fail("Compétence introuvable.");
+          skill.enabled = !!inp.enabled;
+          skill.updatedAt = Date.now();
+          emit("skill", { action: "toggled", skill: clone(skill) });
+          return ok({ id: skill.id, enabled: skill.enabled, skill: clone(skill) });
+        }
+        case "skill.delete": {
+          state.skills = (state.skills as Any[]).filter((s) => s.id !== inp.id);
+          return ok({ deleted: true });
+        }
         case "memory.list":
           return ok({ items: clone(state.memories) });
         case "memory.overview": {
@@ -1333,6 +1358,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           for (const r of recentRuns.slice(0, 6)) inbox.push({ id: `run:${r.id}`, kind: r.status === "failed" || r.status === "cancelled" ? "alert" : "result", ts: r.endedAt ?? r.createdAt ?? now, runId: r.id, sessionId: r.sessionId, status: r.status, goal: r.goal, sessionTitle: r.sessionTitle, project: r.project, result: r.result ?? null, error: r.error ?? null, steps: r.steps ?? 0, tokens: r.tokens ?? 0, costUsd: r.costUsd });
           const ideas = (state.ideas as Any[]).filter((i) => i.status === "new").slice(0, 3);
           for (const i of ideas) inbox.push({ id: `idea:${i.id}`, kind: "suggestion", ts: i.updatedAt ?? now, ideaId: i.id, title: i.title, body: i.description ?? "", source: i.source ?? "agent" });
+          const recentSkills = (state.skills as Any[]).filter((s) => ["auto", "learned"].includes(String(s.source)) && now - Number(s.updatedAt ?? s.createdAt ?? 0) <= 48 * 3600000).slice(0, 3);
+          for (const s of recentSkills) inbox.push({ id: `skill:${s.id}`, kind: "skill", ts: s.updatedAt ?? s.createdAt ?? now, skillId: s.id, title: s.name, body: s.description ?? "", source: s.source, version: s.version ?? 1 });
           inbox.sort((a, b) => Number(b.kind === "approval") - Number(a.kind === "approval") || Number(b.ts) - Number(a.ts));
           const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
           const recentAssets = (state.assets as Any[]).filter((a) => !a.trashedAt).sort((a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0)).slice(0, 8).map((a) => ({ id: a.id, kind: a.kind, prompt: a.prompt, width: a.width, height: a.height, durationMs: a.durationMs ?? null, createdAt: a.createdAt, favorite: !!a.favorite }));

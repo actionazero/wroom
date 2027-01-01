@@ -180,6 +180,14 @@ L'écran **Activité** permet de rechercher/filtrer et d'exporter un CSV ; l'API
 - **Flux RSS** : les automatisations RSS mémorisent les GUID/lien déjà vus et ne
   lancent l'agent que sur les nouveaux éléments.
 
+### Compétences auto-apprises et savoir partagé (0.52, migration SQLite v12)
+- **Table `skills` étendue** : `enabled`, `source` (`manual`/`learned`/`auto`), `source_run_id`, `usage_count`, `success_count`, `failure_count`, `last_used_at`, `version`. La version n'augmente que si le code, la description ou le langage changent ; une compétence manuelle n'est jamais rétrogradée en `auto`.
+- **IPC** : `skill.list` (avec code et statistiques), `skill.get`, `skill.save`, `skill.toggle` (`{id, enabled}`), `skill.delete`. Événements `skill` (`saved`, `toggled`, `learned`, `deleted`). `agent.learnSkill` transforme une exécution réussie en procédure (`source=learned`).
+- **Apprentissage automatique** : à la fin d'un run `completed` avec au moins 2 appels d'outils (`tool`/`subagent_tool`) et une réponse ≥ 80 caractères, si `autoLearnSkills` (défaut `true`) est actif et que moins de 120 compétences existent, `learn_skill_from_run(..., source="auto")` crée ou met à jour une procédure en arrière-plan. Nom `proc_<slug>` dérivé de la tâche d'objectif liée ou de l'objectif ; collision avec une compétence non auto → suffixe `_2`…`_9` puis hash court. Audit `kind=skill`, événement `skill`.
+- **Injection & usage** : seules les procédures `enabled` sont injectées (12 max), triées par `usage_count`/`success_count`/fraîcheur, avec leur code Markdown ; les procédures utilisées dans un run sont enregistrées dans le KV `runSkills:<runId>` puis `skills_record_use` à la fin du run (`success_count` si `completed`, sinon `failure_count`). Les outils `skill_<nom>` désactivés sont exclus de `all_defs` et refusés à l'exécution ; chaque exécution de script enregistre aussi son issue.
+- **Sous-agents** : `subagent_context_prompt` injecte mémoire, préférences, position et procédures actives ; `resolve_tool_policy` et `audit_sentinel_capability` sont partagés avec l'agent principal (mêmes garde-fous achats, grants, capacités Sentinel et audit `sentinel`).
+- **Mission Control** : l'Inbox expose les compétences `auto`/`learned` modifiées depuis moins de 48 h (`kind=skill`) ; le bouton ouvre `/connectors/tools` (onglet Outils & skills adressable).
+
 ## Connecteurs
 Configuration dans **Connecteurs** ; secrets stockés dans le trousseau
 (`connector:<id>:<champ>`), le reste dans SQLite. Types disponibles :

@@ -1203,4 +1203,23 @@ export default {
   "Action externe (publication, e-mail, web) : capacité sensible.": "Action externe (publication, e-mail, web) : capacité sensible.",
   "Tous les outils : les achats et paiements demandent toujours votre accord.": "Tous les outils : les achats et paiements demandent toujours votre accord.",
   "Astuce : pour un usage autonome borné (quota + expiration), créez une capacité Sentinel dans Objectifs.": "Astuce : pour un usage autonome borné (quota + expiration), créez une capacité Sentinel dans Objectifs.",
+
+  // Compétences V2 & apprentissage continu (0.52)
+  "Active": "Active",
+  "v{version}": "v{version}",
+  "Utilisée {used} fois · {rate}% de réussite": "Utilisée {used} fois · {rate}% de réussite",
+  "Procédure réutilisable": "Procédure réutilisable",
+  "Code de l'outil": "Code de l'outil",
+  "Aucune instruction enregistrée.": "Aucune instruction enregistrée.",
+  "Apprentissage automatique activé": "Apprentissage automatique activé",
+  "Apprentissage automatique désactivé": "Apprentissage automatique désactivé",
+  "Compétences & outils personnalisés": "Compétences & outils personnalisés",
+  "Scripts bash/python et procédures apprises par l'agent, exécutés dans la sandbox avec l'entrée dans SKILL_INPUT ou réinjectés comme méthode.": "Scripts bash/python et procédures apprises par l'agent, exécutés dans la sandbox avec l'entrée dans SKILL_INPUT ou réinjectés comme méthode.",
+  "Apprentissage automatique des procédures": "Apprentissage automatique des procédures",
+  "Après une mission réussie avec au moins deux outils, Wroom en extrait une procédure réutilisable, classée et activable ci-dessous.": "Après une mission réussie avec au moins deux outils, Wroom en extrait une procédure réutilisable, classée et activable ci-dessous.",
+  "Jamais utilisée": "Jamais utilisée",
+  "Compétence activée": "Compétence activée",
+  "Compétence apprise": "Compétence apprise",
+  "Voir les compétences": "Voir les compétences",
+  "Apprise": "Apprise",
 } satisfies Catalog;

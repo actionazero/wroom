@@ -237,6 +237,9 @@ pub fn all_defs(store: &AgentStore) -> Vec<Value> {
         defs.push(t);
     }
     for skill in store.skills_list() {
+        if skill["enabled"].as_bool() == Some(false) {
+            continue;
+        }
         let id = skill["id"].as_str().unwrap_or("").to_string();
         let name = skill["name"].as_str().unwrap_or("").to_string();
         let tool = format!("skill_{name}");
@@ -625,15 +628,16 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
         }
     });
     let tool_specs: Vec<Value> = defs.iter().map(crate::agent_llm::tool_to_openai).collect();
+    let mut system_prompt = "Tu es un sous-agent délégué par l'agent principal de Wroom. Accomplis la tâche confiée avec les outils autorisés, vérifie les résultats et réponds de façon concise avec les faits, chemins ou sources utiles. Les actions sensibles suivent les mêmes politiques, approbations et capacités Sentinel que l'agent principal. Ne délègue pas à d'autres sous-agents.".to_string();
+    let shared = crate::agent::subagent_context_prompt(ctx.store);
+    if !shared.trim().is_empty() {
+        system_prompt.push_str("\n\nContexte partagé avec l'agent principal :\n");
+        system_prompt.push_str(&shared);
+    }
     let mut messages = vec![
-        json!({"role": "system", "content": "Tu es un sous-agent délégué par l'agent principal de Wroom. Accomplis la tâche confiée avec les outils autorisés, vérifie les résultats et réponds de façon concise avec les faits, chemins ou sources utiles. Les actions sensibles suivent les mêmes politiques et approbations. Ne délègue pas à d'autres sous-agents."}),
+        json!({"role": "system", "content": system_prompt}),
         json!({"role": "user", "content": format!("Tâche : {task}\n\nContexte fourni : {context}")}),
     ];
-    let purchase_guard = ctx
-        .store
-        .kv_get("purchaseGuard")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(true);
     let mut steps = 0usize;
     let mut calls_done = 0usize;
     while steps < max_steps {
@@ -665,27 +669,26 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
             .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
         for call in &reply.tool_calls {
             calls_done += 1;
-            let mut policy = ctx
-                .store
-                .policy_get(&call.name)
-                .unwrap_or_else(|| default_policy(&call.name).to_string());
-            let approval_site =
-                crate::agent::approval_site_for_request(ctx.app, &call.name, &call.arguments).await;
-            let purchase_forced = policy == "allow"
-                && purchase_guard
-                && crate::agent::looks_like_purchase(&call.name, &call.arguments);
-            if purchase_forced {
-                policy = "ask".into();
-            } else if policy == "ask"
-                && crate::agent::has_approval_grant(
+            let (policy, approval_site, sentinel_cap) = crate::agent::resolve_tool_policy(
+                ctx.app,
+                ctx.store,
+                &call.name,
+                &call.arguments,
+                ctx.run_id,
+            )
+            .await;
+            let mut sentinel_decision = "allowed";
+            if let Some(cap) = &sentinel_cap {
+                sentinel_decision = "sentinel_capability";
+                crate::agent::audit_sentinel_capability(
                     ctx.app,
+                    ctx.store,
+                    Some(ctx.run_id),
+                    None,
                     &call.name,
-                    ctx.run_id,
-                    approval_site.as_deref(),
-                )
-                .await
-            {
-                policy = "allow".into();
+                    &call.arguments,
+                    cap,
+                );
             }
             let (allowed_call, decision, reason) = if policy == "deny" {
                 (
@@ -709,7 +712,7 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
                     Err(e) => (false, "denied_user", Some(e)),
                 }
             } else {
-                (true, "allowed", None)
+                (true, sentinel_decision, None)
             };
             let (ok, text, dur) = if !allowed_call {
                 (
@@ -719,8 +722,9 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
                 )
             } else {
                 let started = std::time::Instant::now();
+                let tool_timeout = crate::agent::tool_timeout_secs(&call.name);
                 let outcome = tokio::time::timeout(
-                    Duration::from_secs(180),
+                    Duration::from_secs(tool_timeout),
                     execute(ctx, &call.name, &call.arguments),
                 )
                 .await;
@@ -729,7 +733,7 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
                     Ok(Err(e)) => (false, json!({"error": e})),
                     Err(_) => (
                         false,
-                        json!({"error": "Outil interrompu : délai dépassé (180 s)."}),
+                        json!({"error": format!("Outil interrompu : délai dépassé ({tool_timeout} s).")}),
                     ),
                 };
                 let text = if ok {
@@ -1260,6 +1264,9 @@ pub fn execute<'a>(
                 .store
                 .skill_get(skill_name)
                 .ok_or("Outil personnalisé introuvable")?;
+            if skill["enabled"].as_bool() == Some(false) {
+                return Err("Outil personnalisé désactivé.".into());
+            }
             let language = skill["language"].as_str().unwrap_or("bash");
             let code = skill["code"].as_str().unwrap_or("");
             let input = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
@@ -1293,6 +1300,9 @@ pub fn execute<'a>(
                 .unwrap_or(false);
             let out = sandbox::run_command(&ws, &cmd, timeout, false, allow_unsandboxed).await;
             let _ = crate::workspace::sync(ctx.data_dir);
+            if let Some(id) = skill["id"].as_str() {
+                let _ = ctx.store.skill_record_use(id, out.is_ok());
+            }
             return out.map(|o| o.to_json());
         }
         let ws = sandbox::workspace_dir(ctx.data_dir);
@@ -3703,6 +3713,45 @@ mod tests {
         assert!(items[0]["title"].as_str().unwrap().contains("Exemple"));
         assert!(items[0]["snippet"].as_str().unwrap().contains("résumé"));
     }
+    #[test]
+    fn disabled_skills_are_hidden_from_tool_definitions() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-skills-defs-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        store
+            .skill_save_full(
+                "proc_active",
+                "active",
+                "procedure",
+                "## Active",
+                "auto",
+                Some("run_1"),
+            )
+            .unwrap();
+        let off = store
+            .skill_save_full(
+                "proc_off",
+                "désactivée",
+                "procedure",
+                "## Off",
+                "manual",
+                None,
+            )
+            .unwrap();
+        store.skill_set_enabled(&off, false).unwrap();
+        let names: Vec<String> = all_defs(&store)
+            .iter()
+            .filter_map(|d| d["name"].as_str().map(String::from))
+            .collect();
+        assert!(names.contains(&"skill_proc_active".to_string()));
+        assert!(!names.contains(&"skill_proc_off".to_string()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn exposes_delegate_task_tool() {
         let defs = builtin_defs();

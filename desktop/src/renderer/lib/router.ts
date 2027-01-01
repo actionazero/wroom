@@ -22,7 +22,7 @@ export type RouteMatch =
   | { name: "spaces"; id?: string }
   | { name: "ideas" }
   | { name: "automations" }
-  | { name: "connectors" }
+  | { name: "connectors"; tab?: string }
   | { name: "activity" }
   | { name: "diagnostics" };
 
@@ -81,7 +81,7 @@ export function match(route: string): RouteMatch {
     case "automations":
       return { name: "automations" };
     case "connectors":
-      return { name: "connectors" };
+      return { name: "connectors", tab: b };
     case "activity":
       return { name: "activity" };
     case "diagnostics":
