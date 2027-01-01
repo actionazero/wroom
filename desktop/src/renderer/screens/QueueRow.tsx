@@ -1,5 +1,6 @@
 import { AlertTriangle, Ban, Clock3, FileWarning, Film, Image as ImageIcon, Loader2, MessageSquare, Play } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
 import { t } from "@shared/i18n";
 import { ERROR_HINT } from "@shared/jobMachine";
@@ -230,23 +231,29 @@ const ANSWER_MAX = 600;
 
 export function QuickPreview({ job, account, anchor, onEnter, onLeave }: { job: JobItem; account: Account | null; anchor: PreviewAnchor; onEnter: () => void; onLeave: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const h = el.offsetHeight;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const r = anchor.rect;
-    // Right side of the list, away from the pointer; left side when the pointer is already there.
-    let left = r.right - PREVIEW_W - 20;
-    if (anchor.x !== null && anchor.x > left - 12) left = r.left + 190;
-    left = Math.max(12, Math.min(left, vw - PREVIEW_W - 12));
-    let top = r.bottom + 6;
-    if (top + h > vh - 12) top = r.top - h - 6;
-    top = Math.max(12, Math.min(top, vh - h - 12));
-    setPos({ top, left });
-  }, [anchor, job.state, job.assets.length]);
+    const compute = () => {
+      const el = ref.current;
+      if (!el) return;
+      const h = el.offsetHeight;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const width = Math.min(PREVIEW_W, vw - 24);
+      const r = anchor.rect;
+      // Right side of the list, away from the pointer; left side when the pointer is already there.
+      let left = r.right - width - 20;
+      if (anchor.x !== null && anchor.x > left - 12) left = r.left + 190;
+      left = Math.max(12, Math.min(left, vw - width - 12));
+      let top = r.bottom + 6;
+      if (top + h > vh - 12) top = r.top - h - 6;
+      top = Math.max(12, Math.min(top, Math.max(12, vh - h - 12)));
+      setPos({ top, left, width });
+    };
+    compute();
+    window.addEventListener("resize", compute);
+    return () => window.removeEventListener("resize", compute);
+  }, [anchor, job.state, job.assets.length, job.resultText]);
 
   const media = mediaOf(job);
   const first = media[0];
@@ -255,7 +262,7 @@ export function QuickPreview({ job, account, anchor, onEnter, onLeave }: { job: 
   const phase = jobPhase(job.state);
   const answer = job.kind === "chat" && job.resultText ? job.resultText.slice(0, ANSWER_MAX) + (job.resultText.length > ANSWER_MAX ? "…" : "") : null;
 
-  return (
+  return createPortal(
     <div
       ref={ref}
       id="queue-preview"
@@ -264,7 +271,7 @@ export function QuickPreview({ job, account, anchor, onEnter, onLeave }: { job: 
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       className="glass-strong fixed z-[60] flex flex-col overflow-hidden rounded-lg shadow-xl"
-      style={{ width: PREVIEW_W, top: pos?.top ?? -9999, left: pos?.left ?? -9999, visibility: pos ? "visible" : "hidden" }}
+      style={{ width: pos?.width ?? PREVIEW_W, maxHeight: "calc(100vh - 24px)", top: pos?.top ?? -9999, left: pos?.left ?? -9999, visibility: pos ? "visible" : "hidden" }}
     >
       {first ? (
         first.missing ? (
@@ -342,5 +349,5 @@ export function QuickPreview({ job, account, anchor, onEnter, onLeave }: { job: 
         </div>
       </div>
     </div>
-  );
+  , document.body);
 }

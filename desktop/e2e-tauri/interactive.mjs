@@ -112,6 +112,59 @@ async function main() {
     const checked = await invoke("provider.test", { id: "ollama" });
     if (!checked || checked.state !== "ready") throw new Error(`provider.test mock non prêt: ${JSON.stringify(checked)}`);
 
+    // Memory 0.46: preferences, interests, memories and location are visible in the real Memory panel,
+    // injected into chat prompts, then deletions/clear-all disappear from the next prompt.
+    const auth = { Authorization: `Bearer ${apiKey}` };
+    await invoke("agent.settingsSet", { key: "userPreferences", value: "- préfère le thé à la menthe E2E" });
+    await invoke("agent.settingsSet", { key: "userInterests", value: "cuisine marocaine E2E" });
+    await invoke("agent.settingsSet", { key: "userLocation", value: "Rabat, Maroc" });
+    const addedMemory = await invoke("memory.add", { text: "Souvenir E2E à supprimer", tags: "e2e" });
+    if (!addedMemory || !addedMemory.id) throw new Error(`memory.add sans id: ${JSON.stringify(addedMemory)}`);
+    const overview = await invoke("memory.overview", {});
+    if (overview.preferences !== "- préfère le thé à la menthe E2E" || overview.interests !== "cuisine marocaine E2E" || overview.location?.label !== "Rabat, Maroc" || !overview.memories?.some((m) => m.text === "Souvenir E2E à supprimer")) {
+      throw new Error(`memory.overview incomplet: ${JSON.stringify(overview)}`);
+    }
+    await clickButtonText("Paramètres");
+    await waitText("Mémoire", 15000);
+    await clickButtonText("Mémoire");
+    await waitText("Ce que Wroom a mémorisé", 15000);
+    await waitText("Souvenir E2E à supprimer", 15000);
+    await waitText("Rabat, Maroc", 15000);
+    const sendChat = async (prompt) => {
+      const r = await httpJson("POST", `${apiBase}/v1/chat`, { prompt }, auth);
+      if (r.res.status !== 201) throw new Error(`POST /v1/chat -> ${r.res.status}: ${r.text}`);
+      const jobId = r.json?.id;
+      if (!jobId) throw new Error(`job chat sans id: ${r.text}`);
+      const deadline = Date.now() + 45000;
+      let job = null;
+      while (Date.now() < deadline) {
+        const st = await httpJson("GET", `${apiBase}/v1/jobs/${encodeURIComponent(jobId)}`, undefined, auth);
+        job = st.json;
+        if (job && ["completed", "failed", "cancelled"].includes(job.state)) break;
+        await sleep(300);
+      }
+      if (!job || job.state !== "completed") throw new Error(`job chat non terminé: ${JSON.stringify(job)}`);
+      return job;
+    };
+    await sendChat("Bonjour E2E un");
+    const seenWithMemory = mock.seen[mock.seen.length - 1];
+    const promptWithMemory = (seenWithMemory?.messages ?? []).map((m) => m.content || "").join("\n");
+    if (!promptWithMemory.includes("préfère le thé à la menthe E2E") || !promptWithMemory.includes("cuisine marocaine E2E") || !promptWithMemory.includes("Souvenir E2E à supprimer")) {
+      throw new Error(`Mémoire absente du prompt: ${promptWithMemory.slice(0, 500)}`);
+    }
+    const cleared = await invoke("memory.clearAll", {});
+    if (!cleared || cleared.cleared !== "all") throw new Error(`memory.clearAll échoué: ${JSON.stringify(cleared)}`);
+    const overviewAfter = await invoke("memory.overview", {});
+    if (overviewAfter.preferences !== "" || overviewAfter.interests !== "" || overviewAfter.location?.label !== "" || (overviewAfter.memories ?? []).length !== 0) {
+      throw new Error(`memory.clearAll incomplet: ${JSON.stringify(overviewAfter)}`);
+    }
+    await sendChat("Bonjour E2E deux");
+    const seenAfterClear = mock.seen[mock.seen.length - 1];
+    const promptAfterClear = (seenAfterClear?.messages ?? []).map((m) => m.content || "").join("\n");
+    if (promptAfterClear.includes("préfère le thé à la menthe E2E") || promptAfterClear.includes("cuisine marocaine E2E") || promptAfterClear.includes("Souvenir E2E à supprimer")) {
+      throw new Error(`Mémoire supprimée encore présente dans le prompt: ${promptAfterClear.slice(0, 500)}`);
+    }
+
     // Create a Space through the real backend and verify it renders in the WebView.
     const space = await invoke("space.save", {
       title: "Espace Tauri E2E", description: "Créé par le test WebDriver réel",
@@ -132,7 +185,6 @@ async function main() {
     if (!staged || staged.staged !== true) throw new Error(`agent.backupRestore échoué: ${JSON.stringify(staged)}`);
 
     // Real agent run through the public API with the mock model: first turn asks approval for run_shell.
-    const auth = { Authorization: `Bearer ${apiKey}` };
     const start = await httpJson("POST", `${apiBase}/v1/agent/runs`, { prompt: "Test Tauri E2E", source: "api" }, auth);
     if (start.res.status !== 202) throw new Error(`POST /v1/agent/runs -> ${start.res.status}: ${start.text}`);
     const runId = start.json?.runId;
@@ -181,7 +233,7 @@ async function main() {
 
     const bodyLen = await exec("return document.body.innerText.length;");
     if (!(bodyLen > 100)) throw new Error("WebView vide");
-    console.log(`Tauri interactive E2E OK: provider mock, espace, sauvegarde vérifiée, run agent ${runId} avec approbation, audit, FTS, diagnostics, PWA (${bodyLen} caractères, session ${sessionIdRun}).`);
+    console.log(`Tauri interactive E2E OK: provider mock, mémoire (affichage/prompt/effacement), espace, sauvegarde vérifiée, run agent ${runId} avec approbation, audit, FTS, diagnostics, PWA (${bodyLen} caractères, session ${sessionIdRun}).`);
   } finally {
     if (sessionId) {
       try { await httpJson("DELETE", `${base}/session/${sessionId}`); } catch { /* ignore */ }

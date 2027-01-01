@@ -73,8 +73,8 @@ jobs:
           path: desktop/playwright-report
           if-no-files-found: ignore
 
-      - name: Shellcheck deployment scripts
-        run: shellcheck packaging/remote/*.sh packaging/docker/entrypoint.sh
+      - name: Shellcheck deployment and local packaging scripts
+        run: shellcheck packaging/remote/*.sh packaging/docker/entrypoint.sh packaging/local/*.sh scripts/check-all.sh packaging/flatpak/build-local.sh
 
       - name: Rust formatting
         working-directory: desktop/src-tauri

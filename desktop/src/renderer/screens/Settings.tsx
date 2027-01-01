@@ -1,4 +1,4 @@
-import { AlertTriangle, Bell, Cable, Copy, FileArchive, FolderOpen, Gauge, Info, ListOrdered, MoreHorizontal, MousePointerClick, Network, Plug, RefreshCw, Shield, SlidersHorizontal, Trash2, Upload, Unlink } from "lucide-react";
+import { AlertTriangle, Bell, Brain, Cable, Copy, FileArchive, FolderOpen, Gauge, Info, ListOrdered, MoreHorizontal, MousePointerClick, Network, Plug, RefreshCw, Shield, SlidersHorizontal, Trash2, Upload, Unlink } from "lucide-react";
 import { useEffect, useState } from "react";
 import { BRAND } from "@shared/brand";
 import { formatBytes, formatDateTime, formatLatency, formatNumber } from "@shared/format";
@@ -15,6 +15,7 @@ import { pushToast, useUi } from "../lib/store";
 import { cx } from "../lib/ui";
 import { ApiSettings } from "./SettingsApi";
 import { ComputerSettings } from "./SettingsComputer";
+import { MemorySettings } from "./Memory";
 import { UpdateCard } from "./SettingsUpdate";
 import { LanguageSwitch } from "../components/LanguageSwitch";
 import { MakerCard } from "../components/MakerCredit";
@@ -24,6 +25,7 @@ import { t } from "@shared/i18n";
 
 const TABS = [
   { key: "general", label: "Chung", icon: SlidersHorizontal },
+  { key: "memory", label: "Mémoire", icon: Brain },
   { key: "queue", label: "Hàng chờ", icon: ListOrdered },
   { key: "notifications", label: "Thông báo", icon: Bell },
   { key: "api", label: "API & agent", icon: Plug },
@@ -57,7 +59,7 @@ export function Settings() {
           </ul>
         </nav>
         <div className="scroll-area min-w-0 flex-1">
-          {tab === "queue" ? <QueueSettings /> : tab === "notifications" ? <NotifySettings /> : tab === "api" ? <ApiSettings /> : tab === "computer" ? <ComputerSettings /> : tab === "security" ? <SecuritySettings /> : tab === "diagnostics" ? <Diagnostics /> : tab === "about" ? <About /> : <General />}
+          {tab === "memory" ? <MemorySettings /> : tab === "queue" ? <QueueSettings /> : tab === "notifications" ? <NotifySettings /> : tab === "api" ? <ApiSettings /> : tab === "computer" ? <ComputerSettings /> : tab === "security" ? <SecuritySettings /> : tab === "diagnostics" ? <Diagnostics /> : tab === "about" ? <About /> : <General />}
         </div>
       </div>
     </div>

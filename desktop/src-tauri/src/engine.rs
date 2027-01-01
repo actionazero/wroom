@@ -1650,19 +1650,11 @@ async fn process_job(app: AppHandle, paths: AppPaths, job: Job, providers: Vec<P
             } else {
                 let store = app.state::<AppState>().agent.clone();
                 remember_chat_preference(&store, &job.prompt);
-                let prefs = store.kv_get("userPreferences").unwrap_or_default();
-                let interests = store.kv_get("userInterests").unwrap_or_default();
-                if !prefs.trim().is_empty() || !interests.trim().is_empty() {
-                    let mut ctx = String::new();
-                    if !prefs.trim().is_empty() {
-                        ctx.push_str(&format!("Préférences et mémoire personnelle de l'utilisateur (à respecter) :\n{prefs}\n"));
-                    }
-                    if !interests.trim().is_empty() {
-                        ctx.push_str(&format!(
-                            "Intérêts et contexte personnel de l'utilisateur :\n{interests}\n"
-                        ));
-                    }
-                    messages.insert(0, json!({"role": "system", "content": ctx}));
+                // Relit préférences, intérêts et souvenirs à chaque demande : une modification ou
+                // suppression dans le panneau Mémoire s'applique donc immédiatement au prompt.
+                let memory_ctx = crate::agent::memory_prompt_context(&store, 15);
+                if !memory_ctx.trim().is_empty() {
+                    messages.insert(0, json!({"role": "system", "content": memory_ctx}));
                 }
                 // Demandes locales (« j'ai faim », « un café près de moi ») : injecte de vrais lieux
                 // OpenStreetMap autour de la position pour que Discuter/Auto réponde comme un agent.

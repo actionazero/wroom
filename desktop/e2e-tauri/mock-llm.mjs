@@ -19,11 +19,22 @@ export function startMockLlm(port = 0) {
         try { body = JSON.parse(raw || "{}"); } catch { /* empty */ }
         const messages = Array.isArray(body.messages) ? body.messages : [];
         const hasToolResult = messages.some((m) => m && m.role === "tool");
-        seen.push({ hasToolResult, count: messages.length });
+        const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+        seen.push({
+          hasToolResult,
+          hasTools,
+          count: messages.length,
+          messages: messages.map((m) => ({
+            role: m && m.role,
+            content: typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? ""),
+          })),
+        });
         res.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" });
         const lines = [];
-        if (!hasToolResult) {
+        if (!hasToolResult && hasTools) {
           lines.push({ message: { role: "assistant", content: "", tool_calls: [{ function: { name: "run_shell", arguments: { command: "echo tauri-e2e" } } }] }, done: false });
+        } else if (!hasToolResult) {
+          lines.push({ message: { role: "assistant", content: "Réponse chat E2E." }, done: false });
         } else {
           lines.push({ message: { role: "assistant", content: "Tauri E2E " }, done: false });
           lines.push({ message: { role: "assistant", content: "terminé." }, done: false });

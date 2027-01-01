@@ -22,6 +22,7 @@ export interface MockOptions {
   browserStatus?: Record<string, unknown>;
   voiceStatus?: Record<string, unknown>;
   serviceStatus?: Record<string, unknown>;
+  agentSettings?: Record<string, unknown>;
 }
 
 const SETTINGS = {
@@ -115,6 +116,10 @@ const AGENT_SETTINGS = {
   assistantName: "Wroom",
   assistantPersonality: "",
   userLocation: "",
+  userLat: "",
+  userLon: "",
+  userLocationSource: "",
+  userLocationResolvedAt: "",
   userPreferences: "",
   userInterests: "",
   notifyPush: true,
@@ -231,7 +236,7 @@ function buildOptions(opts: MockOptions) {
     skills: [] as Record<string, unknown>[],
     mcpServers: [] as Record<string, unknown>[],
     connectorKinds: CONNECTOR_KINDS,
-    agentSettings: { ...AGENT_SETTINGS },
+    agentSettings: { ...AGENT_SETTINGS, ...(opts.agentSettings ?? {}) },
     browserStatus: opts.browserStatus ?? {
       running: false,
       paused: false,
@@ -551,7 +556,18 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         case "agent.settings":
           return ok(baseSettings());
         case "agent.settingsSet": {
-          state.agentSettings[inp.key] = inp.value;
+          if (inp.key === "userLocation") {
+            const loc = String(inp.value ?? "").trim();
+            if (loc !== String(state.agentSettings.userLocation ?? "").trim()) {
+              state.agentSettings.userLocation = loc;
+              state.agentSettings.userLat = "";
+              state.agentSettings.userLon = "";
+              state.agentSettings.userLocationResolvedAt = "";
+              state.agentSettings.userLocationSource = loc ? "manual" : "";
+            }
+          } else {
+            state.agentSettings[inp.key] = inp.value;
+          }
           return ok(baseSettings());
         }
         case "agent.rotateWebhookSecret":
@@ -678,6 +694,52 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           return ok({});
         case "memory.list":
           return ok({ items: clone(state.memories) });
+        case "memory.overview": {
+          const st = state.agentSettings;
+          const lat = Number(st.userLat || NaN);
+          const lon = Number(st.userLon || NaN);
+          const hasCoordinates = Number.isFinite(lat) && Number.isFinite(lon);
+          return ok({
+            preferences: st.userPreferences ?? "",
+            interests: st.userInterests ?? "",
+            location: {
+              label: st.userLocation ?? "",
+              lat: Number.isFinite(lat) ? lat : null,
+              lon: Number.isFinite(lon) ? lon : null,
+              source: st.userLocationSource ?? "",
+              resolvedAt: st.userLocationResolvedAt ? Number(st.userLocationResolvedAt) : null,
+              hasCoordinates,
+            },
+            memories: clone(state.memories),
+          });
+        }
+        case "memory.clear": {
+          const target = String(inp.target ?? "all");
+          if (target === "preferences" || target === "all") state.agentSettings.userPreferences = "";
+          if (target === "interests" || target === "all") state.agentSettings.userInterests = "";
+          if (target === "location" || target === "all") {
+            state.agentSettings.userLocation = "";
+            state.agentSettings.userLat = "";
+            state.agentSettings.userLon = "";
+            state.agentSettings.userLocationSource = "";
+            state.agentSettings.userLocationResolvedAt = "";
+          }
+          const before = state.memories.length;
+          if (target === "memories" || target === "all") state.memories = [];
+          return ok({ cleared: target, memoriesDeleted: before - state.memories.length });
+        }
+        case "memory.clearAll": {
+          state.agentSettings.userPreferences = "";
+          state.agentSettings.userInterests = "";
+          state.agentSettings.userLocation = "";
+          state.agentSettings.userLat = "";
+          state.agentSettings.userLon = "";
+          state.agentSettings.userLocationSource = "";
+          state.agentSettings.userLocationResolvedAt = "";
+          const removed = state.memories.length;
+          state.memories = [];
+          return ok({ cleared: "all", memoriesDeleted: removed });
+        }
         case "memory.add": {
           const item = { id: seq++, text: inp.text, tags: inp.tags ?? "", ts: Date.now(), embedded: true };
           state.memories.push(item);

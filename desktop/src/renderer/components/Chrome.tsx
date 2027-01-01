@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, CheckCircle2, Clock3, Gauge, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Search, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, BookOpen, Brain, CheckCircle2, Clock3, Gauge, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Search, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
@@ -89,6 +89,7 @@ export function CommandPalette() {
 
   const commands: PaletteCommand[] = [
     { id: "new-chat", label: t("Nouvelle conversation"), subtitle: t("Ouvrir l'agent"), run: () => { navigate("/agent"); } },
+    { id: "memory", label: t("Mémoire"), subtitle: t("Voir et gérer ce que Wroom a mémorisé"), run: () => { navigate("/settings/memory"); } },
     ...NAV.map((n) => ({ id: `nav:${n.route}`, label: tc("nav", n.label), subtitle: t("Aller à {route}", { route: n.route }), run: () => navigate(n.route) })),
     { id: "backup", label: t("Créer une sauvegarde"), subtitle: t("Archive complète chiffrée si mot de passe défini"), run: async () => { await call("agent.backupCreate"); pushToast({ tone: "ok", title: t("Sauvegarde complète créée") }, 3500); } },
     { id: "audit-verify", label: t("Vérifier l'intégrité de l'audit"), run: async () => { const r = await call<{ ok: boolean; checked: number }>("agent.auditVerify"); pushToast({ tone: r.ok ? "ok" : "danger", title: r.ok ? t("Journal d'audit intègre ({count} entrées)", { count: r.checked }) : t("Chaîne d'audit invalide") }, 4000); } },
@@ -111,7 +112,9 @@ export function CommandPalette() {
       navigate("/goals");
     } else if (hit.kind === "workflow") {
       navigate("/automations");
-    } else if (hit.kind === "connector" || hit.kind === "memory") {
+    } else if (hit.kind === "memory") {
+      navigate("/settings/memory");
+    } else if (hit.kind === "connector") {
       navigate("/connectors");
     } else if (hit.kind === "audit") {
       navigate("/activity");

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, CircleStop, Download, GitBranch, ListChecks, MessageSquarePlus, Mic, Pencil, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
+import { Activity, Brain, CircleStop, Download, GitBranch, ListChecks, MessageSquarePlus, Mic, Pencil, Plus, RefreshCw, Search, Send, Settings2, Sparkles, Trash2, Volume2, Wrench } from "lucide-react";
 import type { AgentMessage, AgentRun, AgentSession, AgentToolCall, AuditEntry, RagSourceHit, RunSummary } from "@shared/agent";
 import { formatDateTime } from "@shared/format";
 import type { ProviderView } from "@shared/types";
@@ -674,6 +674,9 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
     <>
       <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshSessions().then((items) => { if (sessionId) void loadSession(sessionId); else if (items[0]) setSessionId(items[0].id); })}>
         {t("Actualiser")}
+      </Button>
+      <Button size="sm" variant="secondary" icon={<Brain className="size-4" />} onClick={() => navigate("/settings/memory")}>
+        {t("Mémoire")}
       </Button>
       <Button size="sm" variant="secondary" icon={<Settings2 className="size-4" />} onClick={() => navigate("/connectors")}>
         {t("Réglages agent")}

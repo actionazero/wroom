@@ -260,6 +260,10 @@ export interface AgentSettings {
   assistantPersonality: string;
   /** Ville / quartier pour les recherches locales (vide = détection IP automatique). */
   userLocation: string;
+  /** Latitude / longitude mises en cache pour la position enregistrée (ou détectée par IP). */
+  userLat?: string;
+  userLon?: string;
+  userLocationSource?: string;
   /** Préférences personnelles durables (aliments, budget, style…). */
   userPreferences: string;
   /** Intérêts et contexte personnel (mémoire). */

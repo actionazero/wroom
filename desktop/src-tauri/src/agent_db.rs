@@ -2210,6 +2210,15 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         Ok(())
     }
 
+    /// Supprime tous les souvenirs (bouton « Tout effacer » du panneau Mémoire).
+    pub fn memory_delete_all(&self) -> Result<usize, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute("DELETE FROM memories", [])
+            .map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+
     pub fn memory_update(
         &self,
         id: i64,

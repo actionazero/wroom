@@ -41,7 +41,7 @@ Le **Studio** unifié propose 4 modes dans le sélecteur du composer : Images, V
 | Documents (`~/.local/share/wroom/documents`) | `create_document` (md, html, pdf, docx, xlsx, pptx, txt) |
 | OCR | `ocr_image` (tesseract, `fra+eng` si disponible) |
 | Voix | `voice_transcribe` (whisper.cpp), `voice_speak` (espeak-ng / Piper) |
-| Mémoire | `memory_save`, `memory_search` (embeddings Ollama `nomic-embed-text`, repli mots-clés) + gestion/suppression dans Connecteurs › Outils & skills |
+| Mémoire | `memory_save`, `memory_search` (embeddings Ollama `nomic-embed-text`, repli mots-clés) + panneau **Mémoire** (Réglages › Mémoire) : préférences, intérêts, souvenirs et position modifiables/supprimables, tout effacer (`memory.overview`, `memory.clear`, `memory.clearAll`) |
 | Objectifs & automatisations | `goal_list`, `goal_add`, `goal_update`, `workflow_list`, `workflow_create` |
 | Computer Use | `computer_screenshot`, `computer_cursor_move`, `computer_click`, `computer_type_text`, `computer_press_key` |
 | Outils personnalisés | `skill_create` → outil `skill_<nom>` (script bash/python sandboxé avec `SKILL_INPUT`) |
@@ -330,4 +330,5 @@ l'application arrêtent Chromium.
   (`tauri-driver` + `WebKitWebDriver` sous Xvfb).
 - Approbations et journal d'audit locaux ; aucune télémétrie.
 - Les clés API externes `staff` sont requises pour déclencher l'agent via REST/MCP.
-- **Lieux** : `places_search` interroge **Google Places** (clé `googlePlacesApiKey` dans le trousseau, Réglages › Fournisseurs) pour les notes, avis, « ouvert maintenant » et le niveau de prix, puis bascule automatiquement sur **OpenStreetMap** sans clé ou en cas d'erreur/quota.
+- **Lieux** : `places_search` interroge **Google Places** (clé `googlePlacesApiKey` dans le trousseau, Réglages › Fournisseurs) pour les notes, avis, « ouvert maintenant » et le niveau de prix, puis bascule automatiquement sur **OpenStreetMap** sans clé, en cas d'erreur/quota ou si Google ne renvoie aucun lieu. La position (`userLocation`, `userLat`, `userLon`) est réutilisée telle quelle par `places_search` et le contexte local de Discuter/Auto ; la détection IP n'est déclenchée qu'une fois puis mise en cache. Les demandes comme « j'ai faim » sont normalisées en recherche de restaurants (rayon élargi automatiquement) sans redemander la ville ni le type de lieu.
+- **Mémoire (0.46.0)** : panneau **Réglages › Mémoire** (aussi accessible depuis l'Agent et les Réglages agent) listant préférences, intérêts, souvenirs et position ; chaque élément est modifiable ou supprimable, avec « Tout effacer » (préférences, intérêts, souvenirs, position). Les blocs de mémoire sont relus dans `agent.db` à chaque construction de prompt (Agent, Discuter/Auto) : une suppression s'applique dès la demande suivante.

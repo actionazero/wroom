@@ -172,7 +172,7 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("memory_save", "Enregistrer une information en mémoire long terme.", json!({"text": {"type": "string"}, "tags": {"type": "string"}}), &["text"]),
         spec("memory_search", "Rechercher dans la mémoire long terme.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
         spec("local_search", "Recherche locale hybride (sans réseau) dans le workspace, la bibliothèque de médias, les souvenirs, les conversations, les espaces, les objectifs et les automatisations. À utiliser pour retrouver des fichiers, documents ou informations déjà présents dans Wroom.", json!({"query": {"type": "string"}, "limit": {"type": "number"}}), &["query"]),
-        spec("places_search", "Rechercher de vrais lieux autour de la position de l'utilisateur (restaurants, cafés, boulangeries, pharmacies, supermarchés, hôtels, etc.). Utilise Google Places si une clé est configurée (nom, adresse, distance, note, avis, ouvert maintenant, prix, horaires, téléphone, site, lien carte), sinon repli OpenStreetMap (sans notes/avis). À utiliser pour « j'ai faim », « près de moi », « où manger », « bon restaurant », « ouvert maintenant », etc.", json!({"query": {"type": "string", "description": "Type de lieu ou besoin, ex. restaurant, café, boulangerie, pharmacie, restaurant marocain, pizza"}, "location": {"type": "string", "description": "Ville/quartier facultatif (sinon position enregistrée ou détection IP)"}, "radius_m": {"type": "number", "description": "Rayon en mètres (défaut 1500, max 10000)"}, "limit": {"type": "number", "description": "Nombre de résultats (défaut 5, max 10)"}, "open_now": {"type": "boolean", "description": "Filtre les lieux ouverts maintenant"}}), &["query"]),
+        spec("places_search", "Rechercher de vrais lieux autour de la position enregistrée de l'utilisateur (ou détectée par IP et mise en cache) : restaurants, cafés, boulangeries, pharmacies, supermarchés, hôtels, etc. Utilise Google Places si une clé est configurée (nom, adresse, distance, note, avis, ouvert maintenant, prix, horaires, téléphone, site, lien carte), sinon repli OpenStreetMap (sans notes/avis). À utiliser directement pour « j'ai faim » (query « restaurant »), « près de moi », « où manger », « bon restaurant », « ouvert maintenant » : ne redemande ni la ville ni le type de lieu, la position est réutilisée automatiquement.", json!({"query": {"type": "string", "description": "Type de lieu ou besoin, ex. restaurant, café, boulangerie, pharmacie, restaurant marocain, pizza (défaut : restaurant)"}, "location": {"type": "string", "description": "Ville/quartier facultatif ; vide = position enregistrée (userLocation/userLat/userLon) ou détection IP mise en cache"}, "radius_m": {"type": "number", "description": "Rayon en mètres (défaut 1500, max 10000)"}, "limit": {"type": "number", "description": "Nombre de résultats (défaut 5, max 10)"}, "open_now": {"type": "boolean", "description": "Filtre les lieux ouverts maintenant"}}), &[]),
         spec("reminder_create", "Créer un rappel naturel (« rappelle-moi de… »). Le champ when accepte : « demain à 10h », « dans 30 minutes », « ce soir à 20h30 », « lundi 9h », « 2026-12-31 18:00 ». Utiliser repeat pour daily/weekly, sinon once.", json!({"text": {"type": "string", "description": "Texte du rappel (quoi)"}, "when": {"type": "string", "description": "Quand, en langage naturel ou date ISO"}, "repeat": {"type": "string", "enum": ["once", "daily", "weekly"], "description": "Répétition (défaut once)"}}), &["text", "when"]),
         spec("reminder_list", "Lister les rappels actifs (non déclenchés).", json!({}), &[]),
         spec("reminder_delete", "Supprimer un rappel par son identifiant.", json!({"id": {"type": "string"}}), &["id"]),
@@ -1867,6 +1867,88 @@ pub fn looks_like_local_query(prompt: &str) -> bool {
     .any(|k| q.contains(k))
 }
 
+/// Normalise une demande conversationnelle (« j'ai faim », « un café près de moi ») en requête
+/// concrète de type de lieu, afin que « j'ai faim » cherche directement des restaurants sans
+/// redemander « où ? » ni « quoi ? ». Les recherches déjà typées (pizza, boulangerie…) restent
+/// inchangées.
+pub fn normalize_places_query(query: &str) -> String {
+    let raw = query.trim();
+    if raw.is_empty() {
+        return "restaurant".into();
+    }
+    let q = fold_text(raw);
+    let has = |keys: &[&str]| keys.iter().any(|k| q.contains(k));
+    let mapped: Option<&str> = if has(&["pharmacie"]) {
+        Some("pharmacie")
+    } else if has(&["boulangerie", "patisserie", "pain "]) || q == "pain" {
+        Some("boulangerie")
+    } else if has(&["supermarche", "epicerie", "courses"]) {
+        Some("supermarché")
+    } else if has(&["cinema"]) {
+        Some("cinéma")
+    } else if has(&["dentiste"]) {
+        Some("dentiste")
+    } else if has(&["medecin", "docteur"]) {
+        Some("médecin")
+    } else if has(&["coiffeur"]) {
+        Some("coiffeur")
+    } else if has(&["garage"]) {
+        Some("garage")
+    } else if has(&["essence", "station service"]) {
+        Some("station service")
+    } else if has(&["banque", "distributeur"]) {
+        Some("banque")
+    } else if has(&["hotel"]) {
+        Some("hôtel")
+    } else if has(&["pizzeria", "pizza"]) {
+        Some("pizza")
+    } else if has(&["sushi"]) {
+        Some("sushi")
+    } else if has(&["burger", "hamburger"]) {
+        Some("burger")
+    } else if has(&["kebab"]) {
+        Some("kebab")
+    } else if has(&["tajine", "couscous", "marocain", "marocaine"]) {
+        Some("restaurant marocain")
+    } else if has(&["italien", "italienne"]) {
+        Some("restaurant italien")
+    } else if has(&["japonais", "japonaise", "ramen"]) {
+        Some("restaurant japonais")
+    } else if has(&["chinois", "chinoise"]) {
+        Some("restaurant chinois")
+    } else if has(&["indien", "indienne"]) {
+        Some("restaurant indien")
+    } else if has(&["libanais", "libanaise"]) {
+        Some("restaurant libanais")
+    } else if has(&["francais", "francaise"]) {
+        Some("restaurant français")
+    } else if has(&["cafe", "coffee", "espresso"]) || has(&["soif", "boire", "boisson"]) {
+        Some("café")
+    } else if has(&[
+        "faim", "manger", "dejeuner", "diner", "brunch", "plat", "cuisine",
+    ]) {
+        Some("restaurant")
+    } else {
+        // « un bon restaurant près de moi » : on garde la formulation (cuisine, filtre) telle quelle.
+        None
+    };
+    match mapped {
+        Some(v) => v.to_string(),
+        None => {
+            if raw.chars().count() > 200 {
+                raw.chars().take(200).collect()
+            } else {
+                raw.to_string()
+            }
+        }
+    }
+}
+
+/// Requête de lieux déduite du prompt de discussion (« j'ai faim » → « restaurant »).
+pub fn local_search_query(prompt: &str) -> String {
+    normalize_places_query(prompt)
+}
+
 fn fold_places(input: &str) -> String {
     fold_text(input)
 }
@@ -2455,41 +2537,109 @@ async fn ip_geolocate(store: &AgentStore) -> Result<(String, f64, f64), String> 
     Err("géolocalisation IP indisponible".into())
 }
 
-/// Position de l'utilisateur : lieu explicite > position enregistrée (réglage) > géolocalisation IP
-/// approximative (mise en cache dans le kv). Une ville saisie sans coordonnées est géocodée.
+/// Position enregistrée dans le kv (`userLocation` + `userLat` + `userLon`), sans aucun appel
+/// réseau. Retourne `(label, lat, lon, source)` ; des coordonnées valides suffisent même si le
+/// libellé est vide (base ancienne ou import).
+pub fn stored_user_location(store: &AgentStore) -> Option<(String, f64, f64, String)> {
+    let lat = store
+        .kv_get("userLat")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && (-90.0..=90.0).contains(v))?;
+    let lon = store
+        .kv_get("userLon")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && (-180.0..=180.0).contains(v))?;
+    let label = store.kv_get("userLocation").unwrap_or_default();
+    let label = label.trim().to_string();
+    let source = store
+        .kv_get("userLocationSource")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "manual".into());
+    let label = if label.is_empty() {
+        format!("{lat:.4}, {lon:.4}")
+    } else {
+        label
+    };
+    Some((label, lat, lon, source))
+}
+
+/// Persiste une position résolue (ville saisie, géocodage ou détection IP) pour qu'elle soit
+/// réutilisée par `places_search` et le contexte local de Discuter/Auto sans nouvel appel réseau.
+pub fn persist_user_location(store: &AgentStore, label: &str, lat: f64, lon: f64, source: &str) {
+    let _ = store.kv_set("userLocation", label.trim());
+    let _ = store.kv_set("userLat", &format!("{lat:.6}"));
+    let _ = store.kv_set("userLon", &format!("{lon:.6}"));
+    let _ = store.kv_set("userLocationSource", source);
+    let _ = store.kv_set(
+        "userLocationResolvedAt",
+        &crate::models::now_ms().to_string(),
+    );
+}
+
+/// Vue de la position mémorisée pour le panneau Mémoire (sans réseau).
+pub fn location_view(store: &AgentStore) -> Value {
+    let label = store.kv_get("userLocation").unwrap_or_default();
+    let lat = store
+        .kv_get("userLat")
+        .and_then(|s| s.trim().parse::<f64>().ok());
+    let lon = store
+        .kv_get("userLon")
+        .and_then(|s| s.trim().parse::<f64>().ok());
+    let source = store.kv_get("userLocationSource").unwrap_or_default();
+    let resolved_at = store
+        .kv_get("userLocationResolvedAt")
+        .and_then(|s| s.trim().parse::<i64>().ok());
+    json!({
+        "label": label.trim(),
+        "lat": lat,
+        "lon": lon,
+        "source": source.trim(),
+        "resolvedAt": resolved_at,
+        "hasCoordinates": lat.is_some() && lon.is_some()
+    })
+}
+
+fn location_resolve_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Position de l'utilisateur : lieu explicite > position enregistrée (`userLocation`,
+/// `userLat`, `userLon` réutilisés tels quels) > géocodage une seule fois d'une ville saisie sans
+/// coordonnées > détection IP approximative déclenchée une seule fois puis persistée. Le verrou
+/// sérialise les demandes concurrentes pour éviter deux détections IP simultanées.
 async fn resolve_user_location(
     store: &AgentStore,
     explicit: Option<&str>,
 ) -> Result<(String, f64, f64, String), String> {
     if let Some(loc) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((label, lat, lon, source)) = stored_user_location(store) {
+            let stored_label = store.kv_get("userLocation").unwrap_or_default();
+            if loc.eq_ignore_ascii_case(stored_label.trim()) {
+                return Ok((label, lat, lon, source));
+            }
+        }
         let (label, lat, lon) = geocode_place(store, loc).await?;
         return Ok((label, lat, lon, "explicit".into()));
     }
+    if let Some(cached) = stored_user_location(store) {
+        return Ok(cached);
+    }
+    let _guard = location_resolve_lock().lock().await;
+    // Une autre requête a pu détecter/persister la position pendant l'attente du verrou.
+    if let Some(cached) = stored_user_location(store) {
+        return Ok(cached);
+    }
     let configured = store.kv_get("userLocation").unwrap_or_default();
-    let cached_lat = store
-        .kv_get("userLat")
-        .and_then(|s| s.trim().parse::<f64>().ok());
-    let cached_lon = store
-        .kv_get("userLon")
-        .and_then(|s| s.trim().parse::<f64>().ok());
-    if !configured.trim().is_empty() {
-        if let (Some(lat), Some(lon)) = (cached_lat, cached_lon) {
-            let source = store
-                .kv_get("userLocationSource")
-                .unwrap_or_else(|| "manual".into());
-            return Ok((configured, lat, lon, source));
-        }
-        let (label, lat, lon) = geocode_place(store, configured.trim()).await?;
-        let _ = store.kv_set("userLat", &format!("{lat:.6}"));
-        let _ = store.kv_set("userLon", &format!("{lon:.6}"));
-        let _ = store.kv_set("userLocationSource", "manual");
-        return Ok((label, lat, lon, "manual".into()));
+    let configured = configured.trim().to_string();
+    if !configured.is_empty() {
+        let (_label, lat, lon) = geocode_place(store, &configured).await?;
+        persist_user_location(store, &configured, lat, lon, "manual");
+        return Ok((configured, lat, lon, "manual".into()));
     }
     let (label, lat, lon) = ip_geolocate(store).await?;
-    let _ = store.kv_set("userLocation", &label);
-    let _ = store.kv_set("userLat", &format!("{lat:.6}"));
-    let _ = store.kv_set("userLon", &format!("{lon:.6}"));
-    let _ = store.kv_set("userLocationSource", "ip");
+    persist_user_location(store, &label, lat, lon, "ip");
     Ok((label, lat, lon, "ip".into()))
 }
 
@@ -2501,10 +2651,12 @@ pub async fn places_search_query(
     limit: usize,
     open_now_flag: bool,
 ) -> Result<Value, String> {
+    let open_now = open_now_flag || query_wants_open_now(query);
+    let normalized_query = normalize_places_query(query);
+    let query = normalized_query.as_str();
     let (label, lat, lon, source) = resolve_user_location(store, location).await?;
     let radius = radius_m.clamp(200.0, 10_000.0);
     let limit = limit.clamp(1, 10);
-    let open_now = open_now_flag || query_wants_open_now(query);
     let allow_private = crate::net_guard::allow_private(store);
     let google_key = crate::secrets::get_secret("googlePlacesApiKey")
         .map(|k| k.trim().to_string())
@@ -2534,20 +2686,24 @@ pub async fn places_search_query(
                 Ok(payload) => {
                     let items =
                         extract_places_from_google(&payload, lat, lon, query, limit, open_now);
-                    let mut notice = "Données Google Places : notes, avis et ouverture fournis par Google ; vérifiez avant de vous déplacer.".to_string();
-                    if open_now {
-                        notice.push_str(" Filtre « ouvert maintenant » appliqué.");
+                    if items.is_empty() {
+                        google_error = Some(format!("aucun lieu Google Places pour « {query} »"));
+                    } else {
+                        let mut notice = "Données Google Places : notes, avis et ouverture fournis par Google ; vérifiez avant de vous déplacer.".to_string();
+                        if open_now {
+                            notice.push_str(" Filtre « ouvert maintenant » appliqué.");
+                        }
+                        return Ok(json!({
+                            "location": {"label": label, "lat": lat, "lon": lon, "source": source},
+                            "query": query,
+                            "radiusM": radius.round() as i64,
+                            "openNowFilter": open_now,
+                            "provider": "google_places",
+                            "count": items.len(),
+                            "items": items,
+                            "notice": notice
+                        }));
                     }
-                    return Ok(json!({
-                        "location": {"label": label, "lat": lat, "lon": lon, "source": source},
-                        "query": query,
-                        "radiusM": radius.round() as i64,
-                        "openNowFilter": open_now,
-                        "provider": "google_places",
-                        "count": items.len(),
-                        "items": items,
-                        "notice": notice
-                    }));
                 }
                 Err(e) => google_error = Some(format!("réponse Google Places invalide ({e})")),
             },
@@ -2578,7 +2734,10 @@ pub async fn places_search_query(
     for url in [
         "https://overpass-api.de/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
+        "https://overpass.openstreetmap.fr/api/interpreter",
+        "https://overpass.osm.ch/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     ] {
         match client
             .post(url)
@@ -2628,102 +2787,135 @@ pub async fn places_search_query(
     ))
 }
 
+/// Formate le résultat de `places_search_query` en contexte système pour Discuter/Auto.
+fn format_local_discovery_context(v: &Value) -> String {
+    let loc = v["location"]["label"].as_str().unwrap_or("votre position");
+    let source = v["location"]["source"].as_str().unwrap_or("manual");
+    let source_label = if source == "ip" {
+        "position estimée par IP"
+    } else if source == "explicit" {
+        "lieu précisé dans la demande"
+    } else {
+        "position enregistrée"
+    };
+    let provider = v["provider"].as_str().unwrap_or("openstreetmap");
+    let from_google = provider == "google_places";
+    let provider_label = if from_google {
+        "Google Places"
+    } else {
+        "OpenStreetMap"
+    };
+    let items = v["items"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() {
+        let filter_note = if v["openNowFilter"].as_bool().unwrap_or(false) {
+            " avec le filtre « ouvert maintenant »"
+        } else {
+            ""
+        };
+        return format!(
+            "[Recherche locale automatique] Aucun lieu trouvé autour de {loc} ({source_label}) dans {provider_label}{filter_note}, même en élargissant le rayon jusqu'à 6 km. La position est déjà connue et réutilisée automatiquement : ne demande ni la ville/le quartier ni le type de lieu ; indique simplement qu'aucun lieu n'a été trouvé et n'invente aucune adresse."
+        );
+    }
+    let mut out = format!(
+        "Résultats locaux automatiques ({provider_label}, autour de {loc} — {source_label}) :\n"
+    );
+    for (i, it) in items.iter().enumerate() {
+        let name = it["name"].as_str().unwrap_or("");
+        let cat = it["category"].as_str().unwrap_or("");
+        let cuisine = it["cuisine"].as_str().unwrap_or("");
+        let addr = it["address"].as_str().unwrap_or("");
+        let dist = it["distanceM"].as_i64().unwrap_or(0);
+        let hours = it["openingHours"].as_str().unwrap_or("");
+        let phone = it["phone"].as_str().unwrap_or("");
+        let site = it["website"].as_str().unwrap_or("");
+        let map = it["mapUrl"].as_str().unwrap_or("");
+        let mut details: Vec<String> = Vec::new();
+        if !cat.is_empty() {
+            details.push(cat.to_string());
+        }
+        if !cuisine.is_empty() {
+            details.push(format!("cuisine: {cuisine}"));
+        }
+        if !addr.is_empty() {
+            details.push(addr.to_string());
+        }
+        details.push(format!("{dist} m"));
+        if let Some(r) = it["rating"].as_f64() {
+            let reviews = it["reviewCount"].as_i64().unwrap_or(0);
+            let avis = if reviews > 0 {
+                format!(" ({reviews} avis)")
+            } else {
+                String::new()
+            };
+            details.push(format!("note: {r:.1}/5{avis}"));
+        }
+        match it["openNow"].as_bool() {
+            Some(true) => details.push("ouvert maintenant".into()),
+            Some(false) => details.push("fermé actuellement".into()),
+            None => {}
+        }
+        if let Some(price) = it["priceLabel"].as_str().filter(|s| !s.is_empty()) {
+            details.push(format!("prix: {price}"));
+        }
+        if !hours.is_empty() {
+            details.push(format!("horaires: {hours}"));
+        }
+        if !phone.is_empty() {
+            details.push(format!("tél: {phone}"));
+        }
+        if !site.is_empty() {
+            details.push(format!("site: {site}"));
+        }
+        if !map.is_empty() {
+            details.push(format!("carte: {map}"));
+        }
+        out.push_str(&format!("{}. {name} — {}\n", i + 1, details.join(" | ")));
+    }
+    if from_google {
+        out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, note/avis, ouvert maintenant, prix, horaires, lien carte). La position est déjà connue et réutilisée automatiquement : ne demande ni « où ? » ni le type de lieu, réponds directement avec ces propositions. Cite Google Places et précise que les notes, avis et horaires peuvent changer : vérifie avant de te déplacer. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
+    } else {
+        out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, horaires, lien carte). La position est déjà connue et réutilisée automatiquement : ne demande ni « où ? » ni le type de lieu, réponds directement avec ces propositions. Cite OpenStreetMap et précise que les notes/avis ne sont pas fournis et que les horaires doivent être vérifiés. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
+    }
+    out
+}
+
 /// Contexte local injecté automatiquement dans une question de chat (« j'ai faim ») pour que le
 /// mode Discuter / Auto réponde avec de vrais lieux autour de l'utilisateur, comme un agent.
+/// La requête est normalisée (« j'ai faim » → « restaurant ») et la position enregistrée (ou la
+/// détection IP mise en cache) est réutilisée sans redemander ville ni type de lieu.
 pub async fn local_discovery_context(store: &AgentStore, prompt: &str) -> Option<String> {
     if !looks_like_local_query(prompt) {
         return None;
     }
     let open_now = query_wants_open_now(prompt);
-    match places_search_query(store, prompt, None, 1500.0, 5, open_now).await {
-        Ok(v) => {
-            let loc = v["location"]["label"].as_str().unwrap_or("votre position");
-            let source = v["location"]["source"].as_str().unwrap_or("manual");
-            let source_label = if source == "ip" {
-                "position estimée par IP"
-            } else {
-                "position enregistrée"
-            };
-            let provider = v["provider"].as_str().unwrap_or("openstreetmap");
-            let from_google = provider == "google_places";
-            let provider_label = if from_google { "Google Places" } else { "OpenStreetMap" };
-            let items = v["items"].as_array().cloned().unwrap_or_default();
-            if items.is_empty() {
-                let filter_note = if open_now {
-                    " avec le filtre « ouvert maintenant »"
-                } else {
-                    ""
-                };
-                return Some(format!(
-                    "[Recherche locale automatique] Aucun lieu trouvé autour de {loc} ({source_label}) dans {provider_label}{filter_note}. Demande à l'utilisateur de préciser sa ville/quartier ou le type de lieu ; n'invente aucune adresse."
-                ));
+    let query = local_search_query(prompt);
+    let mut last_ok: Option<Value> = None;
+    let mut last_err: Option<String> = None;
+    for radius in [1500.0_f64, 3000.0, 6000.0] {
+        match places_search_query(store, &query, None, radius, 5, open_now).await {
+            Ok(v) => {
+                if v["items"]
+                    .as_array()
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false)
+                {
+                    return Some(format_local_discovery_context(&v));
+                }
+                last_ok = Some(v);
             }
-            let mut out = format!(
-                "Résultats locaux automatiques ({provider_label}, autour de {loc} — {source_label}) :\n"
-            );
-            for (i, it) in items.iter().enumerate() {
-                let name = it["name"].as_str().unwrap_or("");
-                let cat = it["category"].as_str().unwrap_or("");
-                let cuisine = it["cuisine"].as_str().unwrap_or("");
-                let addr = it["address"].as_str().unwrap_or("");
-                let dist = it["distanceM"].as_i64().unwrap_or(0);
-                let hours = it["openingHours"].as_str().unwrap_or("");
-                let phone = it["phone"].as_str().unwrap_or("");
-                let site = it["website"].as_str().unwrap_or("");
-                let map = it["mapUrl"].as_str().unwrap_or("");
-                let mut details: Vec<String> = Vec::new();
-                if !cat.is_empty() {
-                    details.push(cat.to_string());
-                }
-                if !cuisine.is_empty() {
-                    details.push(format!("cuisine: {cuisine}"));
-                }
-                if !addr.is_empty() {
-                    details.push(addr.to_string());
-                }
-                details.push(format!("{dist} m"));
-                if let Some(r) = it["rating"].as_f64() {
-                    let reviews = it["reviewCount"].as_i64().unwrap_or(0);
-                    let avis = if reviews > 0 {
-                        format!(" ({reviews} avis)")
-                    } else {
-                        String::new()
-                    };
-                    details.push(format!("note: {r:.1}/5{avis}"));
-                }
-                match it["openNow"].as_bool() {
-                    Some(true) => details.push("ouvert maintenant".into()),
-                    Some(false) => details.push("fermé actuellement".into()),
-                    None => {}
-                }
-                if let Some(price) = it["priceLabel"].as_str().filter(|s| !s.is_empty()) {
-                    details.push(format!("prix: {price}"));
-                }
-                if !hours.is_empty() {
-                    details.push(format!("horaires: {hours}"));
-                }
-                if !phone.is_empty() {
-                    details.push(format!("tél: {phone}"));
-                }
-                if !site.is_empty() {
-                    details.push(format!("site: {site}"));
-                }
-                if !map.is_empty() {
-                    details.push(format!("carte: {map}"));
-                }
-                out.push_str(&format!("{}. {name} — {}\n", i + 1, details.join(" | ")));
+            Err(e) => {
+                last_err = Some(e);
+                break;
             }
-            if from_google {
-                out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, note/avis, ouvert maintenant, prix, horaires, lien carte). Cite Google Places et précise que les notes, avis et horaires peuvent changer : vérifie avant de te déplacer. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
-            } else {
-                out.push_str("Utilise ces lieux réels pour répondre précisément (nom, distance, adresse, horaires, lien carte). Cite OpenStreetMap et précise que les notes/avis ne sont pas fournis et que les horaires doivent être vérifiés. N'invente jamais de lieu, d'adresse ni de numéro de téléphone. Si l'utilisateur veut réserver ou commander, explique ce qui est faisable (ouvrir le site/lien) et demande confirmation avant toute action.");
-            }
-            Some(out)
         }
-        Err(e) => Some(format!(
-            "[Recherche locale automatique] Impossible d'obtenir la position ou les lieux : {e}. Demande à l'utilisateur sa ville ou son quartier avant de proposer des adresses ; n'invente aucun lieu."
-        )),
     }
+    if let Some(v) = last_ok {
+        return Some(format_local_discovery_context(&v));
+    }
+    let err = last_err.unwrap_or_else(|| "erreur inconnue".into());
+    Some(format!(
+        "[Recherche locale automatique] Recherche de lieux impossible pour « {query} » : {err}. La position enregistrée (userLocation/userLat/userLon) et la détection IP mise en cache sont réutilisées automatiquement : ne redemande pas la ville ni le type de lieu à chaque demande. Explique brièvement l'indisponibilité ; si aucune position n'a jamais été enregistrée, indique une seule fois où la renseigner dans Réglages › Mémoire."
+    ))
 }
 
 // ---------------------------------------------------------------- rappels en langage naturel
@@ -3038,6 +3230,78 @@ mod tests {
         let pi = extract_places_from_overpass(&pizza, 33.9716, -6.8498, "pizza", 5, false);
         assert_eq!(pi.len(), 1);
         assert_eq!(pi[0]["name"], "Pizza Roma");
+    }
+
+    #[test]
+    fn hunger_normalizes_to_restaurant_and_location_cache_is_reused() {
+        assert_eq!(local_search_query("j'ai faim"), "restaurant");
+        assert_eq!(local_search_query("J’AI FAIM !"), "restaurant");
+        assert_eq!(local_search_query("où manger ce soir ?"), "restaurant");
+        assert_eq!(normalize_places_query("j'ai faim de pizza"), "pizza");
+        assert_eq!(normalize_places_query("un café près de moi"), "café");
+        assert_eq!(normalize_places_query("pharmacie de garde"), "pharmacie");
+        assert_eq!(
+            normalize_places_query("restaurant marocain"),
+            "restaurant marocain"
+        );
+        assert_eq!(
+            normalize_places_query("un bon restaurant près de moi"),
+            "un bon restaurant près de moi"
+        );
+        assert_eq!(normalize_places_query(""), "restaurant");
+
+        let base =
+            std::env::temp_dir().join(format!("wroom-location-{}", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::create_dir_all(&base);
+        let store = AgentStore::new(&base);
+        store.init().unwrap();
+        assert!(stored_user_location(&store).is_none());
+
+        // Position IP persistée : réutilisée telle quelle (aucun réseau nécessaire ici).
+        persist_user_location(&store, "Fribourg, Suisse", 46.802374, 7.151668, "ip");
+        let cached = stored_user_location(&store).expect("position en cache");
+        assert_eq!(cached.0, "Fribourg, Suisse");
+        assert!((cached.1 - 46.802374).abs() < 1e-5);
+        assert_eq!(cached.3, "ip");
+        assert_eq!(store.kv_get("userLocationSource").as_deref(), Some("ip"));
+        assert!(store.kv_get("userLocationResolvedAt").is_some());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let loc = rt
+            .block_on(resolve_user_location(&store, None))
+            .expect("cache utilisé sans réseau");
+        assert_eq!(loc.0, "Fribourg, Suisse");
+        assert_eq!(loc.3, "ip");
+        // Un lieu explicite identique à la position enregistrée réutilise aussi le cache.
+        let loc2 = rt
+            .block_on(resolve_user_location(&store, Some("fribourg, suisse")))
+            .expect("cache réutilisé pour le même lieu");
+        assert_eq!(loc2.1, loc.1);
+        assert_eq!(loc2.3, "ip");
+
+        // Position manuelle : libellé + coordonnées stockés, source manual.
+        store.kv_set("userLocation", "Rabat, Maroc").unwrap();
+        store.kv_set("userLat", "33.971600").unwrap();
+        store.kv_set("userLon", "-6.849800").unwrap();
+        store.kv_set("userLocationSource", "manual").unwrap();
+        let manual = rt.block_on(resolve_user_location(&store, None)).unwrap();
+        assert_eq!(manual.0, "Rabat, Maroc");
+        assert_eq!(manual.1, 33.9716);
+        assert_eq!(manual.2, -6.8498);
+        assert_eq!(manual.3, "manual");
+        let view = location_view(&store);
+        assert_eq!(view["label"], "Rabat, Maroc");
+        assert_eq!(view["source"], "manual");
+        assert_eq!(view["hasCoordinates"], true);
+
+        // Sans coordonnées, une position saisie est géocodée puis persistée une seule fois.
+        store.kv_set("userLat", "").unwrap();
+        store.kv_set("userLon", "").unwrap();
+        assert!(stored_user_location(&store).is_none());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

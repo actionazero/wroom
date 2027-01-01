@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Upload, Volume2, XCircle } from "lucide-react";
+import { Brain, CheckCircle2, Copy, Download, Globe, Mic, Pencil, Play, Plus, RefreshCw, Save, Terminal, Trash2, Upload, Volume2, XCircle } from "lucide-react";
 import type { AgentSettings, AgentTool, BrowserStatus, Connector, ConnectorKind, McpServer, RagStatus, RoutingStatus, ServiceStatus, SkillTool, VoiceStatus } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
 import { pushToast, useUi } from "../lib/store";
+import { navigate } from "../lib/router";
 import { Confirm, Dialog } from "../components/Overlay";
 import { Button, Field, IconButton, Pill, SectionTitle, Segmented, Spinner, Switch, TextInput } from "../components/ui";
 
@@ -929,7 +930,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
     try {
       let latest = settings;
       for (const key of Object.keys(draft) as (keyof AgentSettings)[]) {
-        if (key === "inboundWebhookSecret" || key === "egressProxyUrl" || key === "egressProxyRunning") continue;
+        if (key === "inboundWebhookSecret" || key === "egressProxyUrl" || key === "egressProxyRunning" || key === "userLat" || key === "userLon" || key === "userLocationSource") continue;
         if (String(draft[key]) !== String(settings[key])) {
           latest = await call<AgentSettings>("agent.settingsSet", { key, value: draft[key] }, { quiet: true });
         }
@@ -1134,7 +1135,10 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
               <h2 className="text-md font-semibold text-ink">{t("Réglages de l'agent")}</h2>
               <p className="mt-1 text-sm text-ink-2">{t("Limites d'exécution, proactivité, recherche web, embeddings, voix et webhook entrant.")}</p>
             </div>
-            <Button size="sm" icon={<Save className="size-3.5" />} loading={saving} onClick={() => void saveSettings()}>{t("Enregistrer")}</Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" icon={<Brain className="size-3.5" />} onClick={() => navigate("/settings/memory")}>{t("Mémoire")}</Button>
+              <Button size="sm" icon={<Save className="size-3.5" />} loading={saving} onClick={() => void saveSettings()}>{t("Enregistrer")}</Button>
+            </div>
           </div>
           <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
             <Field label={t("Étapes max par exécution (1–100)")} htmlFor="set-steps">
@@ -1701,7 +1705,12 @@ export function Connectors() {
   return (
     <div className="flex h-full min-h-0 flex-col px-8 pt-6">
       <SectionTitle
-        actions={<Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>}
+        actions={
+          <>
+            <Button size="sm" variant="secondary" icon={<Brain className="size-4" />} onClick={() => navigate("/settings/memory")}>{t("Mémoire")}</Button>
+            <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
+          </>
+        }
       >
         {t("Connecteurs & outils")}
       </SectionTitle>

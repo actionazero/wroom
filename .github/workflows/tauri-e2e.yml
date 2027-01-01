@@ -6,6 +6,13 @@ on:
     paths:
       - 'desktop/e2e-tauri/**'
       - '.github/workflows/tauri-e2e.yml'
+      - 'desktop/src-tauri/src/agent.rs'
+      - 'desktop/src-tauri/src/agent_tools.rs'
+      - 'desktop/src-tauri/src/engine.rs'
+      - 'desktop/src/renderer/screens/Memory.tsx'
+      - 'desktop/src/renderer/screens/Settings.tsx'
+      - 'desktop/src/renderer/screens/Connectors.tsx'
+      - 'desktop/src/renderer/screens/Agent.tsx'
   workflow_dispatch:
 
 jobs:
