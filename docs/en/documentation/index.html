@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Documentation — Wroom 0.50.0</title>
-  <meta name="description" content="Complete Wroom 0.50.0 guide: installation, providers, Studio (Images, Video, Auto, Chat, Agent), Library, Meta connectors (Instagram, Facebook, Ads, WhatsApp), memory, reminders, health, updates and troubleshooting.">
+  <title>Documentation — Wroom 0.51.0</title>
+  <meta name="description" content="Complete Wroom 0.51.0 guide: installation, providers, Studio (Images, Video, Auto, Chat, Agent), Library, Meta connectors (Instagram, Facebook, Ads, WhatsApp), memory, reminders, health, updates and troubleshooting.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08070f">
   <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
@@ -19,12 +19,12 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Wroom">
   <meta property="og:locale" content="en_US">
-  <meta property="og:title" content="Wroom 0.50.0 Documentation">
+  <meta property="og:title" content="Wroom 0.51.0 Documentation">
   <meta property="og:description" content="Installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
   <meta property="og:url" content="https://actionazero.github.io/wroom/en/documentation/">
   <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Wroom 0.50.0 Documentation">
+  <meta name="twitter:title" content="Wroom 0.51.0 Documentation">
   <meta name="twitter:description" content="The complete Wroom guide: installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
   <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
 </head>
@@ -36,7 +36,7 @@
     <div class="container header-inner">
       <a class="brand" href="../" aria-label="Wroom — home">
         <img src="../../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.50.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.51.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-link" href="../#features">Features</a>
@@ -82,7 +82,7 @@
       </nav>
       <div class="docs-hero-row">
         <div>
-          <h1>Wroom Documentation <span class="version-pill">v0.50.0</span></h1>
+          <h1>Wroom Documentation <span class="version-pill">v0.51.0</span></h1>
           <p>Everything you need to install Wroom, connect your providers, create in the Studio, publish to Instagram and Facebook, delegate to the agent and keep your system healthy.</p>
         </div>
         <div class="docs-hero-actions">
@@ -141,7 +141,7 @@
       </button>
 
       <div class="doc-intro">
-        <p><strong>Welcome to the Wroom documentation.</strong> This guide covers version <strong>0.50.0</strong> (dark or light theme, French or English interface). The screenshots are real; the data shown is sample data.</p>
+        <p><strong>Welcome to the Wroom documentation.</strong> This guide covers version <strong>0.51.0</strong> (dark or light theme, French or English interface). The screenshots are real; the data shown is sample data.</p>
         <p>Wroom is a <strong>local-first Linux desktop app</strong> (Tauri 2 + Rust + React): no sign-up, no Wroom servers. You choose your providers and connectors, and your keys stay in the system keychain.</p>
         <div class="quick-links">
           <a class="chip accent" href="#installation">Install Wroom</a>
@@ -192,7 +192,7 @@
       <section class="doc-section" id="installation">
         <span class="doc-kicker">02 · Discover</span>
         <h2>Installation &amp; first run <a class="anchor" href="#installation" aria-label="Link to Installation"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
-        <p class="doc-lead">Wroom 0.50.0 is distributed for <strong>Linux x86_64</strong>. GitHub packages are built by the <em>Release</em> workflow on every <code>v*</code> tag; you can also build everything locally without GitHub.</p>
+        <p class="doc-lead">Wroom 0.51.0 is distributed for <strong>Linux x86_64</strong>. GitHub packages are built by the <em>Release</em> workflow on every <code>v*</code> tag; you can also build everything locally without GitHub.</p>
 
         <h3>Package formats</h3>
         <div class="doc-table-wrap">
@@ -200,10 +200,10 @@
             <thead><tr><th>Format</th><th>Distributions</th><th>Installation</th></tr></thead>
             <tbody>
               <tr><td><strong>Arch</strong> <code>.pkg.tar.zst</code></td><td>Arch Linux, Mainstream OS</td><td><code>./packaging/arch/build-pkg.sh --install</code> (builds then installs via <code>pkexec pacman -U</code>)</td></tr>
-              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.50.0_amd64.deb</code></td></tr>
-              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.50.0-1.x86_64.rpm</code></td></tr>
-              <tr><td><strong>AppImage</strong></td><td>Any x86_64 distribution</td><td><code>chmod +x Wroom_0.50.0_amd64.AppImage &amp;&amp; ./Wroom_0.50.0_amd64.AppImage</code></td></tr>
-              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Any x86_64 distribution</td><td><code>tar -xzf wroom-v0.50.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
+              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.51.0_amd64.deb</code></td></tr>
+              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.51.0-1.x86_64.rpm</code></td></tr>
+              <tr><td><strong>AppImage</strong></td><td>Any x86_64 distribution</td><td><code>chmod +x Wroom_0.51.0_amd64.AppImage &amp;&amp; ./Wroom_0.51.0_amd64.AppImage</code></td></tr>
+              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Any x86_64 distribution</td><td><code>tar -xzf wroom-v0.51.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -219,10 +219,10 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <div class="doc-code">
           <div class="code-head"><span>bash — full local build</span></div>
           <pre><code>./packaging/local/build-all.sh
-# → dist/local-release/wroom-0.50.0/
-#    wroom-0.50.0-1-x86_64.pkg.tar.zst
-#    Wroom_0.50.0_amd64.deb · Wroom-0.50.0-1.x86_64.rpm
-#    Wroom_0.50.0_amd64.AppImage · wroom-v0.50.0-linux-x86_64.tar.gz
+# → dist/local-release/wroom-0.51.0/
+#    wroom-0.51.0-1-x86_64.pkg.tar.zst
+#    Wroom_0.51.0_amd64.deb · Wroom-0.51.0-1.x86_64.rpm
+#    Wroom_0.51.0_amd64.AppImage · wroom-v0.51.0-linux-x86_64.tar.gz
 #    SHA256SUMS.txt · update-manifest.json · UPDATE_PUBLIC_KEY.txt</code></pre>
         </div>
 
@@ -747,7 +747,20 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
         <ul>
           <li><strong>Dry run</strong>: checks the trigger, prompt and next run without launching the agent.</li>
           <li><strong>History</strong>: browse past runs, their status and result.</li>
-          <li><strong>Goals &amp; heartbeat</strong>: create goals (title, description, status, progress, milestones) and let the agent move them forward. The heartbeat periodically reviews active goals (configurable interval and quiet hours) and proposes or completes the next useful step.</li>
+          <li><strong>Goals &amp; heartbeat</strong>: create goals (title, description, status, progress, milestones), break them into orchestrated tasks (see below) and let the agent move them forward. The heartbeat periodically reviews active goals (configurable interval and quiet hours) and proposes or completes the next useful step.</li>
+        </ul>
+
+        <h3 id="studio-goals"><span class="h3-tag">0.51</span> Orchestrated goals &amp; Sentinel capabilities</h3>
+        <p>Since 0.51.0, a goal can be broken down into a task graph (DAG) and executed in the background, task after task, with or without you.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/goals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Goals screen: Aube campaign and perfume market watch goals broken into tasks with dependencies, automatic orchestration enabled and bounded Sentinel capabilities (Instagram publishing, image generation)." data-caption="Wroom Goals — DAG plan, automatic orchestration and Sentinel capabilities.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — two planned goals, automatic orchestration running and bounded Sentinel capabilities (tool, site, quota, expiry).</figcaption>
+        </figure>
+        <ul>
+          <li><strong>DAG plan</strong>: break the goal down with AI (<code>goal.plan</code>, utility or active model) or compose the plan by hand (<code>goal.tasksSet</code>). Up to 50 tasks; each task can depend on earlier tasks, and unknown, self-referencing or cyclic dependencies are rejected. Goal progress is recomputed from completed tasks.</li>
+          <li><strong>Manual or automatic orchestration</strong>: from each Goal card (<code>goal.orchestrate</code>), choose <em>Manual</em> (you start ready tasks one by one via <code>goal.taskRun</code>) or <em>Auto</em> (the scheduler automatically starts the next ready task, one at a time per goal). Each goal has its own continuous session: direct dependency results are summarised and passed to the next task.</li>
+          <li><strong>Control and resume</strong>: pause/resume orchestration, retry a failed or cancelled task (<code>goal.taskRetry</code>), stop the run from Agent or Mission Control. After a failure, automatic chaining waits for a human decision. On crash, the interrupted run resumes from its checkpoint and is rebound to the same task (<code>goalTaskResumeId</code>).</li>
+          <li><strong>Sentinel capabilities</strong>: in <strong>Goals › Sentinel capabilities</strong> (<code>sentinel.list</code>, <code>sentinel.create</code>, <code>sentinel.revoke</code>), pre-authorise an approval-gated tool with an optional site/domain, a usage quota (0 = unlimited) and a validity period (1 h to 30 days or no expiry). A capability is only consumed when the tool policy is <code>ask</code>; the decision order is <code>deny</code> &gt; purchase guard &gt; scoped grant &gt; Sentinel capability &gt; <code>ask</code>. Purchases and payments always require human approval, and every creation, consumption or revocation is logged (<code>kind=sentinel</code>).</li>
         </ul>
 
         <h3>24/7 service (window closed)</h3>
@@ -842,6 +855,7 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         <h3>Approvals, audit and integrity</h3>
         <ul>
           <li><strong>Tool policies</strong>: <code>allow</code> / <code>ask</code> / <code>deny</code>, with fine-grained scopes <strong>Once / For this task / For this site / Always allow</strong> (and Session / 1 hour). The approval dialog times out after 120 s (automatic denial).</li>
+          <li><strong>Sentinel capabilities</strong>: bounded pre-authorisations (tool + site + quota + expiry), revocable at any time, applied only to <code>ask</code> tools and never to purchases/payments (higher-priority guard). Every consumption, creation or revocation is written to the signed audit trail (<code>kind=sentinel</code>) and streamed in real time.</li>
           <li><strong>HMAC-signed audit log</strong>: HMAC-SHA256 chain (<code>prev_hash</code>/<code>hash</code>), periodic checkpoints (<code>agent.auditCheckpoint</code>, <code>agent.auditCheckpointVerify</code>), writes serialised with a <code>BEGIN IMMEDIATE</code> transaction. Sensitive arguments are redacted.</li>
           <li><strong>Full backups</strong>: ZIP archive of <code>state.json</code>, <code>agent.db</code> and the workspace, optional AES-256 encryption with a passphrase, SHA-256 digest verified before any restore. Live restore with automatic safety backup; automatic repair of an unreadable <code>agent.db</code> from the latest verified backup.</li>
         </ul>
@@ -956,8 +970,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
           <div class="code-head"><span>bash — local release + signed manifest</span></div>
           <pre><code>./packaging/local/build-all.sh
 # Also generates:
-#   dist/local-release/wroom-0.50.0/update-manifest.json
-#   dist/local-release/wroom-0.50.0/UPDATE_PUBLIC_KEY.txt
+#   dist/local-release/wroom-0.51.0/update-manifest.json
+#   dist/local-release/wroom-0.51.0/UPDATE_PUBLIC_KEY.txt
 #
 # Ed25519 private key: ~/.config/wroom/update-signing-key.pem (mode 600)
 # → back it up: without it you cannot sign a manifest accepted by
@@ -967,12 +981,12 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         <div class="doc-code">
           <div class="code-head"><span>json — sample manifest</span></div>
           <pre><code>{
-  "version": "0.50.0",
-  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.50.0/wroom-0.50.0-1-x86_64.pkg.tar.zst",
+  "version": "0.51.0",
+  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.51.0/wroom-0.51.0-1-x86_64.pkg.tar.zst",
   "sha256": "&lt;package sha256 digest&gt;",
   "bytes": 14283270,
   "signature": "&lt;Ed25519 signature hex (128 chars)&gt;",
-  "notes": "Signed local update Wroom 0.50.0",
+  "notes": "Signed local update Wroom 0.51.0",
   "page": null
 }</code></pre>
         </div>
@@ -1053,7 +1067,11 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
           </details>
           <details class="faq-item">
             <summary>Can the agent work while I am away from the screen?</summary>
-            <div class="faq-body"><p>Yes, with the 24/7 service: automations, reminders, heartbeat, webhooks and API runs keep going with the window closed. Tools marked <code>allow</code> run directly; those marked <code>ask</code> wait for your approval in Wroom or the mobile PWA and expire after 120 s.</p></div>
+            <div class="faq-body"><p>Yes, with the 24/7 service: automations, reminders, heartbeat, orchestrated goals, webhooks and API runs keep going with the window closed. Tools marked <code>allow</code> run directly; those marked <code>ask</code> wait for your approval in Wroom or the mobile PWA and expire after 120 s, unless a bounded Sentinel capability (quota + expiry) pre-authorises them. Purchases and payments always require your approval.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>How does goal orchestration work?</summary>
+            <div class="faq-body"><p>A goal can be broken into tasks linked by dependencies (AI plan or manual editing). In automatic mode, the scheduler starts the next ready task in the goal’s session and passes it the results of prerequisite tasks. After a failure, chaining stops and waits for a retry; after a crash, the task is rebound to the resumed run. Progress is recomputed automatically.</p></div>
           </details>
           <details class="faq-item">
             <summary>Does Wroom run on Windows or macOS?</summary>
@@ -1133,7 +1151,7 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
         <div class="footer-legal">
           <a href="../">Home</a>
           <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
-          <span>Documentation v0.50.0.</span>
+          <span>Documentation v0.51.0.</span>
         </div>
       </div>
     </div>

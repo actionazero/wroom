@@ -722,6 +722,47 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
                  PRAGMA user_version = 10;",
             );
         }
+        if version < 11 {
+            // 0.51 — objectifs DAG (tâches + orchestration) et capacités Sentinel.
+            let goal_cols: Vec<String> = conn
+                .prepare("PRAGMA table_info(goals)")
+                .ok()
+                .and_then(|mut s| {
+                    let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                    Some(rows.filter_map(|x| x.ok()).collect())
+                })
+                .unwrap_or_default();
+            if !goal_cols.iter().any(|c| c == "autonomy") {
+                let _ = conn.execute(
+                    "ALTER TABLE goals ADD COLUMN autonomy TEXT NOT NULL DEFAULT 'manual'",
+                    [],
+                );
+            }
+            if !goal_cols.iter().any(|c| c == "orchestrating") {
+                let _ = conn.execute(
+                    "ALTER TABLE goals ADD COLUMN orchestrating INTEGER NOT NULL DEFAULT 0",
+                    [],
+                );
+            }
+            let _ = conn.execute_batch(
+                r#"
+CREATE TABLE IF NOT EXISTS goal_tasks (
+  id TEXT PRIMARY KEY, goal_id TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '',
+  depends_on TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'todo',
+  run_id TEXT, session_id TEXT, result TEXT, error TEXT, position INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_goal_tasks_goal ON goal_tasks(goal_id, position);
+CREATE TABLE IF NOT EXISTS capabilities (
+  id TEXT PRIMARY KEY, tool TEXT NOT NULL, site TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '',
+  max_uses INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
+  revoked_at INTEGER, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_capabilities_tool ON capabilities(tool, revoked_at);
+PRAGMA user_version = 11;
+"#,
+            );
+        }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
             .query_row(
@@ -1866,16 +1907,24 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         let Ok(conn) = self.conn() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = conn.prepare("SELECT id,title,description,status,progress,milestones,created_at,updated_at FROM goals ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_at DESC") else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT id,title,description,status,progress,milestones,created_at,updated_at,COALESCE(autonomy,'manual'),COALESCE(orchestrating,0) FROM goals ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_at DESC") else { return Vec::new() };
         let rows = stmt.query_map([], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "title": r.get::<_, String>(1)?, "description": r.get::<_, String>(2)?,
                 "status": r.get::<_, String>(3)?, "progress": r.get::<_, i64>(4)?,
-                "milestones": parse(r.get::<_, String>(5)?), "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?
+                "milestones": parse(r.get::<_, String>(5)?), "createdAt": r.get::<_, i64>(6)?, "updatedAt": r.get::<_, i64>(7)?,
+                "autonomy": r.get::<_, String>(8)?, "orchestrating": r.get::<_, i64>(9)? != 0
             }))
         }).ok();
-        rows.map(|it| it.filter_map(|x| x.ok()).collect())
-            .unwrap_or_default()
+        let mut goals: Vec<Value> = rows
+            .map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default();
+        for g in &mut goals {
+            if let Some(id) = g["id"].as_str().map(String::from) {
+                g["tasks"] = json!(self.goal_tasks_list(&id));
+            }
+        }
+        goals
     }
 
     pub fn goal_get(&self, id: &str) -> Option<Value> {
@@ -1907,10 +1956,432 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
     }
 
     pub fn goal_delete(&self, id: &str) -> Result<(), String> {
-        self.conn()?
-            .execute("DELETE FROM goals WHERE id=?1", params![id])
+        let conn = self.conn()?;
+        conn.execute("DELETE FROM goal_tasks WHERE goal_id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM goals WHERE id=?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Active/désactive l'orchestration d'un objectif et son mode d'autonomie (`manual` ou `auto`).
+    pub fn goal_set_orchestration(
+        &self,
+        id: &str,
+        autonomy: &str,
+        orchestrating: bool,
+    ) -> Result<(), String> {
+        let autonomy = if autonomy == "auto" { "auto" } else { "manual" };
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE goals SET autonomy=?2, orchestrating=?3, updated_at=?4 WHERE id=?1",
+                params![id, autonomy, if orchestrating { 1 } else { 0 }, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("Objectif introuvable.".into());
+        }
+        Ok(())
+    }
+
+    pub fn goal_set_progress(
+        &self,
+        id: &str,
+        progress: i64,
+        status: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.conn()?;
+        let n = match status {
+            Some(st) => conn.execute(
+                "UPDATE goals SET progress=?2, status=?3, updated_at=?4 WHERE id=?1",
+                params![id, progress.clamp(0, 100), st, now_ms()],
+            ),
+            None => conn.execute(
+                "UPDATE goals SET progress=?2, updated_at=?3 WHERE id=?1",
+                params![id, progress.clamp(0, 100), now_ms()],
+            ),
+        }
+        .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("Objectif introuvable.".into());
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ objectifs : tâches DAG
+    fn goal_task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?, "goalId": r.get::<_, String>(1)?, "title": r.get::<_, String>(2)?,
+            "prompt": r.get::<_, String>(3)?, "dependsOn": parse(r.get::<_, String>(4)?),
+            "status": r.get::<_, String>(5)?, "runId": r.get::<_, Option<String>>(6)?,
+            "sessionId": r.get::<_, Option<String>>(7)?, "result": r.get::<_, Option<String>>(8)?,
+            "error": r.get::<_, Option<String>>(9)?, "position": r.get::<_, i64>(10)?,
+            "createdAt": r.get::<_, i64>(11)?, "updatedAt": r.get::<_, i64>(12)?
+        }))
+    }
+
+    pub fn goal_tasks_list(&self, goal_id: &str) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at FROM goal_tasks WHERE goal_id=?1 ORDER BY position ASC, created_at ASC") else { return Vec::new() };
+        let rows = stmt.query_map(params![goal_id], Self::goal_task_row).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn goal_task_get(&self, id: &str) -> Option<Value> {
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at FROM goal_tasks WHERE id=?1", params![id], Self::goal_task_row).optional().ok().flatten()
+    }
+
+    /// Retrouve la tâche rattachée à une exécution (y compris après reprise de checkpoint).
+    pub fn goal_task_by_run(&self, run_id: &str) -> Option<Value> {
+        if run_id.trim().is_empty() {
+            return None;
+        }
+        let conn = self.conn().ok()?;
+        conn.query_row(
+            "SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at FROM goal_tasks WHERE run_id=?1 LIMIT 1",
+            params![run_id],
+            Self::goal_task_row,
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    /// Remplace le plan DAG d'un objectif (refusé si une tâche est en cours d'exécution).
+    /// `dependsOn` accepte des index (0-based) dans le tableau `tasks` ou des identifiants.
+    /// Les dépendances inconnues, auto-référentes ou cycliques sont refusées.
+    pub fn goal_tasks_replace(&self, goal_id: &str, tasks: &[Value]) -> Result<Vec<Value>, String> {
+        let conn = self.conn()?;
+        let running: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM goal_tasks WHERE goal_id=?1 AND status='running'",
+                params![goal_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if running > 0 {
+            return Err("Impossible de replanifier : une tâche est en cours d'exécution.".into());
+        }
+        if tasks.len() > 50 {
+            return Err("Le plan dépasse la limite de 50 tâches.".into());
+        }
+        if tasks.is_empty() {
+            return Err("Le plan doit contenir au moins une tâche.".into());
+        }
+        let now = now_ms();
+        let ids: Vec<String> = (0..tasks.len())
+            .map(|_| format!("gt_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]))
+            .collect();
+        let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        // Normalise et valide toutes les tâches avant d'écrire quoi que ce soit.
+        let mut normalized: Vec<(String, String, Vec<String>)> = Vec::new();
+        for (pos, t) in tasks.iter().enumerate() {
+            let title = t["title"].as_str().unwrap_or("").trim();
+            if title.is_empty() {
+                return Err(format!("Tâche {} : titre manquant.", pos + 1));
+            }
+            let prompt = t["prompt"].as_str().unwrap_or("").trim();
+            let prompt = if prompt.is_empty() { title } else { prompt };
+            let id = &ids[pos];
+            let mut deps: Vec<String> = Vec::new();
+            if let Some(arr) = t["dependsOn"].as_array() {
+                for x in arr {
+                    let dep = if let Some(n) = x.as_u64() {
+                        let n = n as usize;
+                        if n >= tasks.len() {
+                            return Err(format!(
+                                "Tâche {} : dépendance {} introuvable.",
+                                pos + 1,
+                                n + 1
+                            ));
+                        }
+                        ids[n].clone()
+                    } else if let Some(raw) = x.as_str() {
+                        if let Ok(n) = raw.parse::<usize>() {
+                            if n >= tasks.len() {
+                                return Err(format!(
+                                    "Tâche {} : dépendance {} introuvable.",
+                                    pos + 1,
+                                    n + 1
+                                ));
+                            }
+                            ids[n].clone()
+                        } else if id_set.contains(raw) {
+                            raw.to_string()
+                        } else {
+                            return Err(format!(
+                                "Tâche {} : dépendance « {raw} » introuvable.",
+                                pos + 1
+                            ));
+                        }
+                    } else {
+                        return Err(format!("Tâche {} : dépendance invalide.", pos + 1));
+                    };
+                    if &dep == id {
+                        return Err(format!(
+                            "Tâche {} : une tâche ne peut pas dépendre d'elle-même.",
+                            pos + 1
+                        ));
+                    }
+                    if !deps.contains(&dep) {
+                        deps.push(dep);
+                    }
+                }
+            }
+            normalized.push((title.to_string(), prompt.to_string(), deps));
+        }
+        // Détection de cycle (algorithme de Kahn sur le graphe des dépendances).
+        let mut indegree: Vec<usize> = normalized.iter().map(|(_, _, d)| d.len()).collect();
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); normalized.len()];
+        for (i, (_, _, deps)) in normalized.iter().enumerate() {
+            for dep in deps {
+                if let Some(j) = ids.iter().position(|x| x == dep) {
+                    dependents[j].push(i);
+                }
+            }
+        }
+        let mut queue: Vec<usize> = (0..normalized.len())
+            .filter(|i| indegree[*i] == 0)
+            .collect();
+        let mut seen = 0usize;
+        while let Some(i) = queue.pop() {
+            seen += 1;
+            for &j in &dependents[i] {
+                indegree[j] -= 1;
+                if indegree[j] == 0 {
+                    queue.push(j);
+                }
+            }
+        }
+        if seen != normalized.len() {
+            return Err("Le plan contient une dépendance cyclique.".into());
+        }
+        conn.execute("DELETE FROM goal_tasks WHERE goal_id=?1", params![goal_id])
+            .map_err(|e| e.to_string())?;
+        for (pos, (title, prompt, deps)) in normalized.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO goal_tasks(id,goal_id,title,prompt,depends_on,status,position,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'todo',?6,?7,?7)",
+                params![&ids[pos], goal_id, title, prompt, sv(&json!(deps)), pos as i64, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(self.goal_tasks_list(goal_id))
+    }
+
+    pub fn goal_task_claim(
+        &self,
+        id: &str,
+        run_id: &str,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE goal_tasks SET status='running', run_id=?2, session_id=?3, result=NULL, error=NULL, updated_at=?4 WHERE id=?1 AND status IN ('todo','failed','cancelled')",
+                params![id, run_id, session_id, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    pub fn goal_task_finish(
+        &self,
+        id: &str,
+        status: &str,
+        result: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE goal_tasks SET status=?2, result=?3, error=?4, updated_at=?5 WHERE id=?1",
+                params![id, status, result, error, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    /// Rattache une tâche à une nouvelle exécution (reprise après crash depuis un checkpoint).
+    pub fn goal_task_rebind_run(
+        &self,
+        id: &str,
+        run_id: &str,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE goal_tasks SET run_id=?2, session_id=?3, updated_at=?4 WHERE id=?1",
+                params![id, run_id, session_id, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    pub fn goal_task_reset_retry(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE goal_tasks SET status='todo', run_id=NULL, result=NULL, error=NULL, updated_at=?2 WHERE id=?1 AND status IN ('failed','cancelled')",
+                params![id, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    // ------------------------------------------------------------ capacités Sentinel
+    fn capability_row(r: &rusqlite::Row<'_>, now: i64) -> rusqlite::Result<Value> {
+        let max_uses: i64 = r.get(4)?;
+        let used: i64 = r.get(5)?;
+        let expires_at: Option<i64> = r.get(6)?;
+        let revoked_at: Option<i64> = r.get(7)?;
+        let active = revoked_at.is_none()
+            && expires_at.map(|e| e > now).unwrap_or(true)
+            && (max_uses == 0 || used < max_uses);
+        Ok(json!({
+            "id": r.get::<_, String>(0)?, "tool": r.get::<_, String>(1)?, "site": r.get::<_, String>(2)?,
+            "label": r.get::<_, String>(3)?, "maxUses": max_uses, "used": used,
+            "remaining": if max_uses == 0 { Value::Null } else { json!((max_uses - used).max(0)) },
+            "expiresAt": expires_at, "revokedAt": revoked_at, "createdAt": r.get::<_, i64>(8)?, "active": active
+        }))
+    }
+
+    pub fn capabilities_list(&self, include_inactive: bool) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let now = now_ms();
+        let Ok(mut stmt) = conn.prepare("SELECT id,tool,site,label,max_uses,used,expires_at,revoked_at,created_at FROM capabilities ORDER BY created_at DESC LIMIT 200") else { return Vec::new() };
+        let rows = stmt.query_map([], |r| Self::capability_row(r, now)).ok();
+        rows.map(|it| {
+            it.filter_map(|x| x.ok())
+                .filter(|c| include_inactive || c["active"].as_bool() == Some(true))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn capability_create(
+        &self,
+        tool: &str,
+        site: &str,
+        label: &str,
+        max_uses: i64,
+        ttl_hours: Option<i64>,
+    ) -> Result<Value, String> {
+        let tool = tool.trim();
+        if tool.is_empty() || tool.len() > 80 {
+            return Err("Outil requis pour la capacité.".into());
+        }
+        if max_uses < 0 {
+            return Err("Le nombre d'utilisations doit être positif ou nul (0 = illimité).".into());
+        }
+        if let Some(h) = ttl_hours {
+            if h <= 0 {
+                return Err("La durée de validité doit être positive.".into());
+            }
+        }
+        let now = now_ms();
+        let id = format!("cap_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let expires_at = ttl_hours.map(|h| now + h.clamp(1, 24 * 365) * 3_600_000);
+        let site = crate::sentinel::normalize_site(site);
+        let label: String = label.trim().chars().take(120).collect();
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO capabilities(id,tool,site,label,max_uses,used,expires_at,created_at) VALUES(?1,?2,?3,?4,?5,0,?6,?7)",
+            params![id, tool, site, label, max_uses, expires_at, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(self
+            .capabilities_list(true)
+            .into_iter()
+            .find(|c| c["id"].as_str() == Some(id.as_str()))
+            .unwrap_or(Value::Null))
+    }
+
+    pub fn capability_revoke(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE capabilities SET revoked_at=?2 WHERE id=?1 AND revoked_at IS NULL",
+                params![id, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    /// Consomme une utilisation d'une capacité active correspondant à l'outil et au site.
+    /// Retourne la capacité mise à jour, ou None si aucune capacité ne s'applique.
+    pub fn capability_consume(
+        &self,
+        tool: &str,
+        site: Option<&str>,
+        now: i64,
+    ) -> Result<Option<Value>, String> {
+        let want_site = site
+            .map(crate::sentinel::normalize_site)
+            .unwrap_or_default();
+        let conn = self.conn()?;
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
+        let outcome: Result<Option<Value>, String> = (|| {
+            let mut stmt = conn
+                .prepare("SELECT id,tool,site,label,max_uses,used,expires_at,revoked_at,created_at FROM capabilities WHERE revoked_at IS NULL AND (tool=?1 OR tool='*') AND (expires_at IS NULL OR expires_at>?2) AND (max_uses=0 OR used<max_uses) ORDER BY created_at ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![tool, now], |r| Self::capability_row(r, now))
+                .map_err(|e| e.to_string())?;
+            let mut best: Option<(u8, Value)> = None;
+            for cap in rows.flatten() {
+                let cap_site = cap["site"].as_str().unwrap_or("");
+                if !cap_site.is_empty() && (want_site.is_empty() || cap_site != want_site) {
+                    continue;
+                }
+                let score = if cap["tool"].as_str() == Some(tool) {
+                    0
+                } else {
+                    2
+                } + if cap_site.is_empty() { 0 } else { 1 };
+                if best.as_ref().map(|(s, _)| score < *s).unwrap_or(true) {
+                    best = Some((score, cap));
+                }
+            }
+            if let Some((_, mut cap)) = best {
+                let id = cap["id"].as_str().unwrap_or("").to_string();
+                let used = cap["used"].as_i64().unwrap_or(0) + 1;
+                let max_uses = cap["maxUses"].as_i64().unwrap_or(0);
+                conn.execute(
+                    "UPDATE capabilities SET used=?2 WHERE id=?1",
+                    params![id, used],
+                )
+                .map_err(|e| e.to_string())?;
+                cap["used"] = json!(used);
+                cap["remaining"] = if max_uses == 0 {
+                    Value::Null
+                } else {
+                    json!((max_uses - used).max(0))
+                };
+                cap["active"] = json!(max_uses == 0 || used < max_uses);
+                Ok(Some(cap))
+            } else {
+                Ok(None)
+            }
+        })();
+        match outcome {
+            Ok(v) => {
+                let _ = conn.execute_batch("COMMIT");
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
     }
 
     // ------------------------------------------------------------ workflows
@@ -3787,5 +4258,76 @@ mod tests {
         let all = store.messages_list(&sid, None).unwrap();
         assert_eq!(all.len(), 6 * 35);
         assert!(store.kv_get("stress_5_34").is_some());
+    }
+    #[test]
+    fn goal_tasks_dag_validation_and_lifecycle() {
+        let store = temp_store("goal-dag");
+        let gid = store
+            .goal_save(
+                None,
+                "Campagne Aube",
+                "Préparer et publier",
+                "active",
+                0,
+                &json!([]),
+            )
+            .unwrap();
+        let tasks = vec![
+            json!({"title": "Recherche", "prompt": "Chercher les visuels"}),
+            json!({"title": "Visuel", "prompt": "Générer le packshot", "dependsOn": [0]}),
+            json!({"title": "Publication", "prompt": "Publier", "dependsOn": [1]}),
+        ];
+        let saved = store.goal_tasks_replace(&gid, &tasks).unwrap();
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved[0]["status"], "todo");
+        assert_eq!(saved[1]["dependsOn"], json!([saved[0]["id"]]));
+        assert_eq!(saved[2]["dependsOn"], json!([saved[1]["id"]]));
+        assert_eq!(
+            store.goal_get(&gid).unwrap()["tasks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        // Un cycle, une dépendance inconnue ou une auto-dépendance sont refusés.
+        let cycle = vec![
+            json!({"title": "A", "dependsOn": [1]}),
+            json!({"title": "B", "dependsOn": [0]}),
+        ];
+        assert!(store.goal_tasks_replace(&gid, &cycle).is_err());
+        assert!(store
+            .goal_tasks_replace(&gid, &[json!({"title": "A", "dependsOn": [9]})])
+            .is_err());
+        assert!(store
+            .goal_tasks_replace(&gid, &[json!({"title": "A", "dependsOn": [0]})])
+            .is_err());
+        assert!(store.goal_tasks_replace(&gid, &[]).is_err());
+        // Le plan précédent reste intact après un refus.
+        assert_eq!(store.goal_tasks_list(&gid).len(), 3);
+
+        let tid = saved[1]["id"].as_str().unwrap().to_string();
+        assert!(store.goal_task_claim(&tid, "run_1", "ses_1").unwrap());
+        assert!(!store.goal_task_claim(&tid, "run_2", "ses_1").unwrap());
+        assert_eq!(store.goal_task_by_run("run_1").unwrap()["id"], tid);
+        assert!(store.goal_task_rebind_run(&tid, "run_2", "ses_1").unwrap());
+        assert!(store.goal_task_by_run("run_1").is_none());
+        assert_eq!(store.goal_task_by_run("run_2").unwrap()["id"], tid);
+        // Impossible de replanifier pendant qu'une tâche tourne.
+        assert!(store.goal_tasks_replace(&gid, &tasks).is_err());
+        assert!(store
+            .goal_task_finish(&tid, "failed", None, Some("boom"))
+            .unwrap());
+        assert_eq!(store.goal_task_get(&tid).unwrap()["error"], "boom");
+        assert!(store.goal_task_reset_retry(&tid).unwrap());
+        assert_eq!(store.goal_task_get(&tid).unwrap()["status"], "todo");
+        assert!(!store.goal_task_reset_retry(&tid).unwrap());
+
+        store.goal_set_orchestration(&gid, "auto", true).unwrap();
+        let g = store.goal_get(&gid).unwrap();
+        assert_eq!(g["autonomy"], "auto");
+        assert_eq!(g["orchestrating"], true);
+        store.goal_delete(&gid).unwrap();
+        assert!(store.goal_tasks_list(&gid).is_empty());
     }
 }

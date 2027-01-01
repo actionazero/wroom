@@ -36,6 +36,7 @@ async fn dispatch_inner(
     }
     if command.starts_with("agent.")
         || command.starts_with("goal.")
+        || command.starts_with("sentinel.")
         || command.starts_with("workflow.")
         || command.starts_with("connector.")
         || command.starts_with("space.")

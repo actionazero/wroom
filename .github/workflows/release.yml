@@ -57,27 +57,29 @@ jobs:
       - name: Build structured release notes
         run: |
           cat <<'NOTES' > release-notes.md
-          # Wroom v0.50.0
+          # Wroom v0.51.0
 
-          **Studio IA local-first — agent multimédia & vision, Mission Control et Inbox actionnable.**
+          **Studio IA local-first — objectifs orchestrés en DAG et capacités Sentinel bornées.**
 
           ## Points forts
 
-          ### Agent multimédia & vision
-          - Nouveaux outils natifs : `library_search` (avec observations visuelles optionnelles), `generate_image`, `generate_video`, `edit_image` (retouche, upscale ×2–×4, 10 formats sociaux), `media_job_status` et `library_publish` (approbation obligatoire).
-          - **Vision dans la boucle** : les captures navigateur et Computer Use, les images générées/éditées et l'image clé d'une vidéo sont redimensionnées (1280 px max), compressées en JPEG et jointes au modèle multimodal (4 images max, la plus récente remplace les précédentes).
-          - **Repli automatique** pour les modèles sans vision : nouvelle tentative sans image avec invitation à utiliser `browser_snapshot` ou `ocr_image`. Les checkpoints de reprise ne stockent jamais le base64.
+          ### Objectifs orchestrés (DAG)
+          - **Plan de tâches** : décomposition d'un objectif par IA (`goal.plan`) ou édition manuelle (`goal.tasksSet`), dépendances validées sans cycle (jusqu'à 50 tâches), progression recalculée automatiquement.
+          - **Orchestration manuelle ou automatique** : en mode Auto, les tâches prêtes s'enchaînent en arrière-plan (application ou service 24/7) dans une session continue par objectif ; les résultats des tâches préalables sont transmis à la suivante.
+          - **Contrôle et reprise** : lancement tâche par tâche, pause/reprise, réessai après échec ou annulation, arrêt depuis l'Agent/Mission, reprise après crash rattachée à la tâche ; après un échec, l'enchaînement attend une décision humaine.
+          - **Suivi** : statuts par tâche (à faire, en cours, terminée, échouée, annulée), résultats consultables, événements `goal.task` en direct, migration SQLite v11.
 
-          ### Mission Control & Inbox
-          - Nouvel écran **Mission** : KPI (missions actives, approbations, terminées/échecs du jour, usage 24 h), activité en direct avec plan coché, derniers appels d'outils, durée, tokens et coût.
-          - **Inbox actionnable** : approbations avec portées une fois / tâche / site / toujours, résultats, échecs et suggestions « Confier à l'agent » ; lancement rapide (campagne visuelle, Meta Ads, Bibliothèque, brief du matin), derniers médias et état du navigateur piloté.
-          - Ouvrir une mission dans le Studio Agent ou l'arrêter directement depuis Mission Control.
+          ### Capacités Sentinel
+          - **Pré-autorisations bornées** : autorisez un outil soumis à approbation sans redemander, avec un site/domaine optionnel, un quota d'utilisations et une expiration ; création et révocation depuis l'écran Objectifs.
+          - **Priorité de sécurité** : `deny` > garde-fou achats > autorisation de portée (tâche/site/toujours) > capacité Sentinel > `ask`. Les achats et paiements demandent toujours une validation humaine et les capacités échouent en mode fermé.
+          - **Traçabilité** : chaque consommation, création ou révocation est journalisée (`kind=sentinel`, audit signé HMAC) et émise en temps réel (`agent.sentinel`, `capability`).
 
-          ### Rappel des nouveautés 0.49.0
-          - **Promptothèque** dans le Studio et **Bibliothèque** : tri, vues enregistrées et réutilisation du prompt.
-          - **Média pro** : upscale Lanczos ×2–×4, retouche photo, presets réseaux sociaux, animation image → vidéo et profils personnages.
-          - **Santé & performances** : score /100, neuf contrôles, optimisation/VACUUM, nettoyage sécurisé des caches, benchmark et métriques.
-          - **Meta & agent** : publication Instagram/Facebook depuis la Bibliothèque, panneau Mémoire, rappels en langage naturel, mode Auto et site officiel bilingue.
+          ### Agent multimédia & vision (0.50)
+          - Outils natifs `library_search`, `generate_image`, `generate_video`, `edit_image`, `media_job_status` et `library_publish` (approbation obligatoire).
+          - Vision dans la boucle avec repli texte automatique pour les modèles sans vision ; checkpoints sans base64.
+
+          ### Mission Control & Inbox (0.50)
+          - Écran **Mission** : KPI, missions actives avec plan coché, appels d'outils, durée, tokens et coût, Inbox actionnable (approbations, résultats, échecs, suggestions) et lancement rapide.
 
           ## Vérification
 
@@ -96,11 +98,11 @@ jobs:
 
           ## Installation
 
-          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.50.0_amd64.deb`
-          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.50.0-1.x86_64.rpm`
-          - **Portable** : `chmod +x Wroom_0.50.0_amd64.AppImage && ./Wroom_0.50.0_amd64.AppImage`
-          - **Archive** : `tar -xzf wroom-v0.50.0-linux-x86_64.tar.gz && ./wroom`
-          - **Arch Linux / Mainstream OS** : paquet `wroom-0.50.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
+          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.51.0_amd64.deb`
+          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.51.0-1.x86_64.rpm`
+          - **Portable** : `chmod +x Wroom_0.51.0_amd64.AppImage && ./Wroom_0.51.0_amd64.AppImage`
+          - **Archive** : `tar -xzf wroom-v0.51.0-linux-x86_64.tar.gz && ./wroom`
+          - **Arch Linux / Mainstream OS** : paquet `wroom-0.51.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
 
           ## Prérequis
 

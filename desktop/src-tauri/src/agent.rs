@@ -1357,6 +1357,21 @@ pub fn site_from_url(raw: &str) -> Option<String> {
     }
 }
 
+/// Convertit un nom de service connu (cible de publication, réseau…) en domaine de site.
+fn known_service_domain(raw: &str) -> Option<String> {
+    let key = raw.trim().to_ascii_lowercase();
+    let domain = match key.as_str() {
+        "instagram" | "instagram.com" => "instagram.com",
+        "facebook" | "facebook page" | "facebook.com" => "facebook.com",
+        "whatsapp" | "whatsapp business" | "whatsapp.com" => "whatsapp.com",
+        "telegram" | "telegram.org" => "telegram.org",
+        "github" | "github.com" => "github.com",
+        "notion" | "notion.so" => "notion.so",
+        _ => return None,
+    };
+    Some(domain.to_string())
+}
+
 /// Domaine/site concerné par un appel d'outil, d'après ses arguments (URL, domaine, endpoint…).
 pub fn site_from_arguments(arguments: &Value) -> Option<String> {
     if let Some(obj) = arguments.as_object() {
@@ -1374,13 +1389,15 @@ pub fn site_from_arguments(arguments: &Value) -> Option<String> {
             "href",
             "link",
             "target",
+            "platform",
+            "network",
             "endpoint",
             "website",
             "websiteUrl",
             "baseUrl",
         ] {
             if let Some(v) = obj.get(key).and_then(|v| v.as_str()) {
-                if let Some(site) = site_from_url(v) {
+                if let Some(site) = site_from_url(v).or_else(|| known_service_domain(v)) {
                     return Some(site);
                 }
             }
@@ -1769,6 +1786,14 @@ Règles :\n\
     sys
 }
 
+/// Lance l'exécution dans une tâche dédiée. Fonction synchrone pour casser le cycle de types
+/// opaques entre `start_run`, `execute_run` et l'orchestrateur d'objectifs (`tick_goal`).
+fn spawn_execute_run(app: AppHandle, run_id: String) {
+    tauri::async_runtime::spawn(async move {
+        execute_run(app, run_id).await;
+    });
+}
+
 pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> {
     let prompt = input
         .get("prompt")
@@ -1822,6 +1847,25 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
     } else {
         None
     };
+    let goal_task_id = input
+        .get("goalTaskId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(tid) = &goal_task_id {
+        let Some(task) = store.goal_task_get(tid) else {
+            return Err("Tâche d'objectif introuvable.".into());
+        };
+        if task["status"].as_str() != Some("todo") {
+            return Err("Cette tâche d'objectif n'est pas prête à être lancée.".into());
+        }
+        let gid = task["goalId"].as_str().unwrap_or("");
+        let tasks = store.goal_tasks_list(gid);
+        if !goal_task_is_ready(&task, &tasks) {
+            return Err("Les tâches préalables ne sont pas terminées.".into());
+        }
+    }
     let run_id = store.run_create(
         &session_id,
         &prompt,
@@ -1832,17 +1876,46 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
         origin,
         run_effort,
     )?;
+    if let Some(tid) = &goal_task_id {
+        if !store
+            .goal_task_claim(tid, &run_id, &session_id)
+            .unwrap_or(false)
+        {
+            let _ = store.run_update(
+                &run_id,
+                &[
+                    ("status", json!("failed")),
+                    ("error", json!("Tâche d'objectif déjà prise en charge.")),
+                    ("ended_at", json!(now_ms())),
+                ],
+            );
+            return Err("Cette tâche d'objectif est déjà en cours ou terminée.".into());
+        }
+    }
+    if let Some(tid) = input
+        .get("goalTaskResumeId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = store.goal_task_rebind_run(tid, &run_id, &session_id);
+    }
     let run = store.run_get(&run_id).unwrap_or(Value::Null);
     emit_agent(
         app,
         "agent.run",
         json!({"run": run, "sessionId": session_id}),
     );
-    let app2 = app.clone();
-    let run2 = run_id.clone();
-    tauri::async_runtime::spawn(async move {
-        execute_run(app2, run2).await;
-    });
+    if let Some(tid) = &goal_task_id {
+        let task = store.goal_task_get(tid);
+        let gid = task
+            .as_ref()
+            .and_then(|t| t["goalId"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let goal = store.goal_get(&gid);
+        emit_goal_task_event(app, &gid, "started", task.as_ref(), goal.as_ref());
+    }
+    spawn_execute_run(app.clone(), run_id.clone());
     Ok(json!({"runId": run_id, "sessionId": session_id, "run": run}))
 }
 
@@ -1894,6 +1967,472 @@ fn persist_run_checkpoint(
         cp["messages"] = json!(msgs);
     }
     let _ = store.run_checkpoint_set(run_id, &cp);
+}
+
+/// Sentinel local : politique effective d'un appel d'outil.
+/// Priorités : `deny` > garde-fou achats (toujours humain, jamais de capacité) > grant de portée
+/// (tâche/site/session) > capacité Sentinel (outil + site + quota + expiration) > `ask`.
+async fn resolve_tool_policy(
+    app: &AppHandle,
+    store: &AgentStore,
+    tool: &str,
+    arguments: &Value,
+    task_id: &str,
+) -> (String, Option<String>, Option<Value>) {
+    let mut policy = store
+        .policy_get(tool)
+        .unwrap_or_else(|| crate::agent_tools::default_policy(tool).to_string());
+    let site = approval_site_for_request(app, tool, arguments).await;
+    if policy == "deny" {
+        return (policy, site, None);
+    }
+    let purchase_intent =
+        kv_bool(store, "purchaseGuard", true) && looks_like_purchase(tool, arguments);
+    if purchase_intent {
+        if policy == "allow" {
+            policy = "ask".into();
+        }
+        return (policy, site, None);
+    }
+    if policy == "ask" && has_approval_grant(app, tool, task_id, site.as_deref()).await {
+        return ("allow".into(), site, None);
+    }
+    if policy == "ask" {
+        if let Some(cap) =
+            crate::sentinel::try_capability(store, tool, site.as_deref(), false, now_ms())
+        {
+            return ("allow".into(), site, Some(cap));
+        }
+    }
+    (policy, site, None)
+}
+
+/// Journalise l'utilisation d'une capacité Sentinel (audit signé + événement UI).
+fn audit_sentinel_capability(
+    app: &AppHandle,
+    store: &AgentStore,
+    run_id: Option<&str>,
+    session_id: Option<&str>,
+    tool: &str,
+    arguments: &Value,
+    capability: &Value,
+) {
+    let message = crate::sentinel::capability_audit(capability);
+    store.audit_add(
+        run_id,
+        session_id,
+        "sentinel",
+        Some(tool),
+        Some(arguments),
+        Some("capability"),
+        "ok",
+        Some(&message),
+        None,
+    );
+    if let (Some(rid), Some(sid)) = (run_id, session_id) {
+        emit_agent(
+            app,
+            "agent.sentinel",
+            crate::sentinel::sentinel_event(rid, sid, tool, capability),
+        );
+    }
+}
+
+/// Capacités Sentinel enrichies du niveau de risque de l'outil pour l'UI et les événements.
+fn enriched_capabilities(store: &AgentStore, include_inactive: bool) -> Vec<Value> {
+    store
+        .capabilities_list(include_inactive)
+        .into_iter()
+        .map(|mut c| {
+            let tool = c["tool"].as_str().unwrap_or("").to_string();
+            c["risk"] = json!(crate::sentinel::risk_level(&tool));
+            c["sensitive"] = json!(crate::sentinel::is_sensitive(&tool));
+            c
+        })
+        .collect()
+}
+
+fn enriched_capability(store: &AgentStore, id: &str) -> Option<Value> {
+    enriched_capabilities(store, true)
+        .into_iter()
+        .find(|c| c["id"].as_str() == Some(id))
+}
+
+fn emit_goal_task_event(
+    app: &AppHandle,
+    goal_id: &str,
+    action: &str,
+    task: Option<&Value>,
+    goal: Option<&Value>,
+) {
+    let mut payload = json!({"goalId": goal_id, "action": action});
+    if let Some(t) = task {
+        payload["task"] = t.clone();
+    }
+    if let Some(g) = goal {
+        payload["goal"] = g.clone();
+    }
+    emit_agent(app, "goal.task", payload);
+}
+
+/// Recalcule la progression d'un objectif à partir de ses tâches (0–100) et le clôture quand
+/// toutes les tâches sont terminées. Retourne l'objectif mis à jour.
+fn recompute_goal_progress(store: &AgentStore, goal_id: &str) -> Option<Value> {
+    let goal = store.goal_get(goal_id)?;
+    let tasks = store.goal_tasks_list(goal_id);
+    if tasks.is_empty() {
+        return Some(goal);
+    }
+    let total = tasks.len() as i64;
+    let done = tasks
+        .iter()
+        .filter(|t| t["status"].as_str() == Some("done"))
+        .count() as i64;
+    let progress = (done * 100 / total).clamp(0, 100);
+    let status = if done == total { Some("done") } else { None };
+    let _ = store.goal_set_progress(goal_id, progress, status);
+    store.goal_get(goal_id)
+}
+
+/// Vrai si toutes les dépendances de la tâche sont terminées.
+fn goal_task_is_ready(task: &Value, tasks: &[Value]) -> bool {
+    let deps = task["dependsOn"].as_array().cloned().unwrap_or_default();
+    deps.iter().all(|d| {
+        let id = d.as_str().unwrap_or("");
+        tasks
+            .iter()
+            .any(|t| t["id"].as_str() == Some(id) && t["status"].as_str() == Some("done"))
+    })
+}
+
+/// Construit le prompt d'une tâche d'objectif orchestré avec le contexte et les résultats des
+/// dépendances directes (bornés pour préserver le contexte du modèle).
+fn build_goal_task_prompt(goal: &Value, task: &Value, tasks: &[Value]) -> String {
+    let goal_title = crate::sandbox::truncate_chars(goal["title"].as_str().unwrap_or(""), 200);
+    let goal_desc =
+        crate::sandbox::truncate_chars(goal["description"].as_str().unwrap_or(""), 1800);
+    let task_title = crate::sandbox::truncate_chars(task["title"].as_str().unwrap_or(""), 200);
+    let raw_prompt = task["prompt"].as_str().unwrap_or("").trim();
+    let task_prompt = if raw_prompt.is_empty() {
+        task_title.clone()
+    } else {
+        crate::sandbox::truncate_chars(raw_prompt, 4000)
+    };
+    let position = task["position"].as_i64().unwrap_or(0) + 1;
+    let total = tasks.len();
+    let deps = task["dependsOn"].as_array().cloned().unwrap_or_default();
+    let mut dep_block = String::new();
+    for dep in &deps {
+        let dep_id = dep.as_str().unwrap_or("");
+        if let Some(prev) = tasks.iter().find(|t| t["id"].as_str() == Some(dep_id)) {
+            let title = prev["title"].as_str().unwrap_or("Tâche précédente");
+            let result = prev["result"].as_str().unwrap_or("").trim();
+            if !result.is_empty() {
+                dep_block.push_str(&format!(
+                    "### {title}\n{}\n\n",
+                    crate::sandbox::truncate_chars(result, 1800)
+                ));
+            } else {
+                dep_block.push_str(&format!("### {title}\n(terminée sans compte rendu)\n\n"));
+            }
+        }
+    }
+    let mut prompt = format!(
+        "Tu travailles dans le cadre d'un objectif orchestré.\nObjectif : {goal_title}\nContexte de l'objectif : {}\n\nTâche à accomplir maintenant ({position}/{total}) : {task_title}\n{task_prompt}\n",
+        if goal_desc.trim().is_empty() { "(aucune description)" } else { goal_desc.trim() }
+    );
+    if !dep_block.trim().is_empty() {
+        prompt.push_str("\nRésultats des tâches préalables :\n");
+        prompt.push_str(&dep_block);
+    }
+    prompt.push_str(
+        "\nConsignes : concentre-toi uniquement sur cette tâche, utilise les outils nécessaires, vérifie le résultat, puis termine par un compte rendu concis et concret (résultat obtenu, fichiers/URLs utiles, points restants). Ne t'occupe pas des autres tâches du plan.",
+    );
+    prompt
+}
+
+/// Termine la tâche rattachée à une exécution et met à jour la progression de son objectif.
+/// Retourne l'identifiant de l'objectif si l'exécution provenait d'une tâche.
+fn finish_goal_task_for_run(
+    app: &AppHandle,
+    store: &AgentStore,
+    run_id: &str,
+    run_status: &str,
+    result: Option<&str>,
+    error: Option<&str>,
+) -> Option<String> {
+    let task = store.goal_task_by_run(run_id)?;
+    let tid = task["id"].as_str()?.to_string();
+    let gid = task["goalId"].as_str()?.to_string();
+    let (status, res, err) = match run_status {
+        "completed" => (
+            "done",
+            result.map(|s| crate::sandbox::truncate_chars(s, 12_000)),
+            None,
+        ),
+        "cancelled" => (
+            "cancelled",
+            result.map(|s| crate::sandbox::truncate_chars(s, 12_000)),
+            Some(error.unwrap_or("Tâche annulée.").to_string()),
+        ),
+        _ => (
+            "failed",
+            result.map(|s| crate::sandbox::truncate_chars(s, 12_000)),
+            Some(error.unwrap_or("La tâche a échoué.").to_string()),
+        ),
+    };
+    let _ = store.goal_task_finish(&tid, status, res.as_deref(), err.as_deref());
+    let goal = recompute_goal_progress(store, &gid);
+    let updated_task = store.goal_task_get(&tid);
+    emit_goal_task_event(app, &gid, "finished", updated_task.as_ref(), goal.as_ref());
+    Some(gid)
+}
+
+/// Réconcilie les tâches marquées `running` dont l'exécution est terminée ou introuvable
+/// (filet de sécurité après un crash ou une fin d'exécution manquée).
+async fn reconcile_goal_tasks(app: &AppHandle, store: &AgentStore, goal_id: &str) {
+    let tasks = store.goal_tasks_list(goal_id);
+    let mut touched = false;
+    for task in tasks {
+        if task["status"].as_str() != Some("running") {
+            continue;
+        }
+        let Some(tid) = task["id"].as_str().map(String::from) else {
+            continue;
+        };
+        let rid = task["runId"].as_str().unwrap_or("").to_string();
+        let run = if rid.is_empty() {
+            None
+        } else {
+            store.run_get(&rid)
+        };
+        match run {
+            Some(r) if r["status"].as_str() == Some("running") => {}
+            Some(r) => {
+                let run_status = r["status"].as_str().unwrap_or("failed");
+                let _ = finish_goal_task_for_run(
+                    app,
+                    store,
+                    &rid,
+                    run_status,
+                    r["result"].as_str(),
+                    r["error"].as_str(),
+                );
+                touched = true;
+            }
+            None => {
+                let _ = store.goal_task_finish(
+                    &tid,
+                    "failed",
+                    None,
+                    Some("Exécution introuvable pour cette tâche."),
+                );
+                emit_goal_task_event(
+                    app,
+                    goal_id,
+                    "finished",
+                    store.goal_task_get(&tid).as_ref(),
+                    recompute_goal_progress(store, goal_id).as_ref(),
+                );
+                touched = true;
+            }
+        }
+    }
+    if touched {
+        if let Some(goal) = recompute_goal_progress(store, goal_id) {
+            emit_goal_task_event(app, goal_id, "updated", None, Some(&goal));
+        }
+    }
+}
+
+/// Lance la prochaine tâche prête d'un objectif orchestré (mode `auto`), une seule à la fois.
+async fn tick_goal(app: &AppHandle, store: &AgentStore, goal_id: &str) {
+    let Some(goal) = store.goal_get(goal_id) else {
+        return;
+    };
+    if goal["status"].as_str() != Some("active") || goal["orchestrating"].as_bool() != Some(true) {
+        return;
+    }
+    reconcile_goal_tasks(app, store, goal_id).await;
+    let Some(goal) = store.goal_get(goal_id) else {
+        return;
+    };
+    if goal["status"].as_str() != Some("active")
+        || goal["orchestrating"].as_bool() != Some(true)
+        || goal["autonomy"].as_str() != Some("auto")
+    {
+        return;
+    }
+    let tasks = store.goal_tasks_list(goal_id);
+    if tasks.is_empty() {
+        return;
+    }
+    if tasks
+        .iter()
+        .any(|t| t["status"].as_str() == Some("running"))
+    {
+        return;
+    }
+    // Après un échec ou une annulation, on attend une décision humaine (réessai) avant de continuer.
+    if tasks
+        .iter()
+        .any(|t| matches!(t["status"].as_str(), Some("failed") | Some("cancelled")))
+    {
+        return;
+    }
+    if let Some(task) = tasks
+        .iter()
+        .find(|t| t["status"].as_str() == Some("todo") && goal_task_is_ready(t, &tasks))
+    {
+        let _ = start_goal_task(app, &goal, task, &tasks).await;
+    }
+}
+
+async fn tick_goals(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let store = state.agent.clone();
+    let goals = store.goals_list();
+    for goal in goals {
+        if goal["status"].as_str() != Some("active")
+            || goal["orchestrating"].as_bool() != Some(true)
+        {
+            continue;
+        }
+        if let Some(gid) = goal["id"].as_str().map(String::from) {
+            tick_goal(app, &store, &gid).await;
+        }
+    }
+}
+
+/// Démarre une tâche d'objectif dans la session continue de l'objectif.
+async fn start_goal_task(
+    app: &AppHandle,
+    goal: &Value,
+    task: &Value,
+    tasks: &[Value],
+) -> Result<Value, String> {
+    let state = app.state::<AppState>();
+    let store = state.agent.clone();
+    let gid = goal["id"].as_str().unwrap_or("").to_string();
+    let tid = task["id"].as_str().unwrap_or("").to_string();
+    if gid.is_empty() || tid.is_empty() {
+        return Err("Tâche d'objectif invalide.".into());
+    }
+    if !goal_task_is_ready(task, tasks) {
+        return Err("Les tâches préalables ne sont pas terminées.".into());
+    }
+    let session_key = format!("goalSession:{gid}");
+    let session_id = match store
+        .kv_get(&session_key)
+        .filter(|s| store.session_get(s).is_some())
+    {
+        Some(s) => s,
+        None => {
+            let title = format!(
+                "Objectif · {}",
+                crate::sandbox::truncate_chars(goal["title"].as_str().unwrap_or("Objectif"), 60)
+            );
+            let sid = store.session_create(&title, None)?;
+            let _ = store.kv_set(&session_key, &sid);
+            sid
+        }
+    };
+    let prompt = build_goal_task_prompt(goal, task, tasks);
+    let input = json!({
+        "prompt": prompt,
+        "sessionId": session_id,
+        "source": "goal_task",
+        "origin": format!("goal_task:{gid}:{tid}"),
+        "goalTaskId": tid
+    });
+    match start_run(app, &input).await {
+        Ok(res) => Ok(res),
+        Err(e) => {
+            let failure = format!("Lancement impossible : {e}");
+            let current = store.goal_task_get(&tid);
+            if current
+                .as_ref()
+                .map(|t| !matches!(t["status"].as_str(), Some("running") | Some("done")))
+                .unwrap_or(true)
+            {
+                let _ = store.goal_task_finish(&tid, "failed", None, Some(&failure));
+                let updated_goal = recompute_goal_progress(&store, &gid);
+                let updated_task = store.goal_task_get(&tid);
+                emit_goal_task_event(
+                    app,
+                    &gid,
+                    "failed",
+                    updated_task.as_ref(),
+                    updated_goal.as_ref(),
+                );
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Découpe un plan généré par le modèle en tâches normalisées (JSON strict ou bloc ```json).
+fn parse_goal_plan(content: &str) -> Vec<Value> {
+    let trimmed = content.trim();
+    let raw = if let Some(start) = trimmed.find("```") {
+        let after = &trimmed[start + 3..];
+        let after = after
+            .strip_prefix("json")
+            .or_else(|| after.strip_prefix("JSON"))
+            .unwrap_or(after);
+        after.split("```").next().unwrap_or(after).trim()
+    } else {
+        trimmed
+    };
+    let candidate = if let (Some(a), Some(b)) = (raw.find('{'), raw.rfind('}')) {
+        if a <= b {
+            &raw[a..=b]
+        } else {
+            raw
+        }
+    } else if let (Some(a), Some(b)) = (raw.find('['), raw.rfind(']')) {
+        if a <= b {
+            &raw[a..=b]
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
+    let Ok(value) = serde_json::from_str::<Value>(candidate) else {
+        return Vec::new();
+    };
+    let arr = value
+        .get("tasks")
+        .and_then(|v| v.as_array())
+        .or_else(|| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in arr.into_iter().take(12) {
+        let title = item["title"].as_str().unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let prompt = item["prompt"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(title);
+        let deps = item
+            .get("dependsOn")
+            .or_else(|| item.get("depends_on"))
+            .or_else(|| item.get("after"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        out.push(json!({
+            "title": crate::sandbox::truncate_chars(title, 140),
+            "prompt": crate::sandbox::truncate_chars(prompt, 4000),
+            "dependsOn": deps
+        }));
+    }
+    out
 }
 
 /// Délai maximal par outil dans la boucle agent (les générations et publications Meta peuvent
@@ -2612,27 +3151,27 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
                 cancelled = true;
                 break;
             }
-            let mut policy = store
-                .policy_get(&call.name)
-                .unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
-            let approval_site = approval_site_for_request(&app, &call.name, &call.arguments).await;
-            let purchase_forced = policy == "allow"
-                && purchase_guard
-                && looks_like_purchase(&call.name, &call.arguments);
-            if purchase_forced {
-                policy = "ask".into();
-            } else if policy == "ask"
-                && has_approval_grant(&app, &call.name, &run_id, approval_site.as_deref()).await
-            {
-                policy = "allow".into();
-            }
+            let (policy, approval_site, sentinel_cap) =
+                resolve_tool_policy(&app, &store, &call.name, &call.arguments, &run_id).await;
             let mut decision = "allowed";
             let mut allowed = true;
             let mut denied_reason: Option<String> = None;
+            if let Some(cap) = &sentinel_cap {
+                decision = "sentinel_capability";
+                audit_sentinel_capability(
+                    &app,
+                    &store,
+                    Some(&run_id),
+                    Some(&session_id),
+                    &call.name,
+                    &call.arguments,
+                    cap,
+                );
+            }
             emit_agent(
                 &app,
                 "agent.tool",
-                json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "policy": policy}),
+                json!({"runId": run_id, "sessionId": session_id, "toolCallId": call.id, "name": call.name, "arguments": call.arguments, "policy": policy, "sentinelCapability": sentinel_cap.as_ref().map(|c| c["id"].clone())}),
             );
             if policy == "deny" {
                 allowed = false;
@@ -3014,6 +3553,24 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         "agent.run",
         json!({"run": run_json, "sessionId": session_id}),
     );
+    // Objectifs orchestrés : clôture la tâche liée et enchaîne la suivante en mode auto.
+    let finished_goal = finish_goal_task_for_run(
+        &app,
+        &store,
+        &run_id,
+        status,
+        final_result.as_deref(),
+        final_error.as_deref(),
+    );
+    if status == "completed" {
+        if let Some(gid) = finished_goal {
+            let app_next = app.clone();
+            let store_next = store.clone();
+            tauri::async_runtime::spawn(async move {
+                tick_goal(&app_next, &store_next, &gid).await;
+            });
+        }
+    }
     if let Some(origin) = run_json["origin"].as_str() {
         if origin.starts_with("wf_") {
             store.workflow_mark_run(origin, status, final_error.as_deref(), None);
@@ -3203,23 +3760,23 @@ pub async fn run_employee_loop(
         messages
             .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
         for call in &reply.tool_calls {
-            let mut policy = store
-                .policy_get(&call.name)
-                .unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
-            let approval_site = approval_site_for_request(app, &call.name, &call.arguments).await;
-            if policy == "allow"
-                && kv_bool(&store, "purchaseGuard", true)
-                && looks_like_purchase(&call.name, &call.arguments)
-            {
-                policy = "ask".into();
-            } else if policy == "ask"
-                && has_approval_grant(app, &call.name, &job.id, approval_site.as_deref()).await
-            {
-                policy = "allow".into();
-            }
+            let (policy, approval_site, sentinel_cap) =
+                resolve_tool_policy(app, &store, &call.name, &call.arguments, &job.id).await;
             let mut allowed = true;
             let mut decision = "allowed";
             let mut denied: Option<String> = None;
+            if let Some(cap) = &sentinel_cap {
+                decision = "sentinel_capability";
+                audit_sentinel_capability(
+                    app,
+                    &store,
+                    Some(&job.id),
+                    None,
+                    &call.name,
+                    &call.arguments,
+                    cap,
+                );
+            }
             if policy == "deny" {
                 allowed = false;
                 decision = "denied_policy";
@@ -3568,23 +4125,23 @@ pub async fn run_chat_agent_loop(
         messages
             .push(json!({"role": "assistant", "content": reply.content, "tool_calls": calls_json}));
         for call in &reply.tool_calls {
-            let mut policy = store
-                .policy_get(&call.name)
-                .unwrap_or_else(|| crate::agent_tools::default_policy(&call.name).to_string());
-            let approval_site = approval_site_for_request(app, &call.name, &call.arguments).await;
-            if policy == "allow"
-                && kv_bool(&store, "purchaseGuard", true)
-                && looks_like_purchase(&call.name, &call.arguments)
-            {
-                policy = "ask".into();
-            } else if policy == "ask"
-                && has_approval_grant(app, &call.name, &job.id, approval_site.as_deref()).await
-            {
-                policy = "allow".into();
-            }
+            let (policy, approval_site, sentinel_cap) =
+                resolve_tool_policy(app, &store, &call.name, &call.arguments, &job.id).await;
             let mut allowed = true;
             let mut decision = "allowed";
             let mut denied: Option<String> = None;
+            if let Some(cap) = &sentinel_cap {
+                decision = "sentinel_capability";
+                audit_sentinel_capability(
+                    app,
+                    &store,
+                    Some(&job.id),
+                    None,
+                    &call.name,
+                    &call.arguments,
+                    cap,
+                );
+            }
             if policy == "deny" {
                 allowed = false;
                 decision = "denied_policy";
@@ -4159,6 +4716,15 @@ pub async fn recover_interrupted_runs(app: &AppHandle) -> Value {
         }
         let session_id = run["sessionId"].as_str().unwrap_or("").to_string();
         let goal = run["goal"].as_str().unwrap_or("").to_string();
+        let linked_task = store.goal_task_by_run(&id);
+        let linked_task_id = linked_task
+            .as_ref()
+            .and_then(|t| t["id"].as_str())
+            .map(String::from);
+        let linked_goal_id = linked_task
+            .as_ref()
+            .and_then(|t| t["goalId"].as_str())
+            .map(String::from);
         let error = "Exécution interrompue par un arrêt inattendu de Wroom.";
         let _ = store.run_update(
             &id,
@@ -4201,9 +4767,29 @@ pub async fn recover_interrupted_runs(app: &AppHandle) -> Value {
             if let Some(r) = run["reasoningEffort"].as_str().filter(|s| !s.is_empty()) {
                 next["reasoningEffort"] = json!(r);
             }
+            if let Some(tid) = &linked_task_id {
+                next["goalTaskResumeId"] = json!(tid);
+            }
             match start_run(app, &next).await {
                 Ok(res) => resumed_run = res["runId"].clone(),
                 Err(e) => resume_error = Some(e),
+            }
+        }
+        if let Some(tid) = &linked_task_id {
+            if resumed_run.as_str().is_some() {
+                if let Some(gid) = &linked_goal_id {
+                    let task = store.goal_task_get(tid);
+                    let goal = store.goal_get(gid);
+                    emit_goal_task_event(app, gid, "resumed", task.as_ref(), goal.as_ref());
+                }
+            } else {
+                let reason = resume_error.clone().unwrap_or_else(|| error.to_string());
+                let _ = store.goal_task_finish(tid, "failed", None, Some(&reason));
+                if let Some(gid) = &linked_goal_id {
+                    let goal = recompute_goal_progress(&store, gid);
+                    let task = store.goal_task_get(tid);
+                    emit_goal_task_event(app, gid, "failed", task.as_ref(), goal.as_ref());
+                }
             }
         }
         emit_agent(
@@ -4270,6 +4856,7 @@ pub fn spawn_scheduler(app: AppHandle) {
             tick_spaces(&app).await;
             tick_telegram(&app).await;
             tick_heartbeat(&app).await;
+            tick_goals(&app).await;
             tick_rag_auto_index(&app).await;
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
@@ -8093,6 +8680,300 @@ pub async fn handle_command(
                 None => Some(ok(Err("Objectif introuvable.".into()))),
             }
         }
+        "goal.tasks" => {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            Some(ok(Ok(json!({"items": store.goal_tasks_list(id)}))))
+        }
+        "goal.tasksSet" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if store.goal_get(id).is_none() {
+                return Err("Objectif introuvable.".into());
+            }
+            let tasks = input
+                .get("tasks")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let saved = store.goal_tasks_replace(id, &tasks)?;
+            let goal = store.goal_get(id);
+            let status = if goal.as_ref().and_then(|g| g["status"].as_str()) == Some("done") {
+                Some("active")
+            } else {
+                None
+            };
+            let _ = store.goal_set_progress(id, 0, status);
+            let goal = store.goal_get(id);
+            emit_goal_task_event(&app, id, "planned", None, goal.as_ref());
+            Ok(json!({"items": saved, "goal": goal}))
+        })())),
+        "goal.plan" => {
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            let db = state.db.clone();
+            Some(ok(async move {
+                let goal = store2.goal_get(&id).ok_or("Objectif introuvable.")?;
+                let running = store2
+                    .goal_tasks_list(&id)
+                    .iter()
+                    .any(|t| t["status"].as_str() == Some("running"));
+                if running {
+                    return Err(
+                        "Impossible de replanifier : une tâche est en cours d'exécution.".into(),
+                    );
+                }
+                let providers = db.lock().await.providers.clone();
+                let (upid, umodel) = utility_target(&store2);
+                let goal_title = goal["title"].as_str().unwrap_or("");
+                let goal_desc = goal["description"].as_str().unwrap_or("");
+                let goal_milestones = goal["milestones"].to_string();
+                let msgs = vec![
+                    json!({"role": "system", "content": r#"Tu es un planificateur d'objectifs. Décompose l'objectif en un plan de tâches exécutables en DAG. Réponds uniquement en JSON valide de la forme {"tasks":[{"title":"…","prompt":"…","dependsOn":[0]}]}. Règles : 3 à 8 tâches maximum, titres courts et concrets, prompts détaillés et autosuffisants en français, dependsOn contient uniquement des index (0-based) de tâches préalables, aucune dépendance cyclique, aucune tâche inutile, la dernière tâche produit le résultat ou la vérification finale."#}),
+                    json!({"role": "user", "content": format!("Objectif : {goal_title}\nDescription : {goal_desc}\nJalons éventuels : {goal_milestones}\nGénère le plan de tâches en JSON strict.")}),
+                ];
+                let (reply, _, _) = crate::agent_llm::chat_with_tools(
+                    &providers,
+                    upid.as_deref(),
+                    umodel.as_deref(),
+                    None,
+                    &msgs,
+                    &[],
+                )
+                .await
+                .map_err(|e| format!("Planification impossible : {e}"))?;
+                let planned = parse_goal_plan(&reply.content);
+                if planned.is_empty() {
+                    return Err("Le modèle n'a pas produit de plan exploitable. Réessayez ou composez le plan manuellement.".into());
+                }
+                let saved = store2.goal_tasks_replace(&id, &planned)?;
+                let current_status = store2
+                    .goal_get(&id)
+                    .and_then(|g| g["status"].as_str().map(String::from));
+                let status = if current_status.as_deref() == Some("done") {
+                    Some("active")
+                } else {
+                    None
+                };
+                let _ = store2.goal_set_progress(&id, 0, status);
+                let goal = store2.goal_get(&id);
+                emit_goal_task_event(&app, &id, "planned", None, goal.as_ref());
+                Ok::<Value, String>(json!({"items": saved, "goal": goal}))
+            }.await))
+        }
+        "goal.orchestrate" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let goal = store.goal_get(id).ok_or("Objectif introuvable.")?;
+            let autonomy = input
+                .get("autonomy")
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| goal["autonomy"].as_str().unwrap_or("manual"));
+            let autonomy = if autonomy == "auto" { "auto" } else { "manual" };
+            let orchestrating = input
+                .get("orchestrating")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| goal["orchestrating"].as_bool().unwrap_or(false));
+            if orchestrating && store.goal_tasks_list(id).is_empty() {
+                return Err("Ajoutez d'abord un plan de tâches à cet objectif.".into());
+            }
+            if orchestrating && goal["status"].as_str() != Some("active") {
+                return Err("Réactivez l'objectif avant de l'orchestrer.".into());
+            }
+            store.goal_set_orchestration(id, autonomy, orchestrating)?;
+            let goal = store.goal_get(id);
+            emit_goal_task_event(&app, id, "orchestration", None, goal.as_ref());
+            if orchestrating && autonomy == "auto" {
+                let app_kick = app.clone();
+                let store_kick = store.clone();
+                let gid = id.to_string();
+                tauri::async_runtime::spawn(async move {
+                    tick_goal(&app_kick, &store_kick, &gid).await;
+                });
+            }
+            Ok(json!({"goal": goal, "orchestrating": orchestrating, "autonomy": autonomy}))
+        })())),
+        "goal.taskRun" => {
+            let tid = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            Some(ok(async move {
+                let task = store2.goal_task_get(&tid).ok_or("Tâche introuvable.")?;
+                let gid = task["goalId"].as_str().unwrap_or("").to_string();
+                let goal = store2.goal_get(&gid).ok_or("Objectif introuvable.")?;
+                if goal["status"].as_str() != Some("active") {
+                    return Err("Cet objectif n'est pas actif.".into());
+                }
+                if store2
+                    .goal_tasks_list(&gid)
+                    .iter()
+                    .any(|t| t["status"].as_str() == Some("running"))
+                {
+                    return Err("Une tâche est déjà en cours pour cet objectif.".into());
+                }
+                let mut task = task;
+                if matches!(
+                    task["status"].as_str(),
+                    Some("failed") | Some("cancelled")
+                ) {
+                    store2.goal_task_reset_retry(&tid)?;
+                    task = store2.goal_task_get(&tid).ok_or("Tâche introuvable.")?;
+                }
+                if task["status"].as_str() != Some("todo") {
+                    return Err("Cette tâche n'est pas prête à être lancée.".into());
+                }
+                let tasks = store2.goal_tasks_list(&gid);
+                if !goal_task_is_ready(&task, &tasks) {
+                    return Err("Les tâches préalables ne sont pas terminées.".into());
+                }
+                let res = start_goal_task(&app, &goal, &task, &tasks).await?;
+                let task = store2.goal_task_get(&tid);
+                let goal = store2.goal_get(&gid);
+                Ok::<Value, String>(json!({
+                    "runId": res["runId"], "sessionId": res["sessionId"],
+                    "task": task, "goal": goal
+                }))
+            }.await))
+        }
+        "goal.taskRetry" => {
+            let tid = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            Some(ok((|| {
+                let task = store.goal_task_get(&tid).ok_or("Tâche introuvable.")?;
+                let gid = task["goalId"].as_str().unwrap_or("").to_string();
+                if !matches!(
+                    task["status"].as_str(),
+                    Some("failed") | Some("cancelled")
+                ) {
+                    return Err(
+                        "Seule une tâche échouée ou annulée peut être réessayée.".into(),
+                    );
+                }
+                if !store.goal_task_reset_retry(&tid)? {
+                    return Err("Impossible de réinitialiser cette tâche.".into());
+                }
+                let goal = recompute_goal_progress(&store, &gid);
+                let updated_task = store.goal_task_get(&tid);
+                emit_goal_task_event(
+                    &app,
+                    &gid,
+                    "retry",
+                    updated_task.as_ref(),
+                    goal.as_ref(),
+                );
+                if let Some(g) = &goal {
+                    if g["status"].as_str() == Some("active")
+                        && g["orchestrating"].as_bool() == Some(true)
+                        && g["autonomy"].as_str() == Some("auto")
+                    {
+                        let app_kick = app.clone();
+                        let store_kick = store.clone();
+                        let gid_kick = gid.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tick_goal(&app_kick, &store_kick, &gid_kick).await;
+                        });
+                    }
+                }
+                Ok(json!({"task": updated_task, "goal": goal}))
+            })()))
+        }
+        "sentinel.list" => {
+            let include_inactive = input
+                .get("includeInactive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            Some(ok(Ok(
+                json!({"items": enriched_capabilities(&store, include_inactive)}),
+            )))
+        }
+        "sentinel.create" => Some(ok((|| {
+            let tool = input
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let site = input.get("site").and_then(|v| v.as_str()).unwrap_or("");
+            let label = input.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let max_uses = input
+                .get("maxUses")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let ttl_hours = input.get("ttlHours").and_then(|v| v.as_i64());
+            let label = if label.trim().is_empty() {
+                format!("Capacité {tool}")
+            } else {
+                label.trim().to_string()
+            };
+            let cap = store.capability_create(&tool, site, &label, max_uses, ttl_hours)?;
+            let cid = cap["id"].as_str().unwrap_or("").to_string();
+            let enriched = enriched_capability(&store, &cid).unwrap_or(cap);
+            store.audit_add(
+                None,
+                None,
+                "sentinel",
+                Some(&tool),
+                Some(&json!({
+                    "capabilityId": cid, "site": site, "maxUses": max_uses, "ttlHours": ttl_hours
+                })),
+                Some("capability_created"),
+                "ok",
+                Some(&format!("Capacité Sentinel créée : {label} ({tool})")),
+                None,
+            );
+            emit_agent(
+                &app,
+                "capability",
+                json!({"action": "created", "capability": enriched}),
+            );
+            Ok(json!({"capability": enriched, "items": enriched_capabilities(&store, true)}))
+        })())),
+        "sentinel.revoke" => Some(ok((|| {
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if id.is_empty() {
+                return Err("Capacité manquante.".into());
+            }
+            let existing = store
+                .capabilities_list(true)
+                .into_iter()
+                .find(|c| c["id"].as_str() == Some(id));
+            let revoked = store.capability_revoke(id)?;
+            if revoked {
+                if let Some(cap) = &existing {
+                    store.audit_add(
+                        None,
+                        None,
+                        "sentinel",
+                        cap["tool"].as_str(),
+                        Some(&json!({"capabilityId": id})),
+                        Some("capability_revoked"),
+                        "ok",
+                        Some(&format!(
+                            "Capacité Sentinel révoquée : {}",
+                            cap["label"].as_str().unwrap_or(id)
+                        )),
+                        None,
+                    );
+                }
+                emit_agent(
+                    &app,
+                    "capability",
+                    json!({"action": "revoked", "id": id}),
+                );
+            }
+            Ok(json!({"revoked": revoked, "items": enriched_capabilities(&store, true)}))
+        })())),
         "workflow.list" => Some(ok(Ok(json!({"items": store.workflows_list()})))),
         "workflow.history" => Some(ok(Ok({
             let items: Vec<Value> = store
@@ -8904,6 +9785,78 @@ mod tests {
     }
 
     #[test]
+    fn parse_goal_plan_normalizes_json_and_rejects_garbage() {
+        let content = "```json\n{\"tasks\":[{\"title\":\"Collecter\",\"prompt\":\"Rassembler les informations\"},{\"title\":\"Rédiger la légende\",\"after\":[0]}]}\n```";
+        let tasks = parse_goal_plan(content);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0]["title"], "Collecter");
+        assert_eq!(tasks[0]["prompt"], "Rassembler les informations");
+        assert_eq!(tasks[1]["title"], "Rédiger la légende");
+        assert_eq!(tasks[1]["dependsOn"], json!([0]));
+        assert!(parse_goal_plan("Je ne peux pas produire de JSON.").is_empty());
+        assert!(parse_goal_plan("{\"tasks\":[]}").is_empty());
+    }
+
+    #[test]
+    fn goal_task_prompt_includes_goal_dependencies_and_instructions() {
+        let goal = json!({"title": "Campagne Aube", "description": "Lancer le packshot"});
+        let tasks = vec![
+            json!({"id": "t1", "title": "Collecter", "prompt": "Rassembler les visuels", "dependsOn": [], "status": "done", "result": "Brief et palette validés."}),
+            json!({"id": "t2", "title": "Rédiger", "prompt": "Écrire la légende Instagram", "dependsOn": ["t1"], "status": "todo", "position": 1}),
+        ];
+        assert!(goal_task_is_ready(&tasks[1], &tasks));
+        let prompt = build_goal_task_prompt(&goal, &tasks[1], &tasks);
+        assert!(prompt.contains("Campagne Aube"));
+        assert!(prompt.contains("Écrire la légende Instagram"));
+        assert!(prompt.contains("Brief et palette validés."));
+        assert!(prompt.contains("compte rendu concis"));
+        let waiting = vec![
+            json!({"id": "t1", "title": "Collecter", "status": "todo"}),
+            json!({"id": "t2", "title": "Rédiger", "dependsOn": ["t1"], "status": "todo"}),
+        ];
+        assert!(!goal_task_is_ready(&waiting[1], &waiting));
+    }
+
+    #[test]
+    fn recompute_goal_progress_tracks_done_tasks_and_completes_goal() {
+        let dir = std::env::temp_dir().join(format!(
+            "wroom-goal-progress-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = AgentStore::new(&dir);
+        store.init().unwrap();
+        let gid = store
+            .goal_save(None, "Objectif DAG", "", "active", 0, &json!([]))
+            .unwrap();
+        let saved = store
+            .goal_tasks_replace(
+                &gid,
+                &[
+                    json!({"title": "T1"}),
+                    json!({"title": "T2", "dependsOn": [0]}),
+                ],
+            )
+            .unwrap();
+        let updated = recompute_goal_progress(&store, &gid).unwrap();
+        assert_eq!(updated["progress"], 0);
+        store
+            .goal_task_finish(saved[0]["id"].as_str().unwrap(), "done", Some("ok"), None)
+            .unwrap();
+        let updated = recompute_goal_progress(&store, &gid).unwrap();
+        assert_eq!(updated["progress"], 50);
+        assert_eq!(updated["status"], "active");
+        store
+            .goal_task_finish(saved[1]["id"].as_str().unwrap(), "done", Some("fini"), None)
+            .unwrap();
+        let updated = recompute_goal_progress(&store, &gid).unwrap();
+        assert_eq!(updated["progress"], 100);
+        assert_eq!(updated["status"], "done");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn chat_needs_tools_routes_actions_and_keeps_small_talk() {
         assert!(chat_needs_tools("Envoie un email à Paul"));
         assert!(chat_needs_tools("Cherche la capitale du Maroc sur le web"));
@@ -9499,5 +10452,13 @@ mod safety_tests {
             Some("lemonde.fr".into())
         );
         assert_eq!(site_from_arguments(&json!({"selector": "#buy"})), None);
+        assert_eq!(
+            site_from_arguments(&json!({"target": "instagram"})),
+            Some("instagram.com".into())
+        );
+        assert_eq!(
+            site_from_arguments(&json!({"target": "facebook", "caption": "Aube"})),
+            Some("facebook.com".into())
+        );
     }
 }

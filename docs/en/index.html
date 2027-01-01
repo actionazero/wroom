@@ -40,7 +40,7 @@
         "name": "Wroom",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Linux",
-        "softwareVersion": "0.50.0",
+        "softwareVersion": "0.51.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://actionazero.github.io/wroom/en/",
         "downloadUrl": "https://github.com/actionazero/wroom/releases",
@@ -94,7 +94,7 @@
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Wroom — home">
         <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.50.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.51.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-link" href="#features">Features</a>
@@ -235,9 +235,9 @@
           <article class="feature-card span-4 reveal">
             <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg></span>
             <h3>Autonomous agent</h3>
-            <p>It plans, calls its tools and shows every step. It searches your workspace, browses the web, generates and inspects images or videos, writes documents and asks for your approval before any sensitive action.</p>
+            <p>It plans, breaks your goals into orchestrated tasks, calls its tools and shows every step. It searches your workspace, browses the web, generates and inspects images or videos, writes documents and asks for your approval before any sensitive action.</p>
             <div class="chips">
-              <span class="chip">Plan &amp; checkpoints</span><span class="chip">Media &amp; vision</span><span class="chip">Mission Control</span><span class="chip">Local RAG</span><span class="chip">Fine-grained approvals</span>
+              <span class="chip">DAG goals</span><span class="chip">Media &amp; vision</span><span class="chip">Mission Control</span><span class="chip">Sentinel capabilities</span><span class="chip">Local RAG</span>
             </div>
           </article>
 
@@ -253,18 +253,18 @@
           <article class="feature-card span-4 reveal" style="--d: 140ms">
             <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-wand"></use></svg></span>
             <h3>Automate everything</h3>
-            <p>Natural-language reminders (“remind me tomorrow at 10”), interval, cron, RSS, email or calendar automations, goals and a proactive heartbeat. The 24/7 service keeps running with the window closed.</p>
+            <p>Natural-language reminders (“remind me tomorrow at 10”), interval, cron, RSS, email or calendar automations, goals orchestrated in the background and a proactive heartbeat. The 24/7 service keeps running with the window closed.</p>
             <div class="chips">
-              <span class="chip">Natural reminders</span><span class="chip">Cron &amp; RSS</span><span class="chip">Heartbeat</span><span class="chip">24/7 service</span>
+              <span class="chip">Natural reminders</span><span class="chip">Cron &amp; RSS</span><span class="chip">DAG orchestration</span><span class="chip">24/7 service</span>
             </div>
           </article>
 
           <article class="feature-card span-6 reveal">
             <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
             <h3>Local-first &amp; security</h3>
-            <p>No Wroom server sits between you and your data. Keys in the system keychain, <code>agent.db</code> and workspace databases continuously encrypted (SQLCipher AES-256), HMAC-signed audit trail, L4/L7 egress proxy, bubblewrap sandbox and Ed25519-signed updates.</p>
+            <p>No Wroom server sits between you and your data. Keys in the system keychain, <code>agent.db</code> and workspace databases continuously encrypted (SQLCipher AES-256), HMAC-signed audit trail, bounded Sentinel capabilities, L4/L7 egress proxy, bubblewrap sandbox and Ed25519-signed updates.</p>
             <div class="chips">
-              <span class="chip mint">SQLCipher AES-256</span><span class="chip">System keychain</span><span class="chip">HMAC audit</span><span class="chip">Bubblewrap sandbox</span>
+              <span class="chip mint">SQLCipher AES-256</span><span class="chip">Sentinel capabilities</span><span class="chip">HMAC audit</span><span class="chip">Bubblewrap sandbox</span>
             </div>
           </article>
 
@@ -312,12 +312,15 @@
             <button class="tour-tab" type="button" role="tab" id="tab-diagnostics" aria-controls="panel-diagnostics" aria-selected="false" tabindex="-1">
               <span class="tour-tab-num">07</span><span><strong>Diagnostics</strong><span>Your system under control</span></span>
             </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-goals" aria-controls="panel-goals" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">08</span><span><strong>Goals</strong><span>Orchestrated tasks &amp; Sentinel</span></span>
+            </button>
           </div>
 
           <div class="tour-view">
             <div class="tour-panel is-active" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Real screenshot · v0.50.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
                 <img data-zoom src="../assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Studio with Auto mode selected, an Aube campaign prompt and image generation results in the timeline." data-caption="Wroom Studio — Auto mode, prompt composer and generation timeline.">
               </figure>
               <div class="tour-caption">
@@ -336,7 +339,7 @@
 
             <div class="tour-panel" id="panel-library" role="tabpanel" aria-labelledby="tab-library" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Library</span><span class="shot-tag">Real screenshot · v0.50.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Library</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
                 <img data-zoom src="../assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Library with fifteen creations in a grid, filters by type, collections, tags, favourites, sorting and saved views." data-caption="Wroom Library — fifteen creations, filters, collections, tags and saved views.">
               </figure>
               <div class="tour-caption">
@@ -355,7 +358,7 @@
 
             <div class="tour-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Real screenshot · v0.50.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
                 <img data-zoom src="../assets/screens/agent.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Agent mode: checked plan, Meta Ads and Facebook Page tool calls, written answer and conversation sessions." data-caption="Wroom Agent — plan, tool calls, answer and session management.">
               </figure>
               <div class="tour-caption">
@@ -374,7 +377,7 @@
 
             <div class="tour-panel" id="panel-mission" role="tabpanel" aria-labelledby="tab-mission" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Real screenshot · v0.50.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
                 <img data-zoom src="../assets/screens/mission.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Mission Control: active Aube campaign mission with checked plan, latest tool calls, Inbox with an Instagram publishing approval, a suggestion and a result." data-caption="Wroom Mission Control — live mission, plan, tool calls and actionable Inbox.">
               </figure>
               <div class="tour-caption">
@@ -393,7 +396,7 @@
 
             <div class="tour-panel" id="panel-connectors" role="tabpanel" aria-labelledby="tab-connectors" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connectors</span><span class="shot-tag">Real screenshot · v0.50.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connectors</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
                 <img data-zoom src="../assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors screen with Instagram, Facebook Page, Meta Ads, WhatsApp Business, Calendar and GitHub configured and tested." data-caption="Wroom Connectors — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendar and GitHub.">
               </figure>
               <div class="tour-caption">
@@ -412,7 +415,7 @@
 
             <div class="tour-panel" id="panel-publishing" role="tabpanel" aria-labelledby="tab-publishing" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publish media</span><span class="shot-tag">Real screenshot · v0.50.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publish media</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
                 <img data-zoom src="../assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom publish dialog: edited Instagram caption with counter, temporary public URL and Instagram or Facebook Page choice." data-caption="Publishing from the Library — Instagram caption, temporary public URL and network choice.">
               </figure>
               <div class="tour-caption">
@@ -431,7 +434,7 @@
 
             <div class="tour-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Real screenshot · v0.50.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
                 <img data-zoom src="../assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Diagnostics screen with a 98 out of 100 health score, nine OK checks, performance metrics, storage breakdown and latest benchmark." data-caption="Wroom Diagnostics — 98/100 health, nine checks, metrics and benchmark.">
               </figure>
               <div class="tour-caption">
@@ -444,6 +447,25 @@
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>/100 score and checks for database, audit, backups, disk…</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Optimisation, VACUUM, safe cleanup and benchmark</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Process metrics, startup times and slowest commands</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-goals" role="tabpanel" aria-labelledby="tab-goals" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Orchestrated goals</span><span class="shot-tag">Real screenshot · v0.51.0</span></div>
+                <img data-zoom src="../assets/screens/goals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Goals screen: Aube campaign and perfume market watch goals broken into tasks with dependencies, automatic orchestration enabled and bounded Sentinel capabilities (Instagram publishing, image generation)." data-caption="Wroom Goals — DAG plan, automatic orchestration and Sentinel capabilities.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>Goals that move forward without you</h3>
+                  <p>Break a goal into tasks linked by dependencies, then let the orchestrator chain ready tasks in the background. Approvals and Sentinel capabilities keep you in control.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>AI or manual breakdown into a DAG, progress recomputed automatically</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Manual or automatic orchestration, pause, retry and crash resume</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Sentinel capabilities: tool, site, quota, expiry and revocation</li>
                 </ul>
               </div>
             </div>
@@ -665,9 +687,15 @@
               </div>
             </details>
             <details class="faq-item">
+              <summary>How can the agent make progress on a goal while I am away?</summary>
+              <div class="faq-body">
+                <p>In <strong>Goals</strong>, break the objective into tasks linked by dependencies (with AI or by hand), then enable <strong>automatic orchestration</strong>. Ready tasks chain in the background, including with the window closed through the 24/7 service, and each result is passed on to the next task. Approval-gated tools stay blocked unless you created a bounded <strong>Sentinel capability</strong> (tool, site, quota, expiry). Purchases and payments always require your approval.</p>
+              </div>
+            </details>
+            <details class="faq-item">
               <summary>How is the agent kept under control?</summary>
               <div class="faq-body">
-                <p>Every tool call goes through a policy (<code>allow</code>, <code>ask</code> or <code>deny</code>), and sensitive actions open an approval dialog with a fine-grained scope: <strong>once, for this task, for this site or always</strong>. Shell and Python run inside <code>bubblewrap</code>, network traffic goes through an egress proxy with anti-SSRF checks, and everything is recorded in an HMAC audit chain.</p>
+                <p>Every tool call goes through a policy (<code>allow</code>, <code>ask</code> or <code>deny</code>), and sensitive actions open an approval dialog with a fine-grained scope: <strong>once, for this task, for this site or always</strong>. For autonomy, <strong>Sentinel capabilities</strong> bound a pre-authorisation to a tool, site, quota and duration, and remain revocable; purchases and payments are never auto-approved. Shell and Python run inside <code>bubblewrap</code>, network traffic goes through an egress proxy with anti-SSRF checks, and everything is recorded in an HMAC audit chain.</p>
               </div>
             </details>
             <details class="faq-item">

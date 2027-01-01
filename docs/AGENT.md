@@ -142,12 +142,34 @@ Le connecteur **VM / Serveur distant** pilote une machine Linux persistante (VPS
 
 ## Audit
 Chaque exécution, appel d'outil et décision (politique, approbation, refus, timeout,
-durée, résultat tronqué) est stocké dans `audit`. L'écran **Activité** permet de
-rechercher/filtrer et d'exporter un CSV ; l'API expose `/v1/agent/audit`.
+durée, résultat tronqué) est stocké dans `audit`. Les capacités Sentinel et les tâches
+d'objectifs y sont également tracées (`kind=sentinel`, événements `goal.task`).
+L'écran **Activité** permet de rechercher/filtrer et d'exporter un CSV ; l'API expose
+`/v1/agent/audit`.
 
 ## Objectifs, automatisations, proactivité
 - **Objectifs** (`/goals`) : titre, description, statut, progression, jalons ; bouton
   « Faire avancer par l'agent » (`goal.run`) qui lance une exécution avec contexte.
+- **Objectifs orchestrés (0.51, migration SQLite v11)** : colonnes `goals.autonomy`
+  (`manual`/`auto`) et `goals.orchestrating`, table `goal_tasks` (DAG : `depends_on`,
+  statut `todo`/`running`/`done`/`failed`/`cancelled`, `run_id`, `session_id`,
+  résultat/erreur). IPC : `goal.tasks`, `goal.plan` (décomposition IA en JSON strict),
+  `goal.tasksSet` (validation des dépendances, refus des cycles, 50 tâches max),
+  `goal.orchestrate`, `goal.taskRun`, `goal.taskRetry`. Le planificateur
+  (`tick_goals`, toutes les 15 s) lance en mode `auto` la prochaine tâche prête
+  (une seule à la fois par objectif) dans une session continue `goalSession:<id>`,
+  transmet les résultats des dépendances directes, recalcule la progression et
+  clôture l'objectif quand toutes les tâches sont terminées. Après un échec ou une
+  annulation, l'enchaînement attend un réessai humain. `recover_interrupted_runs`
+  rattache l'exécution reprise à la même tâche (`goalTaskResumeId`).
+- **Capacités Sentinel (0.51, migration SQLite v11)** : table `capabilities`
+  (outil ou `*`, site normalisé, quota `max_uses`, `expires_at`, `revoked_at`,
+  compteur `used`). IPC : `sentinel.list`, `sentinel.create`, `sentinel.revoke` ;
+  consommation atomique (`BEGIN IMMEDIATE`) dans `capability_consume`. Ordre de
+  décision : `deny` &gt; garde-fou achats &gt; grant de portée (tâche/site/toujours)
+  &gt; capacité Sentinel &gt; `ask`. Les achats/paiements ne consomment jamais de
+  capacité. Chaque création, consommation ou révocation est journalisée
+  (`kind=sentinel`) et diffusée (`agent.sentinel`, `capability`).
 - **Automatisations** (`/automations`) : déclencheurs `interval`, `daily` (HH:MM),
   `cron` (5 champs), `rss` (nouveaux éléments), `webhook` (entrant) ou manuel.
   Le planificateur vérifie toutes les 15 s. Un webhook entrant s'appelle via

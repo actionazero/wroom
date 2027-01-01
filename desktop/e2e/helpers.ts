@@ -25,6 +25,8 @@ export interface MockOptions {
   agentSettings?: Record<string, unknown>;
   approvals?: Record<string, unknown>[];
   ideas?: Record<string, unknown>[];
+  goals?: Record<string, unknown>[];
+  sentinelCapabilities?: Record<string, unknown>[];
 }
 
 const SETTINGS = {
@@ -235,6 +237,8 @@ function buildOptions(opts: MockOptions) {
     runs: opts.runs ?? {},
     approvals: opts.approvals ?? [],
     ideas: opts.ideas ?? [],
+    goals: opts.goals ?? [],
+    sentinelCaps: opts.sentinelCapabilities ?? [],
     jobs: [] as Record<string, unknown>[],
     tools: [
       { name: "web_fetch", description: "Lire une page web", policy: "allow" },
@@ -584,6 +588,124 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           const id = `skl_proc_${seq++}`;
           state.skills.push({ id, name, description: "Procédure apprise — test", language: "procedure", code: "## Objectif\nTest", createdAt: Date.now() });
           return ok({ id, name, language: "procedure", usedModel: false, instructions: "## Objectif\nTest" });
+        }
+        case "goal.list":
+          return ok({ items: clone(state.goals) });
+        case "goal.save": {
+          const now = Date.now();
+          let goal = (state.goals as Any[]).find((g) => g.id === inp.id);
+          if (!goal) {
+            goal = { id: `goal_e2e_${seq++}`, createdAt: now, autonomy: "manual", orchestrating: false, tasks: [], milestones: (inp.milestones ?? []).map((m: Any) => ({ text: String(m), done: false })) };
+            state.goals.push(goal);
+          }
+          Object.assign(goal, { title: inp.title, description: inp.description ?? "", status: inp.status ?? "active", progress: inp.progress ?? 0, updatedAt: now });
+          if (Array.isArray(inp.milestones)) goal.milestones = inp.milestones.map((m: Any) => ({ text: String(m), done: false }));
+          return ok({ id: goal.id, goal: clone(goal) });
+        }
+        case "goal.remove":
+          state.goals = (state.goals as Any[]).filter((g) => g.id !== inp.id);
+          return ok({ deleted: true });
+        case "goal.run": {
+          const sid = `ses_goal_${seq++}`;
+          return ok({ runId: `run_${seq++}`, sessionId: sid });
+        }
+        case "goal.tasks":
+          return ok({ items: clone((state.goals as Any[]).find((g) => g.id === inp.id)?.tasks ?? []) });
+        case "goal.plan": {
+          const goal = (state.goals as Any[]).find((g) => g.id === inp.id);
+          if (!goal) return fail("Objectif introuvable.");
+          const ids = [0, 1, 2].map(() => `gt_e2e_${seq++}`);
+          goal.tasks = [
+            { id: ids[0], goalId: goal.id, title: "Rechercher les visuels existants", prompt: "Lister les visuels Aube dans la Bibliothèque", dependsOn: [], status: "todo", runId: null, sessionId: null, result: null, error: null, position: 0, createdAt: Date.now(), updatedAt: Date.now() },
+            { id: ids[1], goalId: goal.id, title: "Générer le packshot Aube", prompt: "Créer un packshot doré et le retoucher au format Instagram", dependsOn: [ids[0]], status: "todo", runId: null, sessionId: null, result: null, error: null, position: 1, createdAt: Date.now(), updatedAt: Date.now() },
+            { id: ids[2], goalId: goal.id, title: "Préparer la publication", prompt: "Rédiger la légende et demander accord avant publication", dependsOn: [ids[1]], status: "todo", runId: null, sessionId: null, result: null, error: null, position: 2, createdAt: Date.now(), updatedAt: Date.now() },
+          ];
+          goal.progress = 0;
+          emit("goal.task", { goalId: goal.id, action: "planned" });
+          return ok({ items: clone(goal.tasks), goal: clone(goal) });
+        }
+        case "goal.tasksSet": {
+          const goal = (state.goals as Any[]).find((g) => g.id === inp.id);
+          if (!goal) return fail("Objectif introuvable.");
+          if ((goal.tasks ?? []).some((t: Any) => t.status === "running")) return fail("Impossible de replanifier : une tâche est en cours d'exécution.");
+          const raw = Array.isArray(inp.tasks) ? (inp.tasks as Any[]) : [];
+          const ids = raw.map(() => `gt_e2e_${seq++}`);
+          goal.tasks = raw.map((t, i) => ({
+            id: ids[i], goalId: goal.id, title: String(t.title ?? ""), prompt: String(t.prompt || t.title || ""),
+            dependsOn: (t.dependsOn ?? []).map((n: Any) => ids[Number(n)]).filter(Boolean),
+            status: "todo", runId: null, sessionId: null, result: null, error: null, position: i, createdAt: Date.now(), updatedAt: Date.now(),
+          }));
+          goal.progress = 0;
+          emit("goal.task", { goalId: goal.id, action: "planned" });
+          return ok({ items: clone(goal.tasks), goal: clone(goal) });
+        }
+        case "goal.orchestrate": {
+          const goal = (state.goals as Any[]).find((g) => g.id === inp.id);
+          if (!goal) return fail("Objectif introuvable.");
+          const autonomy = inp.autonomy === "auto" ? "auto" : "manual";
+          const orchestrating = inp.orchestrating !== undefined ? !!inp.orchestrating : !!goal.orchestrating;
+          if (orchestrating && !(goal.tasks ?? []).length) return fail("Ajoutez d'abord un plan de tâches à cet objectif.");
+          if (orchestrating && goal.status !== "active") return fail("Réactivez l'objectif avant de l'orchestrer.");
+          goal.autonomy = autonomy;
+          goal.orchestrating = orchestrating;
+          emit("goal.task", { goalId: goal.id, action: "orchestration" });
+          return ok({ goal: clone(goal), orchestrating, autonomy });
+        }
+        case "goal.taskRun": {
+          let goal: Any = null; let task: Any = null;
+          for (const g of state.goals as Any[]) {
+            const hit = (g.tasks ?? []).find((t: Any) => t.id === inp.id);
+            if (hit) { goal = g; task = hit; break; }
+          }
+          if (!goal || !task) return fail("Tâche introuvable.");
+          const sid = task.sessionId ?? `ses_goal_${seq++}`;
+          const rid = `run_goal_${seq++}`;
+          task.status = "running";
+          task.runId = rid;
+          task.sessionId = sid;
+          task.error = null;
+          emit("goal.task", { goalId: goal.id, action: "started", task: clone(task), goal: clone(goal) });
+          return ok({ runId: rid, sessionId: sid, task: clone(task), goal: clone(goal) });
+        }
+        case "goal.taskRetry": {
+          let goal: Any = null; let task: Any = null;
+          for (const g of state.goals as Any[]) {
+            const hit = (g.tasks ?? []).find((t: Any) => t.id === inp.id);
+            if (hit) { goal = g; task = hit; break; }
+          }
+          if (!goal || !task) return fail("Tâche introuvable.");
+          task.status = "todo";
+          task.runId = null;
+          task.error = null;
+          task.result = null;
+          emit("goal.task", { goalId: goal.id, action: "retry", task: clone(task), goal: clone(goal) });
+          return ok({ task: clone(task), goal: clone(goal) });
+        }
+        case "sentinel.list":
+          return ok({ items: clone(state.sentinelCaps) });
+        case "sentinel.create": {
+          const now = Date.now();
+          const tool = String(inp.tool ?? "");
+          const ttlHours = inp.ttlHours === null || inp.ttlHours === undefined ? null : Number(inp.ttlHours);
+          const cap = {
+            id: `cap_e2e_${seq++}`, tool, site: String(inp.site ?? "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "").toLowerCase(),
+            label: String(inp.label ?? "") || `Capacité ${tool}`, maxUses: Number(inp.maxUses ?? 0), used: 0,
+            remaining: Number(inp.maxUses ?? 0) === 0 ? null : Number(inp.maxUses ?? 0),
+            expiresAt: ttlHours ? now + ttlHours * 3600000 : null, revokedAt: null, createdAt: now, active: true,
+            risk: tool === "*" ? "external" : ["web_fetch", "library_search", "media_job_status", "read_file"].includes(tool) ? "read" : ["run_shell", "run_python"].includes(tool) ? "system" : ["generate_image", "generate_video", "write_file"].includes(tool) ? "write" : "external",
+            sensitive: tool !== "web_fetch" && tool !== "library_search" && tool !== "media_job_status" && tool !== "read_file",
+          };
+          state.sentinelCaps.unshift(cap);
+          emit("capability", { action: "created", capability: clone(cap) });
+          return ok({ capability: clone(cap), items: clone(state.sentinelCaps) });
+        }
+        case "sentinel.revoke": {
+          const cap = (state.sentinelCaps as Any[]).find((c) => c.id === inp.id);
+          if (!cap) return ok({ revoked: false, items: clone(state.sentinelCaps) });
+          cap.revokedAt = Date.now();
+          cap.active = false;
+          emit("capability", { action: "revoked", id: cap.id });
+          return ok({ revoked: true, items: clone(state.sentinelCaps) });
         }
         case "workflow.list":
           return ok({ items: clone(state.workflows) });

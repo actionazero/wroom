@@ -1,15 +1,79 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pencil, Play, Plus, RefreshCw, Target, Trash2 } from "lucide-react";
-import type { Goal } from "@shared/agent";
+import {
+  CheckCircle2,
+  Circle,
+  Clock3,
+  ListChecks,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import type { Goal, GoalTask, SentinelCapability } from "@shared/agent";
+import { formatDateTime } from "@shared/format";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
-import { pushToast, useUi } from "../lib/store";
+import { rememberAgentSession } from "../lib/agentBridge";
+import { navigate } from "../lib/router";
+import { onEntity, pushToast, useUi } from "../lib/store";
 import { Confirm, Dialog } from "../components/Overlay";
 import { ProgressBar } from "../components/EmployeeBits";
-import { Button, Field, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
+import { Button, Field, IconButton, Pill, SectionTitle, Segmented, Spinner, TextInput } from "../components/ui";
 
 const STATUS_TONE: Record<string, "ok" | "neutral" | "attention"> = { active: "ok", paused: "attention", done: "neutral", archived: "neutral" };
 const STATUS_LABEL: Record<string, string> = { active: "Actif", paused: "En pause", done: "Terminé", archived: "Archivé" };
+const TASK_STATUS_TONE: Record<string, "ok" | "neutral" | "attention" | "danger" | "accent"> = {
+  todo: "neutral",
+  running: "accent",
+  done: "ok",
+  failed: "danger",
+  cancelled: "neutral",
+};
+const TASK_STATUS_LABEL: Record<string, string> = {
+  todo: "À faire",
+  running: "En cours",
+  done: "Terminée",
+  failed: "Échouée",
+  cancelled: "Annulée",
+};
+const RISK_LABEL: Record<string, string> = { read: "Lecture", write: "Écriture", system: "Système", external: "Externe" };
+const RISK_TONE: Record<string, "neutral" | "attention" | "danger"> = { read: "neutral", write: "attention", system: "danger", external: "attention" };
+const RISK_HINT: Record<string, string> = {
+  read: "Lecture seule : peu risqué.",
+  write: "Écriture locale ou génération : des fichiers ou des crédits peuvent être modifiés.",
+  system: "Exécution système (shell, Python, Computer Use) : capacité sensible.",
+  external: "Action externe (publication, e-mail, web) : capacité sensible.",
+  "*": "Tous les outils : les achats et paiements demandent toujours votre accord.",
+};
+const DEFAULT_TOOLS = [
+  "*",
+  "library_publish",
+  "generate_image",
+  "generate_video",
+  "browser_open",
+  "browser_click",
+  "browser_type",
+  "email_send",
+  "run_shell",
+  "run_python",
+  "write_file",
+  "web_fetch",
+];
+
+function riskForTool(tool: string): string {
+  if (tool === "*") return "*";
+  if (["web_fetch", "web_search", "read_file", "list_files", "memory_search", "local_search", "places_search", "browser_read", "browser_snapshot", "browser_screenshot", "browser_tabs", "library_search", "media_job_status", "ocr_image", "voice_transcribe"].includes(tool)) return "read";
+  if (["run_shell", "run_python", "skill_create", "computer_screenshot", "computer_click", "computer_type_text", "computer_press_key", "computer_cursor_move"].includes(tool) || tool.startsWith("computer_") || tool.startsWith("skill_")) return "system";
+  if (["write_file", "delete_file", "create_document", "edit_image", "generate_image", "generate_video"].includes(tool) || tool.startsWith("browser_")) return "write";
+  return "external";
+}
 
 interface FormState {
   id?: string;
@@ -101,12 +165,243 @@ function GoalDialog({ open, initial, onClose, onSaved }: { open: boolean; initia
   );
 }
 
+interface DraftTask {
+  title: string;
+  prompt: string;
+  dependsOn: number[];
+}
+
+function PlanDialog({ open, goal, onClose, onSaved }: { open: boolean; goal: Goal | null; onClose: () => void; onSaved: () => void }) {
+  const [tasks, setTasks] = useState<DraftTask[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const src = Array.isArray(goal?.tasks) ? goal.tasks : [];
+    const index = new Map(src.map((task, i) => [task.id, i]));
+    setTasks(src.map((task, i) => ({
+      title: task.title,
+      prompt: task.prompt || "",
+      dependsOn: (task.dependsOn ?? []).map((id) => index.get(id)).filter((n): n is number => typeof n === "number" && n !== i),
+    })));
+    setError(null);
+  }, [open, goal]);
+
+  const addTask = () => setTasks((prev) => [...prev, { title: "", prompt: "", dependsOn: [] }]);
+  const removeTask = (i: number) => setTasks((prev) => prev
+    .filter((_, j) => j !== i)
+    .map((task) => ({ ...task, dependsOn: task.dependsOn.filter((n) => n !== i).map((n) => (n > i ? n - 1 : n)) })));
+  const updateTask = (i: number, patch: Partial<DraftTask>) => setTasks((prev) => prev.map((task, j) => (j === i ? { ...task, ...patch } : task)));
+  const toggleDep = (i: number, dep: number) => setTasks((prev) => prev.map((task, j) => {
+    if (j !== i) return task;
+    const has = task.dependsOn.includes(dep);
+    return { ...task, dependsOn: has ? task.dependsOn.filter((n) => n !== dep) : [...task.dependsOn, dep].sort((a, b) => a - b) };
+  }));
+
+  const save = async () => {
+    if (tasks.length === 0) {
+      setError(t("Ajoutez au moins une tâche."));
+      return;
+    }
+    if (tasks.some((task) => !task.title.trim())) {
+      setError(t("Chaque tâche doit avoir un titre."));
+      return;
+    }
+    if (!goal) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await call("goal.tasksSet", { id: goal.id, tasks: tasks.map((task) => ({ title: task.title.trim(), prompt: task.prompt.trim(), dependsOn: task.dependsOn })) });
+      pushToast({ tone: "ok", title: t("Plan de tâches enregistré") }, 2500);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={t("Plan de tâches")}
+      width={720}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy} data-autofocus>{t("Annuler")}</Button>
+          <Button variant="primary" loading={busy} onClick={() => void save()}>{t("Enregistrer le plan")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-ink-2">{t("Chaque tâche s'exécute dans l'ordre de ses dépendances. Les tâches sans dépendance commune peuvent être lancées indépendamment.")}</p>
+        {tasks.map((task, i) => (
+          <div key={i} className="rounded-[14px] border border-line bg-surface/70 p-3" data-testid={`plan-task-${i}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-ink-3">{t("Tâche {n}", { n: i + 1 })}</span>
+              <IconButton label={t("Supprimer la tâche")} size="sm" onClick={() => removeTask(i)} disabled={busy}><Trash2 className="size-4" /></IconButton>
+            </div>
+            <div className="mt-2 flex flex-col gap-2.5">
+              <Field label={t("Titre")} htmlFor={`plan-task-title-${i}`}>
+                <TextInput id={`plan-task-title-${i}`} value={task.title} onChange={(e) => updateTask(i, { title: e.target.value })} placeholder={t("Ex. Analyser les visuels existants")} />
+              </Field>
+              <Field label={t("Instructions pour l'agent")} htmlFor={`plan-task-prompt-${i}`}>
+                <textarea id={`plan-task-prompt-${i}`} rows={2} value={task.prompt} onChange={(e) => updateTask(i, { prompt: e.target.value })} placeholder={t("Décrivez précisément le résultat attendu pour cette tâche.")} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+              </Field>
+              {tasks.length > 1 && (
+                <div>
+                  <div className="text-xs font-medium text-ink-2">{t("Dépend de")}</div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {tasks.map((other, j) => j === i ? null : (
+                      <label key={j} className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-ink/5 px-2.5 py-1 text-xs text-ink">
+                        <input type="checkbox" checked={task.dependsOn.includes(j)} onChange={() => toggleDep(i, j)} disabled={busy} />
+                        #{j + 1} {other.title.trim() || t("Sans titre")}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+        <div>
+          <Button size="sm" icon={<Plus className="size-4" />} onClick={addTask} disabled={busy || tasks.length >= 50}>{t("Ajouter une tâche")}</Button>
+        </div>
+        {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+interface CapabilityForm {
+  label: string;
+  tool: string;
+  site: string;
+  maxUses: string;
+  ttlHours: string;
+}
+
+const EMPTY_CAP: CapabilityForm = { label: "", tool: "library_publish", site: "", maxUses: "5", ttlHours: "24" };
+
+function CapabilityDialog({ open, tools, onClose, onSaved }: { open: boolean; tools: string[]; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState<CapabilityForm>(EMPTY_CAP);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setForm(EMPTY_CAP);
+      setError(null);
+    }
+  }, [open]);
+
+  const options = Array.from(new Set([...DEFAULT_TOOLS, ...tools])).filter(Boolean);
+  const risk = riskForTool(form.tool);
+
+  const save = async () => {
+    if (!form.tool) {
+      setError(t("Choisissez un outil."));
+      return;
+    }
+    const maxUses = Number(form.maxUses);
+    if (!Number.isInteger(maxUses) || maxUses < 0) {
+      setError(t("Le quota doit être un entier positif ou nul (0 = illimité)."));
+      return;
+    }
+    const ttl = Number(form.ttlHours);
+    setBusy(true);
+    setError(null);
+    try {
+      await call("sentinel.create", {
+        label: form.label.trim(),
+        tool: form.tool,
+        site: form.site.trim(),
+        maxUses,
+        ttlHours: ttl > 0 ? ttl : null,
+      });
+      pushToast({ tone: "ok", title: t("Capacité Sentinel créée") }, 3000);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={t("Nouvelle capacité Sentinel")}
+      width={540}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Annuler")}</Button>
+          <Button variant="primary" loading={busy} onClick={() => void save()}>{t("Créer la capacité")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-ink-2">{t("Une capacité autorise l'agent à utiliser un outil soumis à approbation sans vous redemander, dans la limite du quota et de la durée choisis. Les achats et paiements demandent toujours votre accord.")}</p>
+        <Field label={t("Libellé")} htmlFor="cap-label" hint={t("Pour vous y retrouver dans la liste (facultatif).")}>
+          <TextInput id="cap-label" data-autofocus value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder={t("Ex. Publication Instagram Aube")} />
+        </Field>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label={t("Outil")} htmlFor="cap-tool">
+            <select id="cap-tool" value={form.tool} onChange={(e) => setForm({ ...form, tool: e.target.value })} className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 font-mono text-sm text-ink">
+              {options.map((name) => (
+                <option key={name} value={name}>{name === "*" ? t("Tous les outils") : name}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label={t("Site ou domaine")} htmlFor="cap-site" hint={t("Vide = tous les sites.")}>
+            <TextInput id="cap-site" value={form.site} onChange={(e) => setForm({ ...form, site: e.target.value })} placeholder="instagram.com" />
+          </Field>
+        </div>
+        <p className="rounded-[10px] bg-attention/10 px-3 py-2 text-sm text-ink-2" role="note">
+          <span className="font-medium text-ink">{t(RISK_LABEL[risk] ?? "Externe")} · </span>
+          {t(RISK_HINT[risk] ?? RISK_HINT.external)}
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={t("Quota d'utilisations")} htmlFor="cap-max" hint={t("0 = illimité (déconseillé).")} error={!Number.isInteger(Number(form.maxUses)) || Number(form.maxUses) < 0 ? t("Entier positif ou nul attendu.") : null}>
+            <TextInput id="cap-max" type="number" min={0} value={form.maxUses} onChange={(e) => setForm({ ...form, maxUses: e.target.value })} />
+          </Field>
+          <Field label={t("Validité")} htmlFor="cap-ttl">
+            <select id="cap-ttl" value={form.ttlHours} onChange={(e) => setForm({ ...form, ttlHours: e.target.value })} className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink">
+              <option value="1">{t("1 heure")}</option>
+              <option value="24">{t("24 heures")}</option>
+              <option value="168">{t("7 jours")}</option>
+              <option value="720">{t("30 jours")}</option>
+              <option value="0">{t("Sans expiration")}</option>
+            </select>
+          </Field>
+        </div>
+        {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
 export function Goals() {
   const [goals, setGoals] = useState<Goal[]>([]);
+  const [caps, setCaps] = useState<SentinelCapability[]>([]);
+  const [tools, setTools] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialog, setDialog] = useState<FormState | null>(null);
+  const [planEdit, setPlanEdit] = useState<Goal | null>(null);
+  const [capDialog, setCapDialog] = useState(false);
+  const [revokeCap, setRevokeCap] = useState<SentinelCapability | null>(null);
+  const [showInactiveCaps, setShowInactiveCaps] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
+  const [planBusy, setPlanBusy] = useState<string | null>(null);
+  const [orchestrationBusy, setOrchestrationBusy] = useState<string | null>(null);
+  const [taskBusy, setTaskBusy] = useState<string | null>(null);
+  const liveApproval = useUi((s) => s.approval);
 
   const refresh = useCallback(async () => {
     try {
@@ -114,9 +409,14 @@ export function Goals() {
       setGoals(r.items ?? []);
     } catch {
       setGoals([]);
-    } finally {
-      setLoading(false);
     }
+    try {
+      const r = await call<{ items: SentinelCapability[] }>("sentinel.list", {}, { quiet: true });
+      setCaps(r.items ?? []);
+    } catch {
+      setCaps([]);
+    }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -124,6 +424,29 @@ export function Goals() {
     const timer = setInterval(() => void refresh(), 15000);
     return () => clearInterval(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    void call<{ items: { name: string }[] }>("agent.tools", {}, { quiet: true })
+      .then((r) => setTools((r.items ?? []).map((item) => item.name)))
+      .catch(() => setTools([]));
+  }, []);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = onEntity((type) => {
+      if (type !== "goal.task" && type !== "capability") return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void refresh(), 250);
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (liveApproval) void refresh();
+  }, [liveApproval, refresh]);
 
   const edit = (g: Goal) => setDialog({
     id: g.id,
@@ -146,10 +469,90 @@ export function Goals() {
     }
   };
 
+  const planWithAi = async (g: Goal) => {
+    setPlanBusy(g.id);
+    try {
+      await call("goal.plan", { id: g.id });
+      pushToast({ tone: "ok", title: t("Plan de tâches généré") }, 3000);
+      await refresh();
+    } catch {
+      // toast already shown
+    } finally {
+      setPlanBusy(null);
+    }
+  };
+
+  const setOrchestration = async (g: Goal, orchestrating: boolean, autonomy: string) => {
+    setOrchestrationBusy(g.id);
+    try {
+      await call("goal.orchestrate", { id: g.id, orchestrating, autonomy });
+      if (orchestrating) {
+        pushToast({ tone: "ok", title: autonomy === "auto" ? t("Orchestration automatique activée") : t("Orchestration manuelle activée"), body: autonomy === "auto" ? t("Les tâches prêtes s'enchaînent en arrière-plan, dans la limite des approbations et des capacités Sentinel.") : t("Lancez les tâches prêtes une par une depuis le plan.") }, 4500);
+      }
+      await refresh();
+    } catch {
+      // toast already shown
+    } finally {
+      setOrchestrationBusy(null);
+    }
+  };
+
+  const runTask = async (task: GoalTask) => {
+    setTaskBusy(task.id);
+    try {
+      await call("goal.taskRun", { id: task.id });
+      pushToast({ tone: "ok", title: t("Tâche lancée") }, 2500);
+      await refresh();
+    } catch {
+      // toast already shown
+    } finally {
+      setTaskBusy(null);
+    }
+  };
+
+  const retryTask = async (task: GoalTask) => {
+    setTaskBusy(task.id);
+    try {
+      await call("goal.taskRetry", { id: task.id });
+      pushToast({ tone: "ok", title: t("Tâche réinitialisée") }, 2500);
+      await refresh();
+    } catch {
+      // toast already shown
+    } finally {
+      setTaskBusy(null);
+    }
+  };
+
+  const revokeCapability = async (cap: SentinelCapability) => {
+    try {
+      await call("sentinel.revoke", { id: cap.id });
+      pushToast({ tone: "ok", title: t("Capacité Sentinel révoquée") }, 3000);
+      await refresh();
+    } catch {
+      // toast already shown
+    }
+  };
+
   const remove = async (id: string) => {
     await call("goal.remove", { id }, { quiet: true }).catch(() => undefined);
     setDeleteId(null);
     void refresh();
+  };
+
+  const openSession = (sessionId: string | null | undefined) => {
+    if (!sessionId) return;
+    rememberAgentSession(sessionId);
+    navigate("/agent");
+  };
+
+  const activeCaps = caps.filter((c) => c.active);
+  const inactiveCaps = caps.filter((c) => !c.active);
+
+  const taskIcon = (status: string) => {
+    if (status === "done") return <CheckCircle2 className="size-4 text-ok" aria-hidden />;
+    if (status === "running") return <Clock3 className="size-4 text-accent-ink" aria-hidden />;
+    if (status === "failed" || status === "cancelled") return <XCircle className="size-4 text-danger-ink" aria-hidden />;
+    return <Circle className="size-4 text-ink-3" aria-hidden />;
   };
 
   return (
@@ -164,7 +567,7 @@ export function Goals() {
       >
         {t("Objectifs")}
       </SectionTitle>
-      <p className="mt-1 text-sm text-ink-2">{t("Suivez vos objectifs à long terme : l'agent peut les faire avancer, mettre à jour leur progression et vous suggérer la prochaine étape (heartbeat).")}</p>
+      <p className="mt-1 text-sm text-ink-2">{t("Décomposez vos objectifs à long terme en tâches orchestrées et donnez à l'agent des capacités Sentinel bornées (outil, site, quota, expiration) pour qu'il avance en votre absence.")}</p>
 
       <div className="scroll-area mt-4 min-h-0 flex-1 overflow-y-auto pb-5">
         {loading ? (
@@ -178,38 +581,222 @@ export function Goals() {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-            {goals.map((g) => (
-              <article key={g.id} className="glass-card flex flex-col rounded-lg p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <h2 className="text-md font-semibold text-ink">{g.title}</h2>
-                    {g.description && <p className="mt-1 whitespace-pre-wrap text-sm text-ink-2">{g.description}</p>}
+            {goals.map((g) => {
+              const tasks = Array.isArray(g.tasks) ? g.tasks : [];
+              const autonomy = g.autonomy === "auto" ? "auto" : "manual";
+              const orchestrating = !!g.orchestrating;
+              const runningTask = tasks.find((task) => task.status === "running");
+              const hasFailure = tasks.some((task) => task.status === "failed" || task.status === "cancelled");
+              const doneCount = tasks.filter((task) => task.status === "done").length;
+              const busyOrch = orchestrationBusy === g.id;
+              return (
+                <article key={g.id} className="glass-card flex flex-col rounded-lg p-5" data-testid={`goal-card-${g.id}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <h2 className="text-md font-semibold text-ink">{g.title}</h2>
+                      {g.description && <p className="mt-1 whitespace-pre-wrap text-sm text-ink-2">{g.description}</p>}
+                    </div>
+                    <Pill tone={STATUS_TONE[g.status] ?? "neutral"}>{t(STATUS_LABEL[g.status] ?? g.status)}</Pill>
                   </div>
-                  <Pill tone={STATUS_TONE[g.status] ?? "neutral"}>{t(STATUS_LABEL[g.status] ?? g.status)}</Pill>
-                </div>
-                <div className="mt-4">
-                  <div className="flex items-center justify-between text-xs text-ink-2"><span>{t("Progression")}</span><span className="font-medium text-ink">{g.progress} %</span></div>
-                  <div className="mt-1.5"><ProgressBar done={g.progress} total={100} label={t("Progression")} /></div>
-                </div>
-                {Array.isArray(g.milestones) && g.milestones.length > 0 && (
-                  <ul className="mt-3 flex flex-col gap-1 text-sm text-ink-2">
-                    {g.milestones.map((m, i) => (
-                      <li key={i} className="flex items-start gap-2"><span className="mt-1 size-1.5 shrink-0 rounded-full bg-ink-3" aria-hidden />{typeof m === "string" ? m : m.text}</li>
-                    ))}
-                  </ul>
-                )}
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <Button size="sm" icon={<Play className="size-3.5" />} loading={running === g.id} onClick={() => void runAgent(g)}>{t("Faire avancer par l'agent")}</Button>
-                  <Button size="sm" variant="ghost" icon={<Pencil className="size-3.5" />} onClick={() => edit(g)}>{t("Modifier")}</Button>
-                  <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteId(g.id)}><Trash2 className="size-4" /></IconButton>
-                </div>
-              </article>
-            ))}
+                  <div className="mt-4">
+                    <div className="flex items-center justify-between text-xs text-ink-2"><span>{t("Progression")}</span><span className="font-medium text-ink">{g.progress} %</span></div>
+                    <div className="mt-1.5"><ProgressBar done={g.progress} total={100} label={t("Progression")} /></div>
+                  </div>
+                  {Array.isArray(g.milestones) && g.milestones.length > 0 && (
+                    <ul className="mt-3 flex flex-col gap-1 text-sm text-ink-2">
+                      {g.milestones.map((m, i) => (
+                        <li key={i} className="flex items-start gap-2"><span className="mt-1 size-1.5 shrink-0 rounded-full bg-ink-3" aria-hidden />{typeof m === "string" ? m : m.text}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="mt-4 rounded-[12px] border border-line/70 bg-ink/[0.02] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-ink-3">
+                        <ListChecks className="size-3.5" aria-hidden />
+                        {t("Plan de tâches")}
+                        {tasks.length > 0 && <span className="font-normal normal-case">· {doneCount}/{tasks.length}</span>}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {tasks.length === 0 ? (
+                          <>
+                            <Button size="sm" variant="ghost" icon={<Sparkles className="size-3.5" />} loading={planBusy === g.id} onClick={() => void planWithAi(g)}>{t("Décomposer avec l'IA")}</Button>
+                            <Button size="sm" variant="ghost" icon={<ListChecks className="size-3.5" />} onClick={() => setPlanEdit(g)}>{t("Composer le plan")}</Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button size="sm" variant="ghost" icon={<Pencil className="size-3.5" />} disabled={!!runningTask} onClick={() => setPlanEdit(g)}>{t("Modifier le plan")}</Button>
+                            <Button size="sm" variant="ghost" icon={<Sparkles className="size-3.5" />} loading={planBusy === g.id} disabled={!!runningTask} onClick={() => void planWithAi(g)}>{t("Replanifier avec l'IA")}</Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {tasks.length > 0 && (
+                      <ol className="mt-2.5 flex flex-col gap-2">
+                        {tasks.map((task, i) => {
+                          const deps = (task.dependsOn ?? []).map((depId) => tasks.findIndex((x) => x.id === depId)).filter((n) => n >= 0);
+                          const depsDone = deps.every((n) => tasks[n]?.status === "done");
+                          const ready = task.status === "todo" && depsDone;
+                          return (
+                            <li key={task.id} data-testid={`goal-task-${task.id}`} className="rounded-[10px] border border-line/60 bg-surface/60 px-3 py-2">
+                              <div className="flex items-start gap-2">
+                                <span className="mt-0.5 shrink-0">{taskIcon(task.status)}</span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-sm font-medium text-ink">{task.title}</span>
+                                    <Pill tone={TASK_STATUS_TONE[task.status] ?? "neutral"}>{t(TASK_STATUS_LABEL[task.status] ?? task.status)}</Pill>
+                                    {deps.length > 0 && <span className="text-[11px] text-ink-3">{t("Dépend de {list}", { list: deps.map((n) => `#${n + 1}`).join(", ") })}</span>}
+                                  </div>
+                                  {task.error && <p className="mt-1 text-xs text-danger-ink" role="alert">{task.error}</p>}
+                                  {task.status === "done" && task.result && (
+                                    <details className="mt-1 text-xs text-ink-2">
+                                      <summary className="cursor-pointer select-none font-medium text-ink-2 hover:text-ink">{t("Résultat")}</summary>
+                                      <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-[8px] bg-ink/5 p-2">{task.result}</p>
+                                    </details>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                                  {ready && (
+                                    <Button size="sm" variant="ghost" icon={<Play className="size-3.5" />} loading={taskBusy === task.id} disabled={g.status !== "active" || !!runningTask} onClick={() => void runTask(task)}>{t("Lancer")}</Button>
+                                  )}
+                                  {(task.status === "failed" || task.status === "cancelled") && (
+                                    <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} loading={taskBusy === task.id} onClick={() => void retryTask(task)}>{t("Réessayer")}</Button>
+                                  )}
+                                  {task.status === "running" && task.sessionId && (
+                                    <Button size="sm" variant="ghost" onClick={() => openSession(task.sessionId)}>{t("Ouvrir")}</Button>
+                                  )}
+                                  {task.status === "done" && task.sessionId && (
+                                    <Button size="sm" variant="ghost" onClick={() => openSession(task.sessionId)}>{t("Voir le résultat")}</Button>
+                                  )}
+                                </div>
+                              </div>
+                              {i < tasks.length - 1 && <span className="sr-only">{t("Tâche {n}", { n: i + 1 })}</span>}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line/60 pt-3">
+                      <Segmented
+                        size="sm"
+                        label={t("Autonomie de l'orchestration")}
+                        value={autonomy}
+                        onChange={(v) => void setOrchestration(g, orchestrating, v)}
+                        options={[
+                          { value: "manual", label: t("Manuel"), disabled: tasks.length === 0 || busyOrch, hint: t("Vous lancez chaque tâche prête à la main.") },
+                          { value: "auto", label: t("Auto"), disabled: tasks.length === 0 || busyOrch, hint: t("Les tâches prêtes s'enchaînent automatiquement en arrière-plan.") },
+                        ]}
+                      />
+                      <Button
+                        size="sm"
+                        variant={orchestrating ? "secondary" : "primary"}
+                        icon={orchestrating ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+                        loading={busyOrch}
+                        disabled={g.status !== "active" || (tasks.length === 0 && !orchestrating)}
+                        onClick={() => void setOrchestration(g, !orchestrating, autonomy)}
+                      >
+                        {orchestrating ? t("Mettre en pause") : t("Orchestrer")}
+                      </Button>
+                      {orchestrating && (
+                        <Pill tone={autonomy === "auto" ? "ok" : "neutral"}>{autonomy === "auto" ? t("Orchestration auto") : t("Orchestration manuelle")}</Pill>
+                      )}
+                    </div>
+                    {orchestrating && (
+                      <p className="mt-2 text-xs text-ink-2">
+                        {autonomy === "auto"
+                          ? (hasFailure
+                            ? t("Orchestration en attente : une tâche a échoué. Réessayez-la pour reprendre l'enchaînement.")
+                            : t("Les tâches prêtes s'enchaînent en arrière-plan, dans la limite des approbations et des capacités Sentinel."))
+                          : t("Orchestration activée : lancez les tâches prêtes une par une depuis le plan.")}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <Button size="sm" icon={<Play className="size-3.5" />} loading={running === g.id} onClick={() => void runAgent(g)}>{t("Faire avancer par l'agent")}</Button>
+                    <Button size="sm" variant="ghost" icon={<Pencil className="size-3.5" />} onClick={() => edit(g)}>{t("Modifier")}</Button>
+                    <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteId(g.id)}><Trash2 className="size-4" /></IconButton>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
+
+        <section className="glass-card mt-6 rounded-lg p-5" aria-labelledby="sentinel-title">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 id="sentinel-title" className="flex items-center gap-2 text-md font-semibold text-ink">
+                <ShieldCheck className="size-4 text-accent-ink" aria-hidden />
+                {t("Capacités Sentinel")}
+              </h2>
+              <p className="mt-1 max-w-3xl text-sm text-ink-2">{t("Pré-autorisez un outil sensible pour l'agent autonome, avec un quota d'utilisations et une expiration. Les actions d'achat et de paiement demandent toujours votre accord.")}</p>
+            </div>
+            <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setCapDialog(true)}>{t("Nouvelle capacité")}</Button>
+          </div>
+
+          {caps.length === 0 ? (
+            <p className="mt-4 text-sm text-ink-2">{t("Aucune capacité Sentinel. Créez-en une pour laisser l'agent utiliser un outil soumis à approbation sans confirmation, dans une limite de quota et de durée.")}</p>
+          ) : (
+            <div className="mt-4 flex flex-col gap-2">
+              {activeCaps.length === 0 && <p className="text-sm text-ink-2">{t("Aucune capacité active.")}</p>}
+              {activeCaps.map((cap) => (
+                <div key={cap.id} data-testid={`sentinel-cap-${cap.id}`} className="flex flex-wrap items-start justify-between gap-3 rounded-[12px] border border-line/70 bg-surface/60 px-3.5 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-ink">{cap.label || cap.tool}</span>
+                      <code className="rounded bg-ink/5 px-1.5 py-0.5 font-mono text-xs text-ink-2">{cap.tool}</code>
+                      <Pill tone={RISK_TONE[cap.risk ?? ""] ?? "attention"}>{t(RISK_LABEL[cap.risk ?? ""] ?? "Externe")}</Pill>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-2">
+                      <span>{cap.site ? t("Site : {site}", { site: cap.site }) : t("Tous les sites")}</span>
+                      <span>{cap.maxUses === 0 ? t("{used} utilisation(s) · illimité", { used: cap.used }) : t("{used}/{max} utilisations", { used: cap.used, max: cap.maxUses })}</span>
+                      <span>{cap.expiresAt ? t("Expire le {date}", { date: formatDateTime(cap.expiresAt) }) : t("Sans expiration")}</span>
+                    </div>
+                  </div>
+                  <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => setRevokeCap(cap)}>{t("Révoquer")}</Button>
+                </div>
+              ))}
+              {inactiveCaps.length > 0 && (
+                <div className="mt-1">
+                  <button type="button" onClick={() => setShowInactiveCaps((v) => !v)} className="rounded-md text-sm font-medium text-ink-2 hover:text-ink" aria-expanded={showInactiveCaps}>
+                    {t("Capacités inactives ({count})", { count: inactiveCaps.length })}
+                  </button>
+                  {showInactiveCaps && (
+                    <div className="mt-2 flex flex-col gap-1.5">
+                      {inactiveCaps.slice(0, 10).map((cap) => (
+                        <div key={cap.id} className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-line/50 px-3 py-2 text-xs text-ink-3">
+                          <span><span className="font-medium text-ink-2">{cap.label || cap.tool}</span> · <code className="font-mono">{cap.tool}</code>{cap.site ? ` · ${cap.site}` : ""}</span>
+                          <span>{cap.revokedAt ? t("Révoquée") : t("Inactive")}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       </div>
 
       {dialog && <GoalDialog open initial={dialog} onClose={() => setDialog(null)} onSaved={() => void refresh()} />}
+      <PlanDialog open={!!planEdit} goal={planEdit} onClose={() => setPlanEdit(null)} onSaved={() => void refresh()} />
+      <CapabilityDialog open={capDialog} tools={tools} onClose={() => setCapDialog(false)} onSaved={() => void refresh()} />
+      <Confirm
+        open={!!revokeCap}
+        title={t("Révoquer cette capacité ?")}
+        body={revokeCap ? t("L'agent ne pourra plus utiliser « {label} » sans demander votre accord. Les actions déjà effectuées restent dans le journal d'audit.", { label: revokeCap.label || revokeCap.tool }) : undefined}
+        confirmLabel={t("Révoquer")}
+        danger
+        onCancel={() => setRevokeCap(null)}
+        onConfirm={() => {
+          const cap = revokeCap;
+          setRevokeCap(null);
+          if (cap) void revokeCapability(cap);
+        }}
+      />
       <Confirm
         open={!!deleteId}
         title={t("Supprimer cet objectif ?")}

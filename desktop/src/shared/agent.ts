@@ -145,6 +145,22 @@ export interface GoalMilestone {
   done?: boolean;
 }
 
+export interface GoalTask {
+  id: string;
+  goalId: string;
+  title: string;
+  prompt: string;
+  dependsOn: string[];
+  status: "todo" | "running" | "done" | "failed" | "cancelled" | string;
+  runId?: string | null;
+  sessionId?: string | null;
+  result?: string | null;
+  error?: string | null;
+  position: number;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 export interface Goal {
   id: string;
   title: string;
@@ -152,8 +168,27 @@ export interface Goal {
   status: "active" | "paused" | "done" | "archived" | string;
   progress: number;
   milestones: GoalMilestone[];
+  autonomy?: "manual" | "auto" | string;
+  orchestrating?: boolean;
+  tasks?: GoalTask[];
   createdAt?: number;
   updatedAt?: number;
+}
+
+export interface SentinelCapability {
+  id: string;
+  tool: string;
+  site: string;
+  label: string;
+  maxUses: number;
+  used: number;
+  remaining?: number | null;
+  expiresAt?: number | null;
+  revokedAt?: number | null;
+  createdAt: number;
+  active: boolean;
+  risk?: "read" | "write" | "system" | "external" | string;
+  sensitive?: boolean;
 }
 
 export interface Workflow {

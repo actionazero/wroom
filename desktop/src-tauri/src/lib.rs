@@ -25,6 +25,7 @@ mod rag;
 mod recovery;
 mod sandbox;
 mod secrets;
+mod sentinel;
 mod staff;
 mod store;
 mod stream;

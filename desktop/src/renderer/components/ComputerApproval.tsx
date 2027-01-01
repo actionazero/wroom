@@ -181,6 +181,9 @@ export function ComputerApprovalDialog() {
           {t(hint)}
         </p>
       )}
+      {isAgent && (
+        <p className="mt-2 text-xs text-ink-3">{t("Astuce : pour un usage autonome borné (quota + expiration), créez une capacité Sentinel dans Objectifs.")}</p>
+      )}
       {!isAgent && approval.tool !== "screenshot" && (
         <div className="mt-3 overflow-hidden rounded-[12px] border border-line bg-ink/5">
           {preview ? (
