@@ -363,9 +363,6 @@ pub fn transform_image(src: &Path, out: &Path, opts: &ImageEdit) -> Result<(), S
             img = img.resize_exact(nw, nh, image::imageops::FilterType::Lanczos3);
         }
     }
-    if let Some(parent) = out.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let fmt = opts
         .format
         .as_deref()
@@ -376,24 +373,43 @@ pub fn transform_image(src: &Path, out: &Path, opts: &ImageEdit) -> Result<(), S
                 .map(|s| s.to_ascii_lowercase())
         })
         .unwrap_or_else(|| "png".into());
-    match fmt.as_str() {
+    write_image_file(&img, out, &fmt, opts.quality)
+}
+
+fn write_image_file(
+    img: &image::DynamicImage,
+    out: &Path,
+    fmt: &str,
+    quality: Option<u8>,
+) -> Result<(), String> {
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match fmt.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => {
             let file = std::fs::File::create(out).map_err(|e| format!("Écriture image : {e}"))?;
             let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
                 std::io::BufWriter::new(file),
-                opts.quality.unwrap_or(90).clamp(10, 100),
+                quality.unwrap_or(90).clamp(10, 100),
             );
-            enc.encode_image(&img)
-                .map_err(|e| format!("Encodage JPEG : {e}"))?;
+            let rgb = img.to_rgb8();
+            enc.encode(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| format!("Encodage JPEG : {e}"))?;
         }
         "webp" => {
             let file = std::fs::File::create(out).map_err(|e| format!("Écriture image : {e}"))?;
+            let rgba = img.to_rgba8();
             let enc = image::codecs::webp::WebPEncoder::new_lossless(std::io::BufWriter::new(file));
             enc.encode(
-                img.as_bytes(),
-                img.width(),
-                img.height(),
-                img.color().into(),
+                rgba.as_raw(),
+                rgba.width(),
+                rgba.height(),
+                image::ExtendedColorType::Rgba8,
             )
             .map_err(|e| format!("Encodage WebP : {e}"))?;
         }
@@ -405,6 +421,304 @@ pub fn transform_image(src: &Path, out: &Path, opts: &ImageEdit) -> Result<(), S
         }
     }
     Ok(())
+}
+
+fn sharpen_rgba(src: &image::RgbaImage, amount: f32) -> image::RgbaImage {
+    let (w, h) = src.dimensions();
+    let mut out = src.clone();
+    if w < 3 || h < 3 || amount <= 0.0 {
+        return out;
+    }
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let p = src.get_pixel(x, y);
+            let left = src.get_pixel(x - 1, y);
+            let right = src.get_pixel(x + 1, y);
+            let up = src.get_pixel(x, y - 1);
+            let down = src.get_pixel(x, y + 1);
+            let mut np = *p;
+            for c in 0..3 {
+                let avg = (left[c] as f32 + right[c] as f32 + up[c] as f32 + down[c] as f32) / 4.0;
+                let v = p[c] as f32 + amount * (p[c] as f32 - avg);
+                np[c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+            out.put_pixel(x, y, np);
+        }
+    }
+    out
+}
+
+/// Local high-quality upscale (Lanczos3) with optional unsharp mask.
+#[derive(Clone, Debug)]
+pub struct UpscaleOptions {
+    pub factor: f32,
+    pub max_dimension: Option<u32>,
+    pub sharpen: bool,
+    pub format: Option<String>,
+    pub quality: Option<u8>,
+}
+
+pub fn upscale_image(src: &Path, out: &Path, opts: &UpscaleOptions) -> Result<(), String> {
+    use image::GenericImageView;
+    if !src.is_file() {
+        return Err("Image introuvable.".into());
+    }
+    let img = image::open(src).map_err(|e| format!("Lecture image impossible : {e}"))?;
+    let (iw, ih) = img.dimensions();
+    let factor = opts.factor.clamp(1.0, 8.0) as f64;
+    let max_dim = opts.max_dimension.unwrap_or(16384).clamp(64, 16384) as f64;
+    let mut scale = factor;
+    let longest = iw.max(ih) as f64;
+    if longest * scale > max_dim {
+        scale = max_dim / longest;
+    }
+    let nw = ((iw as f64 * scale).round() as u32).clamp(1, 16384);
+    let nh = ((ih as f64 * scale).round() as u32).clamp(1, 16384);
+    let mut img = if nw != iw || nh != ih {
+        img.resize_exact(nw, nh, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    if opts.sharpen {
+        let rgba = img.to_rgba8();
+        let sharp = sharpen_rgba(&rgba, 0.45);
+        img = image::DynamicImage::ImageRgba8(sharp);
+    }
+    let fmt = opts
+        .format
+        .as_deref()
+        .map(|s| s.to_ascii_lowercase())
+        .or_else(|| {
+            out.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "png".into());
+    write_image_file(&img, out, &fmt, opts.quality)
+}
+
+/// Local photo retouch: optional auto-levels then brightness/contrast/saturation/warmth/sharpen.
+#[derive(Clone, Debug, Default)]
+pub struct RetouchOptions {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub warmth: f32,
+    pub sharpen: f32,
+    pub auto: bool,
+    pub format: Option<String>,
+    pub quality: Option<u8>,
+}
+
+impl RetouchOptions {
+    pub fn is_identity(&self) -> bool {
+        !self.auto
+            && self.brightness.abs() < 0.01
+            && self.contrast.abs() < 0.01
+            && self.saturation.abs() < 0.01
+            && self.warmth.abs() < 0.01
+            && self.sharpen < 0.01
+    }
+}
+
+pub fn retouch_image(src: &Path, out: &Path, opts: &RetouchOptions) -> Result<(), String> {
+    if !src.is_file() {
+        return Err("Image introuvable.".into());
+    }
+    let img = image::open(src).map_err(|e| format!("Lecture image impossible : {e}"))?;
+    let mut rgba = img.to_rgba8();
+    let mut lo = [255u8; 3];
+    let mut hi = [0u8; 3];
+    if opts.auto {
+        for p in rgba.pixels() {
+            if p[3] == 0 {
+                continue;
+            }
+            for c in 0..3 {
+                lo[c] = lo[c].min(p[c]);
+                hi[c] = hi[c].max(p[c]);
+            }
+        }
+    }
+    let brightness = opts.brightness.clamp(-100.0, 100.0) / 100.0 * 64.0;
+    let contrast = opts.contrast.clamp(-100.0, 100.0) / 100.0;
+    let saturation = opts.saturation.clamp(-100.0, 100.0) / 100.0;
+    let warmth = opts.warmth.clamp(-100.0, 100.0) / 100.0 * 24.0;
+    let contrast_factor = (1.0 + contrast).clamp(0.0, 2.0);
+    for p in rgba.pixels_mut() {
+        if p[3] == 0 {
+            continue;
+        }
+        let mut rgb = [p[0] as f32, p[1] as f32, p[2] as f32];
+        if opts.auto {
+            for c in 0..3 {
+                if hi[c] > lo[c].saturating_add(4) {
+                    let range = (hi[c] - lo[c]) as f32;
+                    let v = ((rgb[c] - lo[c] as f32) / range * 255.0).clamp(0.0, 255.0);
+                    rgb[c] = v;
+                }
+            }
+        }
+        for v in &mut rgb {
+            *v += brightness;
+        }
+        rgb[0] += warmth;
+        rgb[2] -= warmth;
+        if saturation.abs() > 0.001 {
+            let luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+            let factor = 1.0 + saturation;
+            for v in &mut rgb {
+                *v = luma + (*v - luma) * factor;
+            }
+        }
+        if contrast.abs() > 0.001 {
+            for v in &mut rgb {
+                *v = (*v - 128.0) * contrast_factor + 128.0;
+            }
+        }
+        p[0] = rgb[0].round().clamp(0.0, 255.0) as u8;
+        p[1] = rgb[1].round().clamp(0.0, 255.0) as u8;
+        p[2] = rgb[2].round().clamp(0.0, 255.0) as u8;
+    }
+    let rgba = if opts.sharpen > 0.1 {
+        let amount = (opts.sharpen.clamp(0.0, 100.0) / 100.0 * 1.2).clamp(0.0, 1.5);
+        sharpen_rgba(&rgba, amount)
+    } else {
+        rgba
+    };
+    let fmt = opts
+        .format
+        .as_deref()
+        .map(|s| s.to_ascii_lowercase())
+        .or_else(|| {
+            out.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "png".into());
+    write_image_file(
+        &image::DynamicImage::ImageRgba8(rgba),
+        out,
+        &fmt,
+        opts.quality,
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SocialPreset {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn social_presets() -> Vec<SocialPreset> {
+    vec![
+        SocialPreset {
+            key: "instagram_post",
+            label: "Instagram Post 1:1",
+            width: 1080,
+            height: 1080,
+        },
+        SocialPreset {
+            key: "instagram_story",
+            label: "Instagram Story / Reels 9:16",
+            width: 1080,
+            height: 1920,
+        },
+        SocialPreset {
+            key: "tiktok",
+            label: "TikTok 9:16",
+            width: 1080,
+            height: 1920,
+        },
+        SocialPreset {
+            key: "youtube_thumb",
+            label: "YouTube Miniature 16:9",
+            width: 1280,
+            height: 720,
+        },
+        SocialPreset {
+            key: "youtube_video",
+            label: "YouTube Vidéo 16:9",
+            width: 1920,
+            height: 1080,
+        },
+        SocialPreset {
+            key: "x_post",
+            label: "X / Twitter 16:9",
+            width: 1600,
+            height: 900,
+        },
+        SocialPreset {
+            key: "facebook_post",
+            label: "Facebook Post 1.91:1",
+            width: 1200,
+            height: 630,
+        },
+        SocialPreset {
+            key: "linkedin_post",
+            label: "LinkedIn Post 1.91:1",
+            width: 1200,
+            height: 627,
+        },
+        SocialPreset {
+            key: "pinterest_pin",
+            label: "Pinterest 2:3",
+            width: 1000,
+            height: 1500,
+        },
+    ]
+}
+
+pub fn social_preset(key: &str) -> Option<SocialPreset> {
+    social_presets().into_iter().find(|p| p.key == key)
+}
+
+/// Center-crops to the preset aspect ratio then resizes exactly to the platform dimensions.
+pub fn apply_social_preset(
+    src: &Path,
+    out: &Path,
+    key: &str,
+    format: Option<&str>,
+    quality: Option<u8>,
+) -> Result<SocialPreset, String> {
+    use image::GenericImageView;
+    let preset =
+        social_preset(key).ok_or_else(|| format!("Format réseau social inconnu : {key}"))?;
+    if !src.is_file() {
+        return Err("Image introuvable.".into());
+    }
+    let img = image::open(src).map_err(|e| format!("Lecture image impossible : {e}"))?;
+    let (iw, ih) = img.dimensions();
+    if iw == 0 || ih == 0 {
+        return Err("Image vide.".into());
+    }
+    let target = preset.width as f64 / preset.height as f64;
+    let source = iw as f64 / ih as f64;
+    let (cw, ch) = if source > target {
+        (((ih as f64 * target).round() as u32).max(1), ih)
+    } else {
+        (iw, ((iw as f64 / target).round() as u32).max(1))
+    };
+    let x = (iw - cw) / 2;
+    let y = (ih - ch) / 2;
+    let cropped = img.crop_imm(x, y, cw, ch);
+    let resized = cropped.resize_exact(
+        preset.width,
+        preset.height,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let fmt = format
+        .map(|s| s.to_ascii_lowercase())
+        .or_else(|| {
+            out.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "jpeg".into());
+    write_image_file(&resized, out, &fmt, quality.or(Some(92)))?;
+    Ok(preset)
 }
 
 /// Composes a multi-segment timeline with ffmpeg: trims each clip, joins with transition(s) and
@@ -1636,6 +1950,68 @@ mod tests {
             .await
             .expect("rendu webm inversé");
         assert!(webm.is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn upscale_retouch_and_social_presets_transform_images() {
+        let base = std::env::temp_dir().join(format!(
+            "wroom-mediapro-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let src = base.join("src.png");
+        let img = image::RgbaImage::from_fn(40, 30, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 6) as u8, 100, 255])
+        });
+        img.save(&src).unwrap();
+
+        let up = base.join("up.png");
+        upscale_image(
+            &src,
+            &up,
+            &UpscaleOptions {
+                factor: 2.0,
+                max_dimension: Some(4096),
+                sharpen: true,
+                format: Some("png".into()),
+                quality: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(image::image_dimensions(&up).unwrap(), (80, 60));
+
+        let retouched = base.join("retouch.jpg");
+        retouch_image(
+            &src,
+            &retouched,
+            &RetouchOptions {
+                brightness: 25.0,
+                contrast: 10.0,
+                saturation: 15.0,
+                warmth: 12.0,
+                sharpen: 30.0,
+                auto: true,
+                format: Some("jpeg".into()),
+                quality: Some(88),
+            },
+        )
+        .unwrap();
+        assert_eq!(image::image_dimensions(&retouched).unwrap(), (40, 30));
+        let orig = image::open(&src).unwrap().to_rgba8();
+        let after = image::open(&retouched).unwrap().to_rgba8();
+        assert_ne!(orig.get_pixel(10, 10), after.get_pixel(10, 10));
+
+        assert!(RetouchOptions::default().is_identity());
+        assert!(social_preset("instagram_post").is_some());
+        assert!(social_preset("inconnu").is_none());
+        let story = base.join("story.jpg");
+        let preset =
+            apply_social_preset(&src, &story, "instagram_story", Some("jpeg"), None).unwrap();
+        assert_eq!((preset.width, preset.height), (1080, 1920));
+        assert_eq!(image::image_dimensions(&story).unwrap(), (1080, 1920));
+        let invalid = apply_social_preset(&src, &base.join("bad.jpg"), "nope", None, None);
+        assert!(invalid.is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

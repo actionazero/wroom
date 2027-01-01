@@ -836,6 +836,7 @@ pub fn build_snapshot(
         "update": crate::update::status_value(env!("CARGO_PKG_VERSION")),
         "busyConversations": Value::Object(busy),
         "employees": employees,
+        "characters": db.characters,
         "rev": db.rev
     })
 }

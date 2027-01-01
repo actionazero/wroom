@@ -740,6 +740,25 @@ pub struct ApiRequestRec {
     pub via: String,
 }
 
+/// Saved character profile for visual consistency across image/video generations (0.48).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterProfile {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub style: String,
+    #[serde(default)]
+    pub negative: String,
+    #[serde(default)]
+    pub reference_asset_id: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Db {
@@ -795,6 +814,8 @@ pub struct Db {
     pub providers: Vec<Provider>,
     #[serde(default)]
     pub providers_seeded: bool,
+    #[serde(default)]
+    pub characters: Vec<CharacterProfile>,
 }
 
 impl Db {

@@ -1,12 +1,13 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, Archive, ArrowRightToLine, AudioLines, Captions, ChevronLeft, ChevronRight, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Music, Play, Plus, RefreshCw, RotateCw, Scissors, Search, Share2, ShieldCheck, SlidersHorizontal, Tag, Trash2, Volume2, Wand2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRightToLine, AudioLines, Captions, ChevronLeft, ChevronRight, Clapperboard, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Maximize2, Music, Palette, Play, Plus, RefreshCw, RotateCw, Scissors, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Tag, Trash2, Volume2, Wand2, X } from "lucide-react";
 import type { SrtCue } from "@shared/srt";
 import { activeCueAt, formatSrtTime, makeCue, parseSrt, parseSrtTime, serializeSrt, splitCue } from "@shared/srt";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes, formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
-import type { Asset, Batch, JobKind, Page } from "@shared/types";
+import type { Asset, Batch, CharacterProfile, JobKind, Page } from "@shared/types";
+import { MOTION_PRESETS, SOCIAL_PRESETS, consistencySuffix, motionPreset, socialPreset, socialPromptSuffix } from "@shared/mediaPro";
 import { Confirm, Dialog, Menu, useLayer, useOverlayPresence } from "../components/Overlay";
 import { Button, Empty, IconButton, SectionTitle, SitePill, Spinner } from "../components/ui";
 import { act, call } from "../lib/api";
@@ -14,7 +15,8 @@ import { useDebounced, useFocusTrap, useHotkey, useWindowWidth } from "../lib/ho
 import { IS_WINDOWS } from "../lib/platform";
 import { navigate } from "../lib/router";
 import { onEntity, pushToast, setState, useUi } from "../lib/store";
-import { assetUrl, cx, thumbUrl } from "../lib/ui";
+import { assetUrl, cx, thumbUrl, uid } from "../lib/ui";
+import { focusComposer, setDraft, type RefView } from "../lib/composer";
 import { useAsReference } from "./JobCard";
 import { Lineage, openExtend } from "./Extend";
 import { PublishDialog } from "./PublishDialog";
@@ -113,6 +115,7 @@ export function Library() {
   const [batchHeight, setBatchHeight] = useState("");
   const [batchFormat, setBatchFormat] = useState("keep");
   const [batchQuality, setBatchQuality] = useState("90");
+  const [batchPreset, setBatchPreset] = useState("");
   const [busyBatch, setBusyBatch] = useState(false);
   const [videoBatchOpen, setVideoBatchOpen] = useState(false);
   const [videoBatchAction, setVideoBatchAction] = useState<"trim" | "extractAudio" | "subtitles">("trim");
@@ -290,6 +293,7 @@ export function Library() {
         height: batchHeight.trim() ? Number(batchHeight) : undefined,
         format: batchFormat === "keep" ? undefined : batchFormat,
         quality: Number(batchQuality) || 90,
+        preset: batchPreset || undefined,
       });
       setBatchOpen(false);
       setSelected(new Set());
@@ -697,6 +701,27 @@ export function Library() {
               </label>
               <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité (10–100)")}<input type="number" min={10} max={100} value={batchQuality} onChange={(e) => setBatchQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Menu
+                label={t("Format réseau social")}
+                width={270}
+                items={[
+                  { label: t("Aucun format"), checked: !batchPreset, onSelect: () => setBatchPreset("") },
+                  ...SOCIAL_PRESETS.map((p) => ({
+                    label: `${p.label} · ${p.width}×${p.height} (${p.aspect})`,
+                    checked: batchPreset === p.key,
+                    onSelect: () => setBatchPreset(p.key),
+                  })),
+                ]}
+                trigger={(p) => (
+                  <button type="button" {...p} className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink hover:bg-ink/5">
+                    <Palette className="size-3.5" aria-hidden />
+                    {batchPreset ? `${socialPreset(batchPreset)?.label ?? batchPreset} · ${socialPreset(batchPreset)?.aspect ?? ""}` : t("Aucun format")}
+                  </button>
+                )}
+              />
+              <span className="text-xs text-ink-3">{t("Un format réseau social recadre au centre puis redimensionne exactement (JPEG par défaut).")}</span>
+            </div>
             <p className="text-xs text-ink-3">{t("Laissez largeur et hauteur vides pour conserver les dimensions d'origine.")}</p>
           </div>
         </Dialog>
@@ -815,6 +840,26 @@ export function Lightbox() {
   const [redoStack, setRedoStack] = useState<TimelineSegment[][]>([]);
   const [keyframeAssets, setKeyframeAssets] = useState<Record<number, string>>({});
   const [imageEditOpen, setImageEditOpen] = useState(false);
+  const [imageEditTab, setImageEditTab] = useState<"transform" | "retouch" | "upscale" | "social">("transform");
+  const [retouchAuto, setRetouchAuto] = useState(false);
+  const [retouchBrightness, setRetouchBrightness] = useState("0");
+  const [retouchContrast, setRetouchContrast] = useState("0");
+  const [retouchSaturation, setRetouchSaturation] = useState("0");
+  const [retouchWarmth, setRetouchWarmth] = useState("0");
+  const [retouchSharpen, setRetouchSharpen] = useState("0");
+  const [upscaleFactor, setUpscaleFactor] = useState("2");
+  const [upscaleSharpen, setUpscaleSharpen] = useState(true);
+  const [socialPresetKey, setSocialPresetKey] = useState("instagram_post");
+  const [animateOpen, setAnimateOpen] = useState(false);
+  const [animPresetKey, setAnimPresetKey] = useState("zoomIn");
+  const [animPrompt, setAnimPrompt] = useState("");
+  const [animDuration, setAnimDuration] = useState("5");
+  const [animResolution, setAnimResolution] = useState("720p");
+  const [animAspect, setAnimAspect] = useState("16:9");
+  const [animSocial, setAnimSocial] = useState("");
+  const [animCharacterId, setAnimCharacterId] = useState("");
+  const [animCharacters, setAnimCharacters] = useState<CharacterProfile[]>([]);
+  const [animBusy, setAnimBusy] = useState(false);
   const [imgRotate, setImgRotate] = useState(0);
   const [imgFlipH, setImgFlipH] = useState(false);
   const [imgFlipV, setImgFlipV] = useState(false);
@@ -852,6 +897,15 @@ export function Lightbox() {
     if (!lb) return;
     void call<{ items: { id: string; name: string }[] }>("library.collections", {}, { quiet: true }).then((r) => setCollections(r.items ?? []), () => setCollections([]));
   }, [lb]);
+  useEffect(() => {
+    if (!animateOpen) return;
+    let live = true;
+    void call<{ items: CharacterProfile[] }>("character.list", {}, { quiet: true }).then(
+      (r) => { if (live) setAnimCharacters(r?.items ?? []); },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [animateOpen]);
   useEffect(() => {
     if (!timelineOpen) return;
     const path = parseAudioLines(audioPaths)[0]?.path ?? "";
@@ -907,6 +961,7 @@ export function Lightbox() {
     setProvOpen(false);
     setProv(null);
     setAudioOpen(false);
+    setAnimateOpen(false);
     setSubsOpen(false);
     setSubsResult(null);
     setSubsCues([]);
@@ -1249,6 +1304,7 @@ export function Lightbox() {
 
   const openImageEditor = () => {
     if (!asset) return;
+    setImageEditTab("transform");
     setImgRotate(0);
     setImgFlipH(false);
     setImgFlipV(false);
@@ -1257,33 +1313,166 @@ export function Lightbox() {
     setImgHeight("");
     setImgFormat(asset.mime === "image/png" ? "png" : asset.mime === "image/webp" ? "webp" : "jpeg");
     setImgQuality("90");
+    setRetouchAuto(false);
+    setRetouchBrightness("0");
+    setRetouchContrast("0");
+    setRetouchSaturation("0");
+    setRetouchWarmth("0");
+    setRetouchSharpen("0");
+    setUpscaleFactor("2");
+    setUpscaleSharpen(true);
+    setSocialPresetKey("instagram_post");
     setImageEditOpen(true);
+  };
+  const switchImageTab = (tab: "transform" | "retouch" | "upscale" | "social") => {
+    setImageEditTab(tab);
+    if (tab === "social") setImgFormat("jpeg");
   };
   const runImageEdit = async () => {
     if (!asset || busyImageEdit) return;
     setBusyImageEdit(true);
     try {
-      const crop = imgCrop.w > 0 && imgCrop.h > 0 && (imgCrop.x !== 0 || imgCrop.y !== 0 || imgCrop.w !== (asset.width || 0) || imgCrop.h !== (asset.height || 0))
-        ? { x: Math.max(0, imgCrop.x), y: Math.max(0, imgCrop.y), w: Math.max(1, imgCrop.w), h: Math.max(1, imgCrop.h) }
-        : undefined;
-      const r = await call<{ asset: Asset }>("image.edit", {
-        assetId: asset.id,
-        rotate: imgRotate,
-        flipH: imgFlipH,
-        flipV: imgFlipV,
-        crop,
-        width: imgWidth.trim() ? Number(imgWidth) : undefined,
-        height: imgHeight.trim() ? Number(imgHeight) : undefined,
-        format: imgFormat,
-        quality: Number(imgQuality) || 90,
-      });
+      let r: { asset: Asset };
+      if (imageEditTab === "retouch") {
+        r = await call<{ asset: Asset }>("image.retouch", {
+          assetId: asset.id,
+          auto: retouchAuto,
+          brightness: Number(retouchBrightness) || 0,
+          contrast: Number(retouchContrast) || 0,
+          saturation: Number(retouchSaturation) || 0,
+          warmth: Number(retouchWarmth) || 0,
+          sharpen: Number(retouchSharpen) || 0,
+          format: imgFormat,
+          quality: Number(imgQuality) || 90,
+        });
+        pushToast({ tone: "ok", title: t("Image retouchée") }, 3000);
+      } else if (imageEditTab === "upscale") {
+        r = await call<{ asset: Asset }>("image.upscale", {
+          assetId: asset.id,
+          factor: Number(upscaleFactor) || 2,
+          sharpen: upscaleSharpen,
+          format: imgFormat,
+          quality: Number(imgQuality) || 90,
+        });
+        pushToast({ tone: "ok", title: t("Image agrandie") }, 3000);
+      } else if (imageEditTab === "social") {
+        r = await call<{ asset: Asset }>("image.socialPreset", {
+          assetId: asset.id,
+          preset: socialPresetKey,
+          format: imgFormat,
+          quality: Number(imgQuality) || 90,
+        });
+        pushToast({ tone: "ok", title: t("Format réseau social appliqué") }, 3000);
+      } else {
+        const crop = imgCrop.w > 0 && imgCrop.h > 0 && (imgCrop.x !== 0 || imgCrop.y !== 0 || imgCrop.w !== (asset.width || 0) || imgCrop.h !== (asset.height || 0))
+          ? { x: Math.max(0, imgCrop.x), y: Math.max(0, imgCrop.y), w: Math.max(1, imgCrop.w), h: Math.max(1, imgCrop.h) }
+          : undefined;
+        r = await call<{ asset: Asset }>("image.edit", {
+          assetId: asset.id,
+          rotate: imgRotate,
+          flipH: imgFlipH,
+          flipV: imgFlipV,
+          crop,
+          width: imgWidth.trim() ? Number(imgWidth) : undefined,
+          height: imgHeight.trim() ? Number(imgHeight) : undefined,
+          format: imgFormat,
+          quality: Number(imgQuality) || 90,
+        });
+        pushToast({ tone: "ok", title: t("Image modifiée") }, 3000);
+      }
       setImageEditOpen(false);
       followDerived(r.asset);
-      pushToast({ tone: "ok", title: t("Image modifiée") }, 3000);
     } catch {
       /* toast */
     } finally {
       setBusyImageEdit(false);
+    }
+  };
+
+  const openAnimateDialog = () => {
+    setAnimPresetKey("zoomIn");
+    setAnimPrompt("");
+    setAnimDuration("5");
+    setAnimResolution("720p");
+    setAnimAspect("16:9");
+    setAnimSocial("");
+    setAnimCharacterId("");
+    setAnimateOpen(true);
+  };
+  const applyAnimSocial = (key: string) => {
+    setAnimSocial(key);
+    const p = socialPreset(key);
+    if (p?.videoAspect) setAnimAspect(p.videoAspect);
+    if (p?.videoResolution) setAnimResolution(p.videoResolution);
+    if (p?.videoDuration) setAnimDuration(String(p.videoDuration));
+  };
+  const animSelectedCharacter = animCharacters.find((c) => c.id === animCharacterId);
+  const animFinalPrompt = () => {
+    const base = animPrompt.trim() || motionPreset(animPresetKey)?.prompt || "";
+    return `${base}${consistencySuffix({
+      description: animSelectedCharacter?.description,
+      style: animSelectedCharacter?.style,
+      negative: animSelectedCharacter?.negative,
+    })}${socialPromptSuffix(socialPreset(animSocial))}`;
+  };
+  const launchAnimation = async () => {
+    if (!asset || animBusy) return;
+    setAnimBusy(true);
+    try {
+      const ref = await call<RefView>("reference.fromAsset", { assetId: asset.id });
+      if (!ref) return;
+      const ids = await call<string[]>("job.create", {
+        kind: "video",
+        mode: "reference",
+        prompt: animFinalPrompt(),
+        referenceIds: [ref.id],
+        accountPref: "auto",
+        repeat: 1,
+        clientRequestId: uid(),
+        site: "muse",
+        durationS: Number(animDuration) || 5,
+        resolution: animResolution,
+        aspectRatio: animAspect,
+      });
+      setAnimateOpen(false);
+      pushToast({ tone: "ok", title: t("Animation vidéo lancée"), body: Array.isArray(ids) && ids[0] ? ids[0] : undefined }, 4000);
+      close();
+      navigate("/studio");
+    } catch {
+      /* toast */
+    } finally {
+      setAnimBusy(false);
+    }
+  };
+  const openAnimationInStudio = async () => {
+    if (!asset || animBusy) return;
+    setAnimBusy(true);
+    try {
+      const ref = await call<RefView>("reference.fromAsset", { assetId: asset.id });
+      if (!ref) return;
+      setDraft({
+        references: [ref],
+        mode: "reference",
+        kind: "video",
+        site: "muse",
+        referenceMedia: "image",
+        prompt: animFinalPrompt(),
+        videoDuration: Number(animDuration) || 5,
+        videoResolution: animResolution,
+        videoAspect: animAspect,
+        character: animSelectedCharacter?.description ?? "",
+        style: animSelectedCharacter?.style ?? "",
+        negative: animSelectedCharacter?.negative ?? "",
+        characterId: animSelectedCharacter?.id ?? "",
+      });
+      setAnimateOpen(false);
+      close();
+      navigate("/studio");
+      focusComposer();
+    } catch {
+      /* toast */
+    } finally {
+      setAnimBusy(false);
     }
   };
   const openAudioEditor = () => {
@@ -1683,13 +1872,10 @@ export function Lightbox() {
                   </Button>
                   <Button
                     variant="primary"
-                    icon={<Film className="size-4" />}
-                    onClick={() => {
-                      close();
-                      void useAsReference(asset, "video");
-                    }}
+                    icon={<Clapperboard className="size-4" />}
+                    onClick={() => openAnimateDialog()}
                   >
-                    {t("Tạo video từ ảnh này")}
+                    {t("Animer en vidéo")}
                   </Button>
                 </>
               )}
@@ -1730,12 +1916,86 @@ export function Lightbox() {
           </div>
         </Dialog>
       )}
+      {animateOpen && asset && (
+        <Dialog
+          open
+          onClose={() => !animBusy && setAnimateOpen(false)}
+          title={t("Animer en vidéo")}
+          width={660}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setAnimateOpen(false)} disabled={animBusy}>{t("Annuler")}</Button>
+              <Button variant="secondary" loading={animBusy} onClick={() => void openAnimationInStudio()}>{t("Ouvrir dans le Studio")}</Button>
+              <Button variant="primary" icon={<Clapperboard className="size-4" />} loading={animBusy} onClick={() => void launchAnimation()}>{t("Lancer l'animation")}</Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="flex items-center gap-3 rounded-[12px] border border-line/60 bg-ink/5 p-2">
+              <img src={assetUrl(asset.id)} alt={t("Image à animer")} className="size-16 rounded-[10px] object-cover" />
+              <div className="min-w-0 text-xs text-ink-2">
+                <div className="font-medium text-ink">{t("Animation image → vidéo")}</div>
+                <p>{t("Choisissez un mouvement, la durée et le format ; l'image sert de première image de référence.")}</p>
+              </div>
+            </div>
+            <div>
+              <div className="mb-1 text-xs font-medium text-ink-2">{t("Mouvement")}</div>
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {MOTION_PRESETS.map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    aria-pressed={animPresetKey === m.key}
+                    onClick={() => setAnimPresetKey(m.key)}
+                    className={cx("rounded-[10px] border px-2.5 py-2 text-left text-xs font-medium", animPresetKey === m.key ? "border-transparent bg-ink text-on-ink" : "border-line/60 bg-surface/60 text-ink hover:bg-ink/5")}
+                  >
+                    {t(m.label)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Mouvement personnalisé (optionnel)")}
+              <textarea value={animPrompt} onChange={(e) => setAnimPrompt(e.target.value)} rows={2} placeholder={motionPreset(animPresetKey)?.prompt ?? ""} className="rounded-[10px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink" />
+            </label>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Durée")}
+                <select aria-label={t("Durée")} value={animDuration} onChange={(e) => setAnimDuration(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  {[4, 5, 6, 8, 10, 15, 20, 30].map((n) => <option key={n} value={String(n)}>{n} s</option>)}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Résolution")}
+                <select aria-label={t("Résolution")} value={animResolution} onChange={(e) => setAnimResolution(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  {["480p", "720p", "1080p"].map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
+                <select aria-label={t("Format vidéo")} value={animAspect} onChange={(e) => setAnimAspect(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  {["16:9", "9:16", "1:1"].map((a) => <option key={a} value={a}>{a}</option>)}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2 sm:col-span-2">{t("Format réseau social")}
+                <select aria-label={t("Format réseau social vidéo")} value={animSocial} onChange={(e) => applyAnimSocial(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="">{t("Aucun format réseau")}</option>
+                  {SOCIAL_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label} · {p.width}×{p.height} ({p.aspect})</option>)}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Personnage cohérent")}
+                <select aria-label={t("Personnage cohérent")} value={animCharacterId} onChange={(e) => setAnimCharacterId(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="">{t("Aucun personnage")}</option>
+                  {animCharacters.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </label>
+            </div>
+            <p className="text-xs text-ink-3">{t("Le prompt final combine le mouvement choisi, le personnage cohérent et le format réseau social.")}</p>
+          </div>
+        </Dialog>
+      )}
       {imageEditOpen && asset && (
         <Dialog
           open
           onClose={() => setImageEditOpen(false)}
           title={t("Éditer l'image")}
-          width={620}
+          width={640}
           footer={<><Button variant="ghost" onClick={() => setImageEditOpen(false)} disabled={busyImageEdit}>{t("Annuler")}</Button><Button variant="primary" loading={busyImageEdit} onClick={() => void runImageEdit()}>{t("Appliquer")}</Button></>}
         >
           <div className="flex flex-col gap-3 text-sm">
@@ -1745,10 +2005,15 @@ export function Lightbox() {
                   src={assetUrl(asset.id)}
                   alt={t("Aperçu avant application")}
                   draggable={false}
-                  style={{ transform: `rotate(${imgRotate}deg) scaleX(${imgFlipH ? -1 : 1}) scaleY(${imgFlipV ? -1 : 1})` }}
+                  style={{
+                    transform: `rotate(${imageEditTab === "transform" ? imgRotate : 0}deg) scaleX(${imageEditTab === "transform" && imgFlipH ? -1 : 1}) scaleY(${imageEditTab === "transform" && imgFlipV ? -1 : 1})`,
+                    filter: imageEditTab === "retouch"
+                      ? `brightness(${Math.max(0, 1 + (Number(retouchBrightness) || 0) / 100)}) contrast(${Math.max(0, 1 + (Number(retouchContrast) || 0) / 100)}) saturate(${Math.max(0, 1 + (Number(retouchSaturation) || 0) / 100)})`
+                      : undefined,
+                  }}
                   className="block max-h-64 max-w-full rounded-[10px] object-contain transition-transform"
                 />
-                {cropInteractive && (() => {
+                {imageEditTab === "transform" && cropInteractive && (() => {
                   const d = cropDisplay();
                   const handle = "absolute size-3.5 rounded-full border-2 border-white bg-accent shadow";
                   return (
@@ -1771,36 +2036,141 @@ export function Lightbox() {
                 })()}
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />} onClick={() => setImgRotate((r) => (r + 90) % 360)}>{t("Pivoter 90°")}</Button>
-              <Button size="sm" variant={imgFlipH ? "primary" : "ghost"} icon={<FlipHorizontal className="size-3.5" />} onClick={() => setImgFlipH((v) => !v)}>{t("Miroir horizontal")}</Button>
-              <Button size="sm" variant={imgFlipV ? "primary" : "ghost"} icon={<FlipVertical className="size-3.5" />} onClick={() => setImgFlipV((v) => !v)}>{t("Miroir vertical")}</Button>
-              <span className="ml-1 text-xs text-ink-3">{t("Ratios :")}</span>
-              {([["Libre", 0], ["1:1", 1], ["16:9", 16 / 9], ["9:16", 9 / 16], ["4:3", 4 / 3]] as const).map(([label, ratio]) => (
-                <Button key={label} size="sm" variant="ghost" onClick={() => applyCropRatio(ratio)}>{label}</Button>
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Outils de retouche d'image")}>
+              {([
+                ["transform", t("Transformer")],
+                ["retouch", t("Retouche")],
+                ["upscale", t("Upscale")],
+                ["social", t("Réseaux sociaux")],
+              ] as const).map(([tab, label]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  aria-pressed={imageEditTab === tab}
+                  onClick={() => switchImageTab(tab)}
+                  className={cx("inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium", imageEditTab === tab ? "bg-ink text-on-ink" : "bg-ink/5 text-ink hover:bg-ink/8")}
+                >
+                  {label}
+                </button>
               ))}
             </div>
-            <p className="text-xs text-ink-3">
-              {cropInteractive
-                ? t("Faites glisser la zone de recadrage ou ses coins directement sur l'aperçu ; les champs ci-dessous restent synchronisés.")
-                : t("Rotation 90°/270° : le recadrage visuel est désactivé, ajustez X/Y/Largeur/Hauteur ci-dessous.")}
-            </p>
-            <div className="grid grid-cols-4 gap-2">
-              <label className="flex flex-col gap-1 text-xs text-ink-2">X<input type="number" min={0} value={imgCrop.x} onChange={(e) => setImgCrop({ ...imgCrop, x: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-              <label className="flex flex-col gap-1 text-xs text-ink-2">Y<input type="number" min={0} value={imgCrop.y} onChange={(e) => setImgCrop({ ...imgCrop, y: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Largeur")}<input type="number" min={0} value={imgCrop.w} onChange={(e) => setImgCrop({ ...imgCrop, w: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Hauteur")}<input type="number" min={0} value={imgCrop.h} onChange={(e) => setImgCrop({ ...imgCrop, h: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-            </div>
-            <div className="grid grid-cols-4 gap-2">
-              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Largeur max")}<input type="number" min={1} max={16384} value={imgWidth} onChange={(e) => setImgWidth(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Hauteur max")}<input type="number" min={1} max={16384} value={imgHeight} onChange={(e) => setImgHeight(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
-                <select value={imgFormat} onChange={(e) => setImgFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
-                  <option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité")}<input type="number" min={10} max={100} value={imgQuality} onChange={(e) => setImgQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
-            </div>
+            {imageEditTab === "transform" && (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="secondary" icon={<RotateCw className="size-3.5" />} onClick={() => setImgRotate((r) => (r + 90) % 360)}>{t("Pivoter 90°")}</Button>
+                  <Button size="sm" variant={imgFlipH ? "primary" : "ghost"} icon={<FlipHorizontal className="size-3.5" />} onClick={() => setImgFlipH((v) => !v)}>{t("Miroir horizontal")}</Button>
+                  <Button size="sm" variant={imgFlipV ? "primary" : "ghost"} icon={<FlipVertical className="size-3.5" />} onClick={() => setImgFlipV((v) => !v)}>{t("Miroir vertical")}</Button>
+                  <span className="ml-1 text-xs text-ink-3">{t("Ratios :")}</span>
+                  {([["Libre", 0], ["1:1", 1], ["16:9", 16 / 9], ["9:16", 9 / 16], ["4:3", 4 / 3]] as const).map(([label, ratio]) => (
+                    <Button key={label} size="sm" variant="ghost" onClick={() => applyCropRatio(ratio)}>{label}</Button>
+                  ))}
+                </div>
+                <p className="text-xs text-ink-3">
+                  {cropInteractive
+                    ? t("Faites glisser la zone de recadrage ou ses coins directement sur l'aperçu ; les champs ci-dessous restent synchronisés.")
+                    : t("Rotation 90°/270° : le recadrage visuel est désactivé, ajustez X/Y/Largeur/Hauteur ci-dessous.")}
+                </p>
+                <div className="grid grid-cols-4 gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">X<input type="number" min={0} value={imgCrop.x} onChange={(e) => setImgCrop({ ...imgCrop, x: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">Y<input type="number" min={0} value={imgCrop.y} onChange={(e) => setImgCrop({ ...imgCrop, y: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Largeur")}<input type="number" min={0} value={imgCrop.w} onChange={(e) => setImgCrop({ ...imgCrop, w: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Hauteur")}<input type="number" min={0} value={imgCrop.h} onChange={(e) => setImgCrop({ ...imgCrop, h: Number(e.target.value) })} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Largeur max")}<input type="number" min={1} max={16384} value={imgWidth} onChange={(e) => setImgWidth(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Hauteur max")}<input type="number" min={1} max={16384} value={imgHeight} onChange={(e) => setImgHeight(e.target.value)} placeholder="auto" className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
+                    <select value={imgFormat} onChange={(e) => setImgFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                      <option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité")}<input type="number" min={10} max={100} value={imgQuality} onChange={(e) => setImgQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                </div>
+              </>
+            )}
+            {imageEditTab === "retouch" && (
+              <>
+                <label className="flex items-center gap-2 text-xs text-ink-2">
+                  <input type="checkbox" checked={retouchAuto} onChange={(e) => setRetouchAuto(e.target.checked)} />
+                  {t("Retouche automatique (auto-niveaux)")}
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {([
+                    ["Luminosité", "retouch-brightness", retouchBrightness, setRetouchBrightness, -100, 100],
+                    ["Contraste", "retouch-contrast", retouchContrast, setRetouchContrast, -100, 100],
+                    ["Saturation", "retouch-saturation", retouchSaturation, setRetouchSaturation, -100, 100],
+                    ["Chaleur", "retouch-warmth", retouchWarmth, setRetouchWarmth, -100, 100],
+                    ["Netteté", "retouch-sharpen", retouchSharpen, setRetouchSharpen, 0, 100],
+                  ] as const).map(([label, id, value, setter, min, max]) => (
+                    <label key={id} htmlFor={id} className="flex flex-col gap-1 text-xs text-ink-2">
+                      <span className="flex items-center justify-between gap-2"><span>{t(label)}</span><span className="tabular-nums text-ink-3">{value}</span></span>
+                      <input id={id} type="range" min={min} max={max} step={5} value={value} onChange={(e) => setter(e.target.value)} />
+                    </label>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
+                    <select aria-label={t("Format")} value={imgFormat} onChange={(e) => setImgFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                      <option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité")}<input type="number" min={10} max={100} value={imgQuality} onChange={(e) => setImgQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                </div>
+              </>
+            )}
+            {imageEditTab === "upscale" && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Facteur d'agrandissement")}
+                    <select aria-label={t("Facteur d'agrandissement")} value={upscaleFactor} onChange={(e) => setUpscaleFactor(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                      <option value="2">×2 ({asset.width * 2}×{asset.height * 2})</option>
+                      <option value="3">×3 ({asset.width * 3}×{asset.height * 3})</option>
+                      <option value="4">×4 ({asset.width * 4}×{asset.height * 4})</option>
+                    </select>
+                  </label>
+                  <label className="flex items-end gap-2 pb-2 text-xs text-ink-2">
+                    <input type="checkbox" checked={upscaleSharpen} onChange={(e) => setUpscaleSharpen(e.target.checked)} />
+                    {t("Renforcer la netteté (masque flou)")}
+                  </label>
+                </div>
+                <p className="text-xs text-ink-3">{t("Upscale local haute qualité (Lanczos3), limité à 16384 px sur le plus grand côté ; l'original n'est jamais modifié.")}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
+                    <select aria-label={t("Format")} value={imgFormat} onChange={(e) => setImgFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                      <option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité")}<input type="number" min={10} max={100} value={imgQuality} onChange={(e) => setImgQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                </div>
+              </>
+            )}
+            {imageEditTab === "social" && (
+              <>
+                <p className="text-xs text-ink-3">{t("Recadrage centré au ratio du réseau puis redimensionnement exact aux dimensions du preset.")}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {SOCIAL_PRESETS.map((p) => (
+                    <button
+                      key={p.key}
+                      type="button"
+                      aria-pressed={socialPresetKey === p.key}
+                      onClick={() => setSocialPresetKey(p.key)}
+                      className={cx("flex flex-col items-start gap-0.5 rounded-[10px] border px-3 py-2 text-left text-xs", socialPresetKey === p.key ? "border-transparent bg-ink text-on-ink" : "border-line/60 bg-surface/60 text-ink hover:bg-ink/5")}
+                    >
+                      <span className="font-medium">{p.label}</span>
+                      <span className={socialPresetKey === p.key ? "text-on-ink/70" : "text-ink-3"}>{p.width}×{p.height} · {p.aspect}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Format")}
+                    <select aria-label={t("Format")} value={imgFormat} onChange={(e) => setImgFormat(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                      <option value="jpeg">JPEG</option><option value="png">PNG</option><option value="webp">WebP</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Qualité")}<input type="number" min={10} max={100} value={imgQuality} onChange={(e) => setImgQuality(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink" /></label>
+                </div>
+              </>
+            )}
           </div>
         </Dialog>
       )}

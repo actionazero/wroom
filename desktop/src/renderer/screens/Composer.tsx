@@ -1,20 +1,21 @@
-import { ArrowUp, Bot, Clapperboard, Clock, Columns2, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Paperclip, RectangleHorizontal, Sparkles, Users, Video, Wand2, X } from "lucide-react";
+import { ArrowUp, Bot, Clapperboard, Clock, Columns2, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Palette, Paperclip, RectangleHorizontal, Save, Sparkles, Trash2, Users, Video, Wand2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasWorkingAccount } from "@shared/capabilities";
 import { CHAT_ATTACH_FILE_MAX, CHAT_ATTACH_MAX, CHAT_ATTACH_TOTAL_MAX, CHAT_PROMPT_MAX, validateChatPrompt } from "@shared/chat";
 import { PROMPT_COUNTER_FROM, PROMPT_MAX, REF_MAX_PER_JOB, REF_SOFT_MAX, REPEAT_MAX } from "@shared/constants";
 import { SHARED_CONTEXT_NOTE } from "@shared/execution";
+import { SOCIAL_PRESETS, socialPreset, socialPromptSuffix, consistencySuffix as buildConsistencySuffix } from "@shared/mediaPro";
 import { formatBytes, formatNumber } from "@shared/format";
 import { acceptsWork } from "@shared/accountMachine";
 import { capKey } from "@shared/scheduler";
-import type { CapabilityKey, JobKind, JobMode, Site } from "@shared/types";
+import type { CapabilityKey, CharacterProfile, JobKind, JobMode, Site } from "@shared/types";
 import { validatePrompt } from "@shared/validate";
 import { Avatar } from "../components/Avatar";
 import { ModelSearchSelect } from "../components/ModelSearch";
 import { Dialog, Menu } from "../components/Overlay";
 import { Button, IconButton, Pill } from "../components/ui";
 import { call } from "../lib/api";
-import { getDraft, setDraft, useDraft, type RefView } from "../lib/composer";
+import { getDraft, setDraft, useDraft, type Draft, type RefView } from "../lib/composer";
 import { sendAgentPrompt } from "../lib/agentBridge";
 import { navigate } from "../lib/router";
 import { pushToast, setState, useUi } from "../lib/store";
@@ -162,6 +163,16 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [sending, setSending] = useState(false);
   const [lastSent, setLastSent] = useState<string | null>(null);
   const [showConsistency, setShowConsistency] = useState(false);
+  const [characters, setCharacters] = useState<CharacterProfile[]>([]);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState("");
+  const [profileName, setProfileName] = useState("");
+  const [profileDescription, setProfileDescription] = useState("");
+  const [profileStyle, setProfileStyle] = useState("");
+  const [profileNegative, setProfileNegative] = useState("");
+  const [profileRef, setProfileRef] = useState("");
+  const [profileAssets, setProfileAssets] = useState<{ id: string; prompt: string }[]>([]);
   const [chatModelChoice, setChatModelChoice] = useState(() => {
     try {
       return localStorage.getItem("wroom.chatModel") || "";
@@ -202,6 +213,24 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const fileInput = useRef<HTMLInputElement | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   const attach = useAttach();
+  const snapCharacters = useUi((s) => s.snap?.characters);
+  useEffect(() => {
+    let live = true;
+    void call<{ items: CharacterProfile[] }>("character.list", {}, { quiet: true }).then(
+      (r) => { if (live) setCharacters(r?.items ?? []); },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [snapCharacters]);
+  useEffect(() => {
+    if (!profileOpen) return;
+    let live = true;
+    void call<{ items: { id: string; prompt: string; missing?: boolean }[] }>("library.query", { kind: "image", limit: 30 }, { quiet: true }).then(
+      (r) => { if (live) setProfileAssets((r?.items ?? []).filter((a) => !a.missing).map((a) => ({ id: a.id, prompt: a.prompt }))); },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [profileOpen]);
   const auto = !!d.autoMode;
   const chat = !auto && d.kind === "chat";
   const agent = !auto && d.kind === "agent";
@@ -344,11 +373,80 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     return null;
   }, [d.prompt, d.mode, d.references, supported, check, site, editVideo, chat, agent, auto]);
 
-  const consistencySuffix = (): string => {
-    const parts: string[] = [];
-    if (d.character.trim()) parts.push(`Personnage cohérent : ${d.character.trim()}`);
-    if (d.style.trim()) parts.push(`Style cohérent : ${d.style.trim()}`);
-    return parts.length ? `\n\n${parts.join(". ")}.` : "";
+  const consistencySuffix = (): string => buildConsistencySuffix({ description: d.character, style: d.style, negative: d.negative });
+  const activeSocial = socialPreset(d.socialPreset);
+  const mediaSuffix = (): string => consistencySuffix() + (d.kind === "image" || d.kind === "video" || d.autoMode ? socialPromptSuffix(activeSocial) : "");
+  const applySocialPreset = (key: string) => {
+    const p = socialPreset(key);
+    const patch: Partial<Draft> = { socialPreset: key };
+    if (p && d.kind === "video") {
+      if (p.videoAspect) patch.videoAspect = p.videoAspect;
+      if (p.videoResolution) patch.videoResolution = p.videoResolution;
+      if (p.videoDuration) patch.videoDuration = p.videoDuration;
+    }
+    setDraft(patch);
+  };
+  const openProfileDialog = (profile?: CharacterProfile) => {
+    setEditingProfileId(profile?.id ?? "");
+    setProfileName(profile?.name ?? "");
+    setProfileDescription(profile?.description ?? d.character ?? "");
+    setProfileStyle(profile?.style ?? d.style ?? "");
+    setProfileNegative(profile?.negative ?? d.negative ?? "");
+    setProfileRef(profile?.referenceAssetId ?? "");
+    setProfileOpen(true);
+  };
+  const applyCharacterProfile = async (id: string) => {
+    if (!id) {
+      setDraft({ characterId: "", character: "", style: "", negative: "" });
+      return;
+    }
+    const profile = characters.find((c) => c.id === id);
+    if (!profile) return;
+    setDraft({ characterId: profile.id, character: profile.description, style: profile.style, negative: profile.negative });
+    if (profile.referenceAssetId) {
+      const ref = await call<RefView>("reference.fromAsset", { assetId: profile.referenceAssetId }, { quiet: true }).catch(() => null);
+      if (ref) setDraft({ references: [ref], mode: "reference", referenceMedia: "image" });
+    }
+    pushToast({ tone: "ok", title: t("Personnage appliqué : {name}", { name: profile.name }) }, 2500);
+  };
+  const saveCharacterProfile = async () => {
+    if (profileBusy) return;
+    setProfileBusy(true);
+    try {
+      const r = await call<{ character?: CharacterProfile; items?: CharacterProfile[] }>("character.save", {
+        id: editingProfileId || undefined,
+        name: profileName.trim(),
+        description: profileDescription.trim(),
+        style: profileStyle.trim(),
+        negative: profileNegative.trim(),
+        referenceAssetId: profileRef || undefined,
+      });
+      setCharacters(r?.items ?? []);
+      if (r?.character) {
+        setDraft({
+          characterId: r.character.id,
+          character: r.character.description,
+          style: r.character.style,
+          negative: r.character.negative,
+        });
+      }
+      setProfileOpen(false);
+      pushToast({ tone: "ok", title: t("Profil personnage enregistré") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+  const deleteCharacterProfile = async (id: string) => {
+    try {
+      const r = await call<{ items?: CharacterProfile[] }>("character.delete", { id });
+      setCharacters(r?.items ?? []);
+      if (d.characterId === id) setDraft({ characterId: "", character: "", style: "", negative: "" });
+      pushToast({ tone: "ok", title: t("Profil personnage supprimé") }, 2500);
+    } catch {
+      /* toast */
+    }
   };
   useEffect(() => {
     if (!storyJobs.length) return;
@@ -458,7 +556,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (!storyIdea.trim() || storyBusy) return;
     setStoryBusy(true);
     try {
-      const r = await call<{ scenes: { index: number; title: string; prompt: string; durationS?: number; transition?: string }[]; summary?: string }>("media.storyboard", { prompt: storyIdea.trim() + consistencySuffix(), scenes: storyScenes, kind: "video", useModel: storyUseModel });
+      const r = await call<{ scenes: { index: number; title: string; prompt: string; durationS?: number; transition?: string }[]; summary?: string }>("media.storyboard", { prompt: storyIdea.trim() + mediaSuffix(), scenes: storyScenes, kind: "video", useModel: storyUseModel });
       setStoryPlan({
         ...r,
         scenes: (r.scenes ?? []).map((s, i) => ({
@@ -498,7 +596,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
     if (sending || blockReason) return;
     setSending(true);
     const sentPrompt = d.prompt;
-    const finalPrompt = textual ? d.prompt : d.prompt + consistencySuffix();
+    const finalPrompt = textual ? d.prompt : d.prompt + mediaSuffix();
     try {
       if (auto) {
         const kind = detectAutoKind(d.prompt, d.chatFiles);
@@ -518,7 +616,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           await call<string[]>("job.create", {
             kind,
             mode: mediaRefs.length ? "reference" : "text",
-            prompt: d.prompt + consistencySuffix(),
+            prompt: d.prompt + mediaSuffix(),
             referenceIds: mediaRefs.map((r) => r.id),
             accountPref: d.accountPref,
             repeat: 1,
@@ -675,14 +773,33 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           aria-describedby="composer-hint"
         />
         {!chat && !agent && showConsistency && (
-          <div className="mb-2 grid grid-cols-1 gap-2 rounded-[14px] bg-ink/5 p-2.5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="composer-character">{t("Personnage (cohérence)")}</label>
-              <input id="composer-character" value={d.character ?? ""} onChange={(e) => setDraft({ character: e.target.value })} placeholder={t("Ex. jeune femme rousse, veste verte, mêmes traits…")} className="h-9 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink focus:outline-none" />
+          <div className="mb-2 flex flex-col gap-2 rounded-[14px] bg-ink/5 p-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-xs font-medium text-ink-2" htmlFor="composer-profile">{t("Profil personnage")}</label>
+              <select
+                id="composer-profile"
+                value={d.characterId ?? ""}
+                onChange={(e) => void applyCharacterProfile(e.target.value)}
+                className="h-9 min-w-[160px] flex-1 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink"
+              >
+                <option value="">{t("Aucun profil")}</option>
+                {characters.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <Button size="sm" variant="ghost" icon={<Users className="size-3.5" />} onClick={() => openProfileDialog()}>{t("Profils personnages")}</Button>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="composer-style">{t("Style (cohérence)")}</label>
-              <input id="composer-style" value={d.style ?? ""} onChange={(e) => setDraft({ style: e.target.value })} placeholder={t("Ex. photographie cinématographique, palette chaude…")} className="h-9 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink focus:outline-none" />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="composer-character">{t("Personnage (cohérence)")}</label>
+                <input id="composer-character" value={d.character ?? ""} onChange={(e) => setDraft({ character: e.target.value })} placeholder={t("Ex. jeune femme rousse, veste verte, mêmes traits…")} className="h-9 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink focus:outline-none" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="composer-style">{t("Style (cohérence)")}</label>
+                <input id="composer-style" value={d.style ?? ""} onChange={(e) => setDraft({ style: e.target.value })} placeholder={t("Ex. photographie cinématographique, palette chaude…")} className="h-9 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink focus:outline-none" />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-ink-2" htmlFor="composer-negative">{t("À éviter (optionnel)")}</label>
+                <input id="composer-negative" value={d.negative ?? ""} onChange={(e) => setDraft({ negative: e.target.value })} placeholder={t("Ex. lunettes, texte, arrière-plan chargé…")} className="h-9 w-full rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink focus:outline-none" />
+              </div>
             </div>
           </div>
         )}
@@ -764,6 +881,31 @@ export function Composer({ centered = false }: { centered?: boolean }) {
               <Users className="size-4" aria-hidden />
               {t("Personnage & style")}
             </button>
+          )}
+          {!textual && (
+            <Menu
+              label={t("Preset réseau social")}
+              width={270}
+              items={[
+                { label: t("Aucun"), checked: !d.socialPreset, onSelect: () => setDraft({ socialPreset: "" }) },
+                ...SOCIAL_PRESETS.map((p) => ({
+                  label: `${p.label} · ${p.width}×${p.height} (${p.aspect})`,
+                  checked: d.socialPreset === p.key,
+                  onSelect: () => applySocialPreset(p.key),
+                })),
+              ]}
+              trigger={(p) => (
+                <button
+                  type="button"
+                  {...p}
+                  title={t("Format réseau social : dimensions, ratio et options vidéo adaptés")}
+                  className={cx("inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium", d.socialPreset ? "bg-accent/15 text-accent-ink" : "bg-ink/5 text-ink hover:bg-ink/8")}
+                >
+                  <Palette className="size-4" aria-hidden />
+                  {activeSocial ? `${activeSocial.label} ${activeSocial.aspect}` : t("Réseaux sociaux")}
+                </button>
+              )}
+            />
           )}
           {!textual && (
             <button
@@ -873,6 +1015,63 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       <p id="composer-hint" className="sr-only">
         {agent ? t("Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.") : chat || auto ? t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán tệp đính kèm.") : t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán ảnh tham chiếu.")}
       </p>
+      {profileOpen && (
+        <Dialog
+          open
+          onClose={() => !profileBusy && setProfileOpen(false)}
+          title={t("Profils personnages")}
+          width={620}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setProfileOpen(false)} disabled={profileBusy}>{t("Fermer")}</Button>
+              <Button variant="primary" loading={profileBusy} disabled={!profileName.trim() || (!profileDescription.trim() && !profileStyle.trim())} onClick={() => void saveCharacterProfile()}>{editingProfileId ? t("Mettre à jour le profil") : t("Enregistrer le profil")}</Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Nom du personnage")}
+                <input aria-label={t("Nom du personnage")} value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder={t("Ex. Léa, détective rousse")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Image de référence (optionnelle)")}
+                <select aria-label={t("Image de référence")} value={profileRef} onChange={(e) => setProfileRef(e.target.value)} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                  <option value="">{t("Aucune image")}</option>
+                  {profileAssets.map((a) => <option key={a.id} value={a.id}>{a.prompt.slice(0, 60)}</option>)}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2 sm:col-span-2">{t("Description cohérente")}
+                <textarea aria-label={t("Description cohérente")} value={profileDescription} onChange={(e) => setProfileDescription(e.target.value)} rows={2} placeholder={t("Traits du visage, coiffure, tenue, âge, morphologie…")} className="rounded-[10px] border border-line-strong bg-surface px-3 py-2 text-sm text-ink" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("Style cohérent")}
+                <input aria-label={t("Style cohérent")} value={profileStyle} onChange={(e) => setProfileStyle(e.target.value)} placeholder={t("Ex. photographie cinématographique, palette chaude…")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-ink-2">{t("À éviter")}
+                <input aria-label={t("À éviter")} value={profileNegative} onChange={(e) => setProfileNegative(e.target.value)} placeholder={t("Ex. lunettes, texte, arrière-plan chargé…")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+              </label>
+            </div>
+            <div className="border-t border-line/60 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium text-ink">{t("Profils enregistrés")}</span>
+                <Button size="sm" variant="ghost" icon={<Save className="size-3.5" />} onClick={() => { setEditingProfileId(""); setProfileName(""); setProfileDescription(d.character); setProfileStyle(d.style); setProfileNegative(d.negative ?? ""); setProfileRef(""); }}>{t("Nouveau profil")}</Button>
+              </div>
+              {characters.length === 0 && <p className="mt-2 text-xs text-ink-3">{t("Aucun profil personnage enregistré.")}</p>}
+              <div className="mt-2 flex max-h-56 flex-col gap-1.5 overflow-y-auto">
+                {characters.map((c) => (
+                  <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line/60 bg-surface/60 px-2.5 py-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-ink">{c.name}</div>
+                      <div className="line-clamp-1 text-ink-2">{c.description || c.style}</div>
+                    </div>
+                    <Button size="sm" variant="ghost" onClick={() => { void applyCharacterProfile(c.id); setProfileOpen(false); }}>{t("Charger")}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => openProfileDialog(c)}>{t("Modifier")}</Button>
+                    <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => void deleteCharacterProfile(c.id)}>{t("Supprimer")}</Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </Dialog>
+      )}
       {storyOpen && (
         <Dialog
           open

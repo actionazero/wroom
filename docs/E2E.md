@@ -33,6 +33,10 @@ Chromium headless, avec le pont Tauri `window.muse` remplacé par un bridge dét
 - **Santé & performance 0.47** (`e2e/health47.spec.ts`) : score de santé, contrôles détaillés,
   métriques processus/démarrage, répartition du stockage, optimisation + VACUUM, analyse puis
   nettoyage des caches et benchmark local.
+- **Média pro 0.48** (`e2e/mediapro48.spec.ts`) : retouche (auto-niveaux, luminosité, format),
+  upscale ×3, format réseau social Instagram Reels, traitement par lot avec preset, animation
+  image→vidéo (mouvement, personnage, format TikTok) et profils personnages + preset vidéo
+  YouTube dans le composeur.
 - **Storyboard éditable & Activité** : modification/réordonnancement/ajout de scènes avant
   lancement, export d'ancrage d'audit et d'usage JSON/CSV.
 - **Timeline vidéo** : ajout/undo/redo/réordonnancement de segments, génération de vignettes de

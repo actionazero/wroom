@@ -625,6 +625,17 @@ export interface ProviderView {
   rev: number;
 }
 
+export interface CharacterProfile {
+  id: string;
+  name: string;
+  description: string;
+  style: string;
+  negative: string;
+  referenceAssetId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Snapshot {
   accounts: Account[];
   proxies: Proxy[];
@@ -645,6 +656,8 @@ export interface Snapshot {
   employees?: EmployeeView[];
   /** Fournisseurs IA configurés (Ollama local, OpenRouter, compatible OpenAI). */
   providers?: ProviderView[];
+  /** Profils personnages sauvegardés (cohérence visuelle, 0.48). */
+  characters?: CharacterProfile[];
   rev: number;
 }
 

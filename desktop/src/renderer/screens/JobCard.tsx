@@ -38,6 +38,25 @@ export async function useAsReference(asset: Asset, kind: "image" | "video") {
   focusComposer();
 }
 
+/** 0.48 — Animer une image en vidéo depuis la Bibliothèque : ouvre le Studio avec référence + mouvement par défaut. */
+export async function animateInStudio(asset: Asset) {
+  const ref = await call<RefView>("reference.fromAsset", { assetId: asset.id }).catch(() => null);
+  if (!ref) return;
+  setDraft({
+    references: [ref],
+    mode: "reference",
+    kind: "video",
+    site: "muse",
+    referenceMedia: "image",
+    prompt: "Mouvement de caméra : zoom cinématographique lent vers l'avant, mise au point progressive sur le sujet",
+    videoDuration: 5,
+    videoResolution: "720p",
+    videoAspect: "16:9",
+  });
+  navigate("/studio");
+  focusComposer();
+}
+
 export function assetMenu(asset: Asset, ids: string[]): MenuItem[] {
   return [
     { label: t("Xem lớn"), icon: <Maximize2 className="size-4" />, onSelect: () => openLightbox(asset.id, ids) },
@@ -46,7 +65,7 @@ export function assetMenu(asset: Asset, ids: string[]): MenuItem[] {
     ...(asset.kind === "image"
       ? [
           { label: t("Dùng làm ảnh tham chiếu"), icon: <Wand2 className="size-4" />, onSelect: () => void useAsReference(asset, "image") },
-          { label: t("Tạo video từ ảnh này"), icon: <Film className="size-4" />, onSelect: () => void useAsReference(asset, "video") },
+          { label: t("Animer en vidéo"), icon: <Film className="size-4" />, onSelect: () => void animateInStudio(asset) },
         ]
       : [{ label: t("Sửa video"), icon: <Wand2 className="size-4" />, onSelect: () => void useAsReference(asset, "video") }, { label: t("Kéo dài video"), icon: <ArrowRightToLine className="size-4" />, onSelect: () => openExtend(asset.id, asset) }]),
   ];

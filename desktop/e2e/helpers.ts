@@ -200,6 +200,7 @@ function buildOptions(opts: MockOptions) {
         },
       ],
       employees: [],
+      characters: [],
       api: {
         enabled: true,
         port: 47821,
@@ -284,6 +285,7 @@ function buildOptions(opts: MockOptions) {
       ],
     },
     vaultEnabled: false,
+    characters: [],
   };
 }
 
@@ -436,6 +438,54 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           emit("asset", clone(edited));
           return ok({ asset: clone(edited) });
         }
+        case "image.retouch": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
+          const edited = { ...clone(a), id: `ast_retouch_${seq++}`, sha256: `retouch-sha-${seq}`, prompt: `Retouche — ${a.prompt ?? ""}`, parentAssetId: a.id };
+          state.assets.push(edited);
+          emit("asset", clone(edited));
+          return ok({ asset: clone(edited) });
+        }
+        case "image.upscale": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
+          const f = Number(inp.factor) || 2;
+          const edited = { ...clone(a), id: `ast_up_${seq++}`, sha256: `up-sha-${seq}`, prompt: `Upscale — ${a.prompt ?? ""}`, width: Math.round((a.width ?? 100) * f), height: Math.round((a.height ?? 100) * f), parentAssetId: a.id };
+          state.assets.push(edited);
+          emit("asset", clone(edited));
+          return ok({ asset: clone(edited) });
+        }
+        case "image.socialPreset": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
+          const dims: Record<string, [number, number]> = { instagram_post: [1080, 1080], instagram_story: [1080, 1920], instagram_reel: [1080, 1920], tiktok: [1080, 1920], youtube_thumb: [1280, 720], youtube_video: [1920, 1080], x_post: [1600, 900], facebook_post: [1200, 630], linkedin_post: [1200, 627], pinterest_pin: [1000, 1500] };
+          const [w, h] = dims[String(inp.preset)] ?? [1080, 1080];
+          const edited = { ...clone(a), id: `ast_social_${seq++}`, sha256: `social-sha-${seq}`, prompt: `Format réseau (${inp.preset}) — ${a.prompt ?? ""}`, width: w, height: h, mime: "image/jpeg", parentAssetId: a.id };
+          state.assets.push(edited);
+          emit("asset", clone(edited));
+          return ok({ asset: clone(edited), preset: { key: inp.preset, width: w, height: h } });
+        }
+        case "reference.fromAsset": {
+          const a = (state.assets as Any[]).find((x) => x.id === inp.assetId) ?? {};
+          return ok({ id: `ref_e2e_${seq++}`, url: `/ref/${a.id ?? "x"}`, name: String(a.path ?? "image.png").split("/").pop(), width: a.width ?? 100, height: a.height ?? 80, mime: a.mime ?? "image/png" });
+        }
+        case "character.list":
+          return ok({ items: clone(state.characters ?? []) });
+        case "character.save": {
+          const existing = (state.characters as Any[]).find((c) => c.id === inp.id);
+          const now = Date.now();
+          let saved: Any;
+          if (existing) {
+            Object.assign(existing, { name: inp.name, description: inp.description ?? "", style: inp.style ?? "", negative: inp.negative ?? "", referenceAssetId: inp.referenceAssetId ?? null, updatedAt: now });
+            saved = existing;
+          } else {
+            saved = { id: `chr_e2e_${seq++}`, name: inp.name, description: inp.description ?? "", style: inp.style ?? "", negative: inp.negative ?? "", referenceAssetId: inp.referenceAssetId ?? null, createdAt: now, updatedAt: now };
+            state.characters.push(saved);
+          }
+          emit("characters", clone(state.characters));
+          return ok({ character: clone(saved), items: clone(state.characters) });
+        }
+        case "character.delete":
+          state.characters = (state.characters as Any[]).filter((c) => c.id !== inp.id);
+          emit("characters", clone(state.characters));
+          return ok({ deleted: true, items: clone(state.characters) });
         case "library.reveal":
           return ok({});
         case "agent.runResume":

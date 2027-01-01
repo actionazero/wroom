@@ -222,6 +222,9 @@ export function applyEvents(batch: { type: string; payload: unknown; rev: number
       case "providers":
         patchSnap((s) => ({ ...s, providers: p as ProviderView[] }));
         break;
+      case "characters":
+        patchSnap((s) => ({ ...s, characters: p as Snapshot["characters"] }));
+        break;
       case "provider.pull": {
         const pull = p as PullProgress;
         setState((s) => ({ pulls: { ...s.pulls, [pull.providerId]: pull } }));

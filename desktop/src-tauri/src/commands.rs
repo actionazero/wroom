@@ -180,6 +180,13 @@ fn is_known_command(c: &str) -> bool {
             | "library.publish"
             | "image.edit"
             | "image.batchEdit"
+            | "image.upscale"
+            | "image.retouch"
+            | "image.socialPreset"
+            | "media.socialPresets"
+            | "character.list"
+            | "character.save"
+            | "character.delete"
             | "video.trim"
             | "video.frame"
             | "video.frames"
@@ -1527,6 +1534,334 @@ fn cmd_image_edit(
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
 }
 
+fn image_output_format(input: &Value, src_path: &Path, default: &str) -> String {
+    let raw = input
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "png" | "jpg" | "jpeg" | "webp"));
+    let format = raw.unwrap_or_else(|| {
+        let ext = src_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or(default)
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "png" | "webp" | "jpeg" | "jpg") {
+            ext
+        } else {
+            default.to_string()
+        }
+    });
+    if format == "jpg" {
+        "jpeg".to_string()
+    } else {
+        format
+    }
+}
+
+fn cmd_image_upscale(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "image")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Image introuvable"))?;
+    let src_path = Path::new(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::validation(
+            "Fichier image introuvable sur le disque",
+        ));
+    }
+    let factor = input
+        .get("factor")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(2.0)
+        .clamp(1.0, 8.0) as f32;
+    if factor < 1.05 {
+        return Err(CmdError::validation(
+            "Le facteur d'agrandissement doit être supérieur à 1.",
+        ));
+    }
+    let max_dimension = input
+        .get("maxDimension")
+        .and_then(|v| v.as_u64())
+        .map(|v| v.clamp(64, 16384) as u32);
+    let format = image_output_format(input, src_path, "png");
+    let ext = if format == "jpeg" {
+        "jpg"
+    } else {
+        format.as_str()
+    };
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let out = src_path.with_file_name(format!("{stem}-upscale-{}.{}", now_ms(), ext));
+    let opts = crate::media::UpscaleOptions {
+        factor,
+        max_dimension,
+        sharpen: input
+            .get("sharpen")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        format: Some(format.clone()),
+        quality: input
+            .get("quality")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u8),
+    };
+    crate::media::upscale_image(src_path, &out, &opts).map_err(CmdError::validation)?;
+    let (nw, nh) =
+        image::image_dimensions(&out).unwrap_or((source.width as u32, source.height as u32));
+    let prompt = format!(
+        "Upscale ×{factor:.1} ({}x{} → {nw}x{nh}, Lanczos{}) — {}",
+        source.width,
+        source.height,
+        if opts.sharpen { " + netteté" } else { "" },
+        source.prompt
+    );
+    let asset = derived_asset(db, events, &source, "image", &out, prompt, None);
+    Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+fn cmd_image_retouch(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "image")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Image introuvable"))?;
+    let src_path = Path::new(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::validation(
+            "Fichier image introuvable sur le disque",
+        ));
+    }
+    let num = |key: &str| -> f32 { input.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32 };
+    let opts = crate::media::RetouchOptions {
+        brightness: num("brightness").clamp(-100.0, 100.0),
+        contrast: num("contrast").clamp(-100.0, 100.0),
+        saturation: num("saturation").clamp(-100.0, 100.0),
+        warmth: num("warmth").clamp(-100.0, 100.0),
+        sharpen: num("sharpen").clamp(0.0, 100.0),
+        auto: get_b(input, "auto"),
+        format: Some(image_output_format(input, src_path, "png")),
+        quality: input
+            .get("quality")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u8),
+    };
+    if opts.is_identity() {
+        return Err(CmdError::validation("Réglez au moins une retouche (auto, luminosité, contraste, saturation, chaleur ou netteté)."));
+    }
+    let format = opts.format.clone().unwrap_or_else(|| "png".into());
+    let ext = if format == "jpeg" {
+        "jpg"
+    } else {
+        format.as_str()
+    };
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let out = src_path.with_file_name(format!("{stem}-retouch-{}.{}", now_ms(), ext));
+    crate::media::retouch_image(src_path, &out, &opts).map_err(CmdError::validation)?;
+    let mut parts: Vec<String> = Vec::new();
+    if opts.auto {
+        parts.push("auto-niveaux".into());
+    }
+    if opts.brightness.abs() > 0.01 {
+        parts.push(format!("luminosité {:+.0}", opts.brightness));
+    }
+    if opts.contrast.abs() > 0.01 {
+        parts.push(format!("contraste {:+.0}", opts.contrast));
+    }
+    if opts.saturation.abs() > 0.01 {
+        parts.push(format!("saturation {:+.0}", opts.saturation));
+    }
+    if opts.warmth.abs() > 0.01 {
+        parts.push(format!("chaleur {:+.0}", opts.warmth));
+    }
+    if opts.sharpen > 0.1 {
+        parts.push(format!("netteté {:.0}", opts.sharpen));
+    }
+    let prompt = format!("Retouche ({}) — {}", parts.join(", "), source.prompt);
+    let asset = derived_asset(db, events, &source, "image", &out, prompt, None);
+    Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
+}
+
+fn cmd_image_social_preset(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "assetId");
+    let source = db
+        .assets
+        .iter()
+        .find(|a| a.id == id && a.kind == "image")
+        .cloned()
+        .ok_or_else(|| CmdError::not_found("Image introuvable"))?;
+    let src_path = Path::new(&source.path);
+    if !src_path.is_file() {
+        return Err(CmdError::validation(
+            "Fichier image introuvable sur le disque",
+        ));
+    }
+    let key = get_s(input, "preset");
+    if crate::media::social_preset(&key).is_none() {
+        return Err(CmdError::validation(format!(
+            "Format réseau social inconnu : {key}"
+        )));
+    }
+    let format = image_output_format(input, src_path, "jpeg");
+    let ext = if format == "jpeg" {
+        "jpg"
+    } else {
+        format.as_str()
+    };
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let out = src_path.with_file_name(format!("{stem}-{key}-{}.{}", now_ms(), ext));
+    let quality = input
+        .get("quality")
+        .and_then(|v| v.as_u64())
+        .map(|v| v.clamp(10, 100) as u8);
+    let preset = crate::media::apply_social_preset(src_path, &out, &key, Some(&format), quality)
+        .map_err(CmdError::validation)?;
+    let prompt = format!(
+        "Format {} ({}x{}) — {}",
+        preset.label, preset.width, preset.height, source.prompt
+    );
+    let asset = derived_asset(db, events, &source, "image", &out, prompt, None);
+    Ok(json!({
+        "asset": serde_json::to_value(&asset).unwrap_or(json!({})),
+        "preset": {"key": preset.key, "label": preset.label, "width": preset.width, "height": preset.height}
+    }))
+}
+
+fn cmd_character_list(db: &Db) -> Result<Value, CmdError> {
+    Ok(json!({"items": db.characters}))
+}
+
+fn cmd_character_save(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let name = get_s(input, "name").trim().to_string();
+    if name.is_empty() {
+        return Err(CmdError::validation("Nom du personnage requis."));
+    }
+    if name.chars().count() > 80 {
+        return Err(CmdError::validation(
+            "Nom du personnage trop long (80 caractères max).",
+        ));
+    }
+    let description = get_s(input, "description").trim().to_string();
+    let style = input
+        .get("style")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let negative = input
+        .get("negative")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if description.is_empty() && style.is_empty() {
+        return Err(CmdError::validation("Décrivez le personnage ou son style."));
+    }
+    if description.chars().count() > 600 {
+        return Err(CmdError::validation(
+            "Description du personnage trop longue (600 caractères max).",
+        ));
+    }
+    if style.chars().count() > 300 {
+        return Err(CmdError::validation(
+            "Style du personnage trop long (300 caractères max).",
+        ));
+    }
+    if negative.chars().count() > 300 {
+        return Err(CmdError::validation(
+            "Éléments à éviter trop longs (300 caractères max).",
+        ));
+    }
+    let reference_asset_id = input
+        .get("referenceAssetId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(aid) = &reference_asset_id {
+        if !db.assets.iter().any(|a| &a.id == aid && a.kind == "image") {
+            return Err(CmdError::validation("Image de référence introuvable."));
+        }
+    }
+    let now = now_ms();
+    let id = get_opt_s(input, "id").unwrap_or_default();
+    let character = if id.is_empty() {
+        let c = CharacterProfile {
+            id: new_id("chr_", 12),
+            name,
+            description,
+            style,
+            negative,
+            reference_asset_id,
+            created_at: now,
+            updated_at: now,
+        };
+        db.characters.push(c.clone());
+        c
+    } else {
+        let c = db
+            .characters
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CmdError::not_found("Profil personnage introuvable"))?;
+        c.name = name;
+        c.description = description;
+        c.style = style;
+        c.negative = negative;
+        c.reference_asset_id = reference_asset_id;
+        c.updated_at = now;
+        c.clone()
+    };
+    db.bump();
+    emit(db, events, "characters", json!(db.characters));
+    Ok(json!({"character": character, "items": db.characters}))
+}
+
+fn cmd_character_delete(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let before = db.characters.len();
+    db.characters.retain(|c| c.id != id);
+    if db.characters.len() == before {
+        return Err(CmdError::not_found("Profil personnage introuvable"));
+    }
+    db.bump();
+    emit(db, events, "characters", json!(db.characters));
+    Ok(json!({"deleted": true, "items": db.characters}))
+}
+
 fn cmd_image_batch_edit(
     db: &mut Db,
     events: &mut Vec<EventItem>,
@@ -1564,6 +1899,19 @@ fn cmd_image_batch_edit(
         .get("quality")
         .and_then(|v| v.as_u64())
         .map(|v| (v as u8).clamp(10, 100));
+    let preset = input
+        .get("preset")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    if let Some(key) = &preset {
+        if crate::media::social_preset(key).is_none() {
+            return Err(CmdError::validation(format!(
+                "Format réseau social inconnu : {key}"
+            )));
+        }
+    }
     let sources: Vec<Asset> = db
         .assets
         .iter()
@@ -1584,6 +1932,7 @@ fn cmd_image_batch_edit(
             Some("png") => "png".to_string(),
             Some("webp") => "webp".to_string(),
             Some("jpeg") | Some("jpg") => "jpeg".to_string(),
+            _ if preset.is_some() => "jpeg".to_string(),
             _ => src_path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -1599,23 +1948,32 @@ fn cmd_image_batch_edit(
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("image");
-        let out = src_path.with_file_name(format!("{stem}-batch-{stamp}-{i}.{ext}"));
-        let opts = crate::media::ImageEdit {
-            rotate: 0,
-            flip_h: false,
-            flip_v: false,
-            crop: None,
-            width,
-            height,
-            format: Some(format.clone()),
-            quality,
-        };
-        match crate::media::transform_image(src_path, &out, &opts) {
-            Ok(()) => {
+        let out_suffix = preset.as_deref().unwrap_or("batch");
+        let out = src_path.with_file_name(format!("{stem}-{out_suffix}-{stamp}-{i}.{ext}"));
+        let result = if let Some(key) = preset.as_deref() {
+            crate::media::apply_social_preset(src_path, &out, key, Some(&format), quality)
+                .map(|p| format!("Format {} ({}x{})", p.label, p.width, p.height))
+        } else {
+            let opts = crate::media::ImageEdit {
+                rotate: 0,
+                flip_h: false,
+                flip_v: false,
+                crop: None,
+                width,
+                height,
+                format: Some(format.clone()),
+                quality,
+            };
+            crate::media::transform_image(src_path, &out, &opts).map(|()| {
                 let dims = image::image_dimensions(&out)
                     .map(|(w, h)| format!("{w}x{h}"))
                     .unwrap_or_else(|_| "?".into());
-                let prompt = format!("Traitement par lot ({dims}, {format}) — {}", source.prompt);
+                format!("{dims}, {format}")
+            })
+        };
+        match result {
+            Ok(label) => {
+                let prompt = format!("Traitement par lot ({label}) — {}", source.prompt);
                 let asset = derived_asset(db, events, source, "image", &out, prompt, None);
                 assets.push(serde_json::to_value(&asset).unwrap_or(json!({})));
             }
@@ -2082,6 +2440,17 @@ async fn run(
         "library.exportZip" => cmd_library_export_zip(db, input, &state.paths.data_dir),
         "image.edit" => cmd_image_edit(db, events, input),
         "image.batchEdit" => cmd_image_batch_edit(db, events, input),
+        "image.upscale" => cmd_image_upscale(db, events, input),
+        "image.retouch" => cmd_image_retouch(db, events, input),
+        "image.socialPreset" => cmd_image_social_preset(db, events, input),
+        "media.socialPresets" => Ok(json!({
+            "items": crate::media::social_presets().iter().map(|p| json!({
+                "key": p.key, "label": p.label, "width": p.width, "height": p.height
+            })).collect::<Vec<_>>()
+        })),
+        "character.list" => cmd_character_list(db),
+        "character.save" => cmd_character_save(db, events, input),
+        "character.delete" => cmd_character_delete(db, events, input),
         "video.trim" => cmd_video_trim(db, events, input).await,
         "video.frame" => cmd_video_frame(db, events, input).await,
         "video.frames" => cmd_video_frames(db, events, input).await,
@@ -2974,6 +3343,110 @@ mod tests {
             assert!((image::image_dimensions(path).unwrap()) == (60, 40));
             assert!(path.ends_with(".webp"));
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn media_pro_commands_upscale_retouch_social_batch_and_characters() {
+        let base = std::env::temp_dir().join(format!("wroom-pro-cmd-{}", now_ms()));
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("photo.png");
+        let img = image::RgbaImage::from_fn(200, 150, |x, y| {
+            image::Rgba([(x % 255) as u8, (y % 255) as u8, 120, 255])
+        });
+        img.save(&src).unwrap();
+        let mut db = Db::default();
+        let mut events = Vec::new();
+        db.assets.push(Asset {
+            id: "img_pro".into(),
+            job_id: "j".into(),
+            batch_id: None,
+            path: src.to_string_lossy().to_string(),
+            sha256: String::new(),
+            kind: "image".into(),
+            mime: "image/png".into(),
+            width: 200,
+            height: 150,
+            duration_ms: None,
+            filename: None,
+            bytes: 10,
+            favorite: false,
+            trashed_at: None,
+            missing: false,
+            account_alias: None,
+            prompt: "portrait original".into(),
+            site: "local".into(),
+            parent_asset_id: None,
+            chain_id: None,
+            step_index: None,
+            source_status: None,
+            source_owner_id: None,
+            source_via: None,
+            tags: vec![],
+            collection_id: None,
+            created_at: 1,
+            rev: 1,
+        });
+        let up = cmd_image_upscale(
+            &mut db,
+            &mut events,
+            &json!({"assetId": "img_pro", "factor": 2, "format": "png"}),
+        )
+        .unwrap();
+        assert_eq!(up["asset"]["width"], 400);
+        assert_eq!(up["asset"]["height"], 300);
+        let ret = cmd_image_retouch(
+            &mut db,
+            &mut events,
+            &json!({"assetId": "img_pro", "auto": true, "brightness": 12, "format": "jpeg"}),
+        )
+        .unwrap();
+        assert!(ret["asset"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Retouche"));
+        let identity = cmd_image_retouch(&mut db, &mut events, &json!({"assetId": "img_pro"}));
+        assert!(identity.is_err());
+        let social = cmd_image_social_preset(
+            &mut db,
+            &mut events,
+            &json!({"assetId": "img_pro", "preset": "youtube_thumb"}),
+        )
+        .unwrap();
+        assert_eq!(social["asset"]["width"], 1280);
+        assert_eq!(social["asset"]["height"], 720);
+        assert_eq!(social["preset"]["key"], "youtube_thumb");
+        let batch = cmd_image_batch_edit(
+            &mut db,
+            &mut events,
+            &json!({"assetIds": ["img_pro"], "preset": "instagram_post"}),
+        )
+        .unwrap();
+        assert_eq!(batch["assets"][0]["width"], 1080);
+        assert_eq!(batch["assets"][0]["height"], 1080);
+
+        let saved = cmd_character_save(&mut db, &mut events, &json!({"name": "Léa", "description": "Détective rousse", "style": "noir cinéma", "negative": "lunettes", "referenceAssetId": "img_pro"})).unwrap();
+        let id = saved["character"]["id"].as_str().unwrap().to_string();
+        assert_eq!(saved["items"].as_array().unwrap().len(), 1);
+        let updated = cmd_character_save(&mut db, &mut events, &json!({"id": id, "name": "Léa", "description": "Détective rousse, imperméable", "style": "noir cinéma"})).unwrap();
+        assert_eq!(
+            updated["character"]["description"],
+            "Détective rousse, imperméable"
+        );
+        assert!(cmd_character_save(
+            &mut db,
+            &mut events,
+            &json!({"name": "", "description": "x"})
+        )
+        .is_err());
+        assert!(cmd_character_save(
+            &mut db,
+            &mut events,
+            &json!({"name": "X", "description": "x", "referenceAssetId": "absent"})
+        )
+        .is_err());
+        let deleted = cmd_character_delete(&mut db, &mut events, &json!({"id": id})).unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert!(deleted["items"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

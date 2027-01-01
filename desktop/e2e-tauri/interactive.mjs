@@ -224,6 +224,14 @@ async function main() {
     }
     const health = await httpJson("GET", `${apiBase}/v1/health`);
     if (!health.res.ok || health.json?.status !== "ok") throw new Error(`/v1/health: ${health.text}`);
+    const socialPresets = await invoke("media.socialPresets", {});
+    if (!socialPresets || !Array.isArray(socialPresets.items) || socialPresets.items.length < 8) {
+      throw new Error(`media.socialPresets incomplet: ${JSON.stringify(socialPresets)}`);
+    }
+    const characters = await invoke("character.list", {});
+    if (!characters || !Array.isArray(characters.items)) {
+      throw new Error(`character.list incomplet: ${JSON.stringify(characters)}`);
+    }
     if (typeof health.json?.health?.score !== "number" || !health.json?.performance?.process) {
       throw new Error(`/v1/health sans health/performance: ${health.text.slice(0, 300)}`);
     }
