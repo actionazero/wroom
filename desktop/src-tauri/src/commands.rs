@@ -19,6 +19,18 @@ pub async fn dispatch(
     command: &str,
     input: Value,
 ) -> CommandResult {
+    let started = std::time::Instant::now();
+    let res = dispatch_inner(app, state, command, input).await;
+    crate::health::record_command(command, started.elapsed());
+    res
+}
+
+async fn dispatch_inner(
+    app: AppHandle,
+    state: &AppState,
+    command: &str,
+    input: Value,
+) -> CommandResult {
     if command.starts_with("update.") {
         return crate::update::handle_command(app.clone(), state, command, &input).await;
     }
@@ -1694,7 +1706,39 @@ async fn run(
         "app.ping" => Ok(json!({"t": now_ms()})),
         "app.markReady" => {
             let ms = state.started.elapsed().as_millis() as i64;
-            Ok(json!({"processMs": ms, "first": true}))
+            let field_ms = |key: &str| -> u64 {
+                input
+                    .get(key)
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.round() as u64)
+                    .unwrap_or(0)
+            };
+            let ui_ready = field_ms("ms");
+            let script = field_ms("scriptMs");
+            let snap = field_ms("snapMs");
+            if ui_ready > 0 {
+                state
+                    .ui_ready_ms
+                    .store(ui_ready, std::sync::atomic::Ordering::Relaxed);
+            }
+            if script > 0 {
+                state
+                    .ui_script_ms
+                    .store(script, std::sync::atomic::Ordering::Relaxed);
+            }
+            if snap > 0 {
+                state
+                    .ui_snapshot_ms
+                    .store(snap, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(json!({
+                "processMs": ms,
+                "first": true,
+                "uiReadyMs": state.ui_ready_ms.load(std::sync::atomic::Ordering::Relaxed),
+                "scriptMs": state.ui_script_ms.load(std::sync::atomic::Ordering::Relaxed),
+                "snapMs": state.ui_snapshot_ms.load(std::sync::atomic::Ordering::Relaxed)
+            }))
         }
         "app.setRoute" => {
             let route = get_s(input, "route");

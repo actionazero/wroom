@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Copy, Download, FileCheck2, History, KeyRound, LifeBuoy, RefreshCw, RotateCcw, ShieldCheck, Stethoscope, Wrench } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, Database, Download, FileCheck2, Gauge, History, KeyRound, LifeBuoy, RefreshCw, RotateCcw, ShieldCheck, Stethoscope, Timer, Trash2, Wrench } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "@shared/i18n";
 import { formatBytes, formatDateTime } from "@shared/format";
@@ -10,6 +10,161 @@ import { Button, Pill, SectionTitle, Spinner, TextInput } from "../components/ui
 
 type Any = Record<string, any>;
 type TestItem = { name: string; ok: boolean; detail: string; critical?: boolean };
+type HealthCheck = { id: string; status: "ok" | "warn" | "critical"; critical?: boolean; [key: string]: any };
+type Benchmark = { timestamp: number; dbReadMs: number; dbWriteMs: number; auditVerifyMs: number; workspaceStatusMs: number; totalMs: number; auditEntries?: number; level: string };
+type CleanupResult = { dryRun: boolean; files: number; bytes: number; categories: { key: string; files: number; bytes: number }[]; scannedAt: number; recordedAt?: number };
+type HealthReport = {
+  generatedAt: number;
+  score: number;
+  status: "ok" | "attention" | "critical";
+  checks: HealthCheck[];
+  storage: { totalBytes: number; totalFiles: number; cacheBytes?: number; items: { key: string; files: number; bytes: number }[] };
+  runtime: {
+    pid: number;
+    uptimeSecs: number;
+    startupMs?: number;
+    uiReadyMs?: number;
+    uiScriptMs?: number;
+    uiSnapshotMs?: number;
+    process?: { rssBytes: number; peakRssBytes: number; threads: number; openFds: number; cpuPercent: number; loadAvg?: number[] };
+    dbPool?: { opened: number; idle: number };
+    slowCommands?: { command: string; count: number; totalMs: number; avgMs: number; maxMs: number; lastMs: number }[];
+  };
+  database: { ok: boolean; quickCheck?: string; pageSize?: number; pageCount?: number; freelistCount?: number; freeRatio?: number; tables?: Record<string, number> };
+  maintenance: {
+    lastOptimizeAt: number;
+    lastVacuumAt: number;
+    lastCleanupAt: number;
+    lastCleanupBytes: number;
+    lastCleanupFiles: number;
+    lastBenchmark: Benchmark | null;
+    history: { action: string; at: number; durationMs?: number; savedBytes?: number; bytes?: number; files?: number; level?: string }[];
+  };
+};
+
+function healthStatusLabel(status: string): string {
+  if (status === "ok") return t("Bon état");
+  if (status === "attention") return t("À surveiller");
+  return t("Critique");
+}
+
+function checkStatusLabel(status: string): string {
+  if (status === "ok") return t("OK");
+  if (status === "warn") return t("À surveiller");
+  return t("Critique");
+}
+
+function healthCheckLabel(id: string): string {
+  switch (id) {
+    case "database":
+      return t("Base chiffrée");
+    case "audit":
+      return t("Journal d'audit");
+    case "backups":
+      return t("Sauvegardes");
+    case "disk":
+      return t("Espace disque");
+    case "workspace":
+      return t("Workspace chiffré");
+    case "worker":
+      return t("Worker connecteurs");
+    case "maintenance":
+      return t("Entretien de la base");
+    case "memory":
+      return t("Mémoire du processus");
+    case "providers":
+      return t("Fournisseurs actifs");
+    default:
+      return id;
+  }
+}
+
+function healthCheckDetail(c: HealthCheck): string {
+  switch (c.id) {
+    case "database":
+      return c.status === "ok"
+        ? t("Intégrité OK · {size} · fragments {ratio} %", { size: formatBytes(c.bytes ?? 0), ratio: Math.round((c.freeRatio ?? 0) * 100) })
+        : t("Base illisible ou corrompue — lancez une réparation.");
+    case "audit":
+      return c.status === "ok"
+        ? t("{count} entrée(s) vérifiée(s)", { count: c.checked ?? 0 })
+        : t("Chaîne HMAC invalide — vérifiez l'intégrité.");
+    case "backups":
+      if (!c.count) return t("Aucune sauvegarde");
+      return c.latestAgeHours != null
+        ? t("{count} sauvegarde(s) · dernière il y a {hours} h", { count: c.count, hours: Math.round(c.latestAgeHours) })
+        : t("{count} sauvegarde(s)", { count: c.count });
+    case "disk":
+      return c.freeBytes != null ? t("{free} libres sur le disque", { free: formatBytes(c.freeBytes) }) : t("Espace disque inconnu");
+    case "workspace":
+      return t("{files} fichier(s) · {bytes} · {conflicts} conflit(s)", { files: c.files ?? 0, bytes: formatBytes(c.bytes ?? 0), conflicts: c.conflicts ?? 0 });
+    case "worker":
+      return c.running ? t("Worker connecteurs actif") : t("Worker connecteurs arrêté");
+    case "maintenance":
+      return c.lastOptimizeAt
+        ? t("Dernière optimisation : {when} · fragments {ratio} %", { when: formatDateTime(c.lastOptimizeAt), ratio: Math.round((c.freeRatio ?? 0) * 100) })
+        : t("Jamais optimisée — lancez « Optimiser la base ».");
+    case "memory":
+      return t("{rss} de mémoire résidente", { rss: formatBytes(c.rssBytes ?? 0) });
+    case "providers":
+      return t("{count} fournisseur(s) actif(s)", { count: c.providers ?? 0 });
+    default:
+      return "";
+  }
+}
+
+function storageLabel(key: string): string {
+  switch (key) {
+    case "databases":
+      return t("Bases chiffrées");
+    case "backups":
+      return t("Sauvegardes");
+    case "models":
+      return t("Modèles locaux");
+    case "browserProfile":
+      return t("Profil navigateur");
+    case "caches":
+      return t("Caches");
+    case "logs":
+      return t("Journaux");
+    case "other":
+      return t("Autres fichiers");
+    default:
+      return key;
+  }
+}
+
+function cleanupLabel(key: string): string {
+  switch (key) {
+    case "thumbs":
+      return t("Vignettes");
+    case "tmp":
+      return t("Fichiers temporaires (> 24 h)");
+    case "publishCache":
+      return t("Cache de publication (> 24 h)");
+    case "logs":
+      return t("Journaux (> 7 j)");
+    case "screenshots":
+      return t("Captures d'écran (> 30 j)");
+    default:
+      return key;
+  }
+}
+
+function historyLabel(action: string): string {
+  switch (action) {
+    case "optimize":
+      return t("Optimisation");
+    case "vacuum":
+      return t("Compactage (VACUUM)");
+    case "cleanup":
+      return t("Nettoyage des caches");
+    case "benchmark":
+      return t("Benchmark");
+    default:
+      return action;
+  }
+}
 
 function Card({ title, sub, actions, children }: { title: string; sub?: string; actions?: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -56,6 +211,21 @@ export function Diagnostics() {
   const [history, setHistory] = useState<{ id: number; bytes: number; sha256: string; createdAt: number }[]>([]);
   const [diff, setDiff] = useState<Any | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [health, setHealth] = useState<HealthReport | null>(null);
+  const [cleanup, setCleanup] = useState<CleanupResult | null>(null);
+  const [benchmark, setBenchmark] = useState<Benchmark | null>(null);
+  const [optResult, setOptResult] = useState<Any | null>(null);
+  const [confirmVacuum, setConfirmVacuum] = useState(false);
+  const [uiHeapBytes, setUiHeapBytes] = useState<number | null>(null);
+
+  const refreshHealth = useCallback(async () => {
+    try {
+      const h = await call<HealthReport>("diagnostics.health", {}, { quiet: true });
+      setHealth(h);
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -77,9 +247,77 @@ export function Diagnostics() {
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => void refresh(), 15000);
+    void refreshHealth();
+    const readHeap = () => {
+      const mem = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory;
+      setUiHeapBytes(typeof mem?.usedJSHeapSize === "number" ? mem.usedJSHeapSize : null);
+    };
+    readHeap();
+    // Refresh only while the window is visible: avoids paying for the full health scan in the background.
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      void refresh();
+      void refreshHealth();
+      readHeap();
+    }, 30000);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, refreshHealth]);
+
+  const optimizeDb = async (vacuum: boolean) => {
+    setConfirmVacuum(false);
+    setBusy(vacuum ? "vacuum" : "optimize");
+    try {
+      const r = await call<Any>("diagnostics.optimize", { vacuum });
+      setOptResult(r);
+      pushToast({ tone: "ok", title: t("Base optimisée"), body: t("{saved} libérés en {ms} ms", { saved: formatBytes(r.savedBytes ?? 0), ms: r.durationMs ?? 0 }) }, 4500);
+      await refreshHealth();
+    } catch {
+      /* toast */
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const scanCleanup = async () => {
+    setBusy("cleanup-scan");
+    try {
+      const r = await call<CleanupResult>("diagnostics.cleanup", { dryRun: true });
+      setCleanup(r);
+    } catch {
+      /* toast */
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const applyCleanup = async () => {
+    setBusy("cleanup-apply");
+    try {
+      const r = await call<CleanupResult>("diagnostics.cleanup", { dryRun: false });
+      setCleanup(r);
+      pushToast({ tone: "ok", title: t("Caches nettoyés"), body: t("{files} fichier(s) · {bytes} libérés", { files: r.files, bytes: formatBytes(r.bytes) }) }, 4500);
+      await refreshHealth();
+      await refresh();
+    } catch {
+      /* toast */
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const runBenchmark = async () => {
+    setBusy("benchmark");
+    try {
+      const r = await call<Benchmark>("diagnostics.benchmark", {});
+      setBenchmark(r);
+      pushToast({ tone: r.level === "ok" ? "ok" : "attention", title: t("Benchmark terminé"), body: t("{total} ms au total", { total: r.totalMs }) }, 4500);
+      await refreshHealth();
+    } catch {
+      /* toast */
+    } finally {
+      setBusy("");
+    }
+  };
 
   const runSelfTest = async () => {
     setTesting(true);
@@ -261,6 +499,10 @@ export function Diagnostics() {
   const audit = status?.audit ?? {};
   const backups = status?.backups ?? {};
   const worker = status?.worker ?? {};
+  const rt = health?.runtime;
+  const proc = rt?.process;
+  const latestBenchmark = benchmark ?? health?.maintenance?.lastBenchmark ?? null;
+  const maintHistory = (health?.maintenance?.history ?? []).slice(-5).reverse();
 
   return (
     <div className="scroll-area flex h-full min-h-0 flex-col px-8 pb-10 pt-6">
@@ -280,6 +522,198 @@ export function Diagnostics() {
 
       {status && (
         <div className="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <Card
+            title={t("Santé & entretien")}
+            sub={t("Score global, contrôles automatiques et entretien de la base et des caches.")}
+            actions={
+              <>
+                {health && <Pill tone={health.status === "ok" ? "ok" : health.status === "attention" ? "attention" : "danger"}>{healthStatusLabel(health.status)}</Pill>}
+                <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refreshHealth()}>{t("Analyser")}</Button>
+              </>
+            }
+          >
+            {!health && (
+              <div className="flex items-center gap-2 text-sm text-ink-2">
+                <Spinner className="size-4" /> {t("Analyse de la santé en cours…")}
+              </div>
+            )}
+            {health && (
+              <>
+                <div className="flex flex-wrap items-center gap-4 rounded-[12px] border border-line/60 bg-surface/50 p-4">
+                  <div className="flex items-baseline gap-1">
+                    <span data-testid="health-score" className={cx("text-4xl font-semibold tabular-nums", health.status === "ok" ? "text-ok-ink" : health.status === "attention" ? "text-attention-ink" : "text-danger-ink")}>{health.score}</span>
+                    <span className="text-sm text-ink-3">/ 100</span>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-ink">{t("Score de santé Wroom")}</div>
+                    <p className="text-xs text-ink-2">{t("Base, audit, sauvegardes, disque, workspace, entretien et mémoire. Les contrôles critiques sont vérifiés à chaque analyse.")}</p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {health.checks.map((c) => (
+                    <div key={c.id} className="flex items-start gap-2 rounded-[10px] border border-line/60 bg-surface/50 px-3 py-2 text-xs" data-testid={`health-check-${c.id}`}>
+                      {c.status === "ok" ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ok-ink" /> : <AlertTriangle className={cx("mt-0.5 size-4 shrink-0", c.status === "critical" ? "text-danger-ink" : "text-attention-ink")} />}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-ink">{healthCheckLabel(c.id)}</span>
+                          <span className={cx("shrink-0", c.status === "ok" ? "text-ok-ink" : c.status === "critical" ? "text-danger-ink" : "text-attention-ink")}>{checkStatusLabel(c.status)}</span>
+                        </div>
+                        <div className="text-ink-2">{healthCheckDetail(c)}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="secondary" icon={<Wrench className="size-3.5" />} loading={busy === "optimize"} onClick={() => void optimizeDb(false)}>{t("Optimiser la base")}</Button>
+                  <Button size="sm" variant="ghost" icon={<Database className="size-3.5" />} loading={busy === "vacuum"} onClick={() => setConfirmVacuum(true)}>{t("Compacter la base (VACUUM)")}</Button>
+                  <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} loading={busy === "cleanup-scan"} onClick={() => void scanCleanup()}>{t("Analyser les caches")}</Button>
+                  <Button size="sm" variant="ghost" icon={<Timer className="size-3.5" />} loading={busy === "benchmark"} onClick={() => void runBenchmark()}>{t("Lancer un benchmark")}</Button>
+                </div>
+                {optResult && (
+                  <div className="rounded-[10px] border border-ok-ink/30 bg-ok-soft/40 p-2 text-xs text-ink-2" data-testid="optimize-result">
+                    {t("Base optimisée : {saved} libérés en {ms} ms · fragments {before} % → {after} %", {
+                      saved: formatBytes(optResult.savedBytes ?? 0),
+                      ms: optResult.durationMs ?? 0,
+                      before: Math.round((optResult.freeRatioBefore ?? 0) * 100),
+                      after: Math.round((optResult.freeRatioAfter ?? 0) * 100),
+                    })}
+                    {optResult.vacuum ? ` · VACUUM` : ""}
+                  </div>
+                )}
+                {cleanup && (
+                  <div className="rounded-[10px] border border-line/60 p-2 text-xs" data-testid="cleanup-result">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-ink">{cleanup.dryRun ? t("Caches analysés") : t("Caches nettoyés")}</span>
+                      <span className="text-ink-3">{cleanup.files} {t("fichier(s)")} · {formatBytes(cleanup.bytes)}</span>
+                    </div>
+                    <div className="mt-2 flex flex-col gap-1">
+                      {cleanup.categories.filter((c) => c.files > 0).map((c) => (
+                        <div key={c.key} className="flex items-center justify-between gap-2 text-ink-2">
+                          <span>{cleanupLabel(c.key)}</span>
+                          <span className="tabular-nums">{c.files} · {formatBytes(c.bytes)}</span>
+                        </div>
+                      ))}
+                      {cleanup.files === 0 && <span className="text-ink-3">{t("Aucun fichier de cache à nettoyer.")}</span>}
+                    </div>
+                    {cleanup.dryRun && cleanup.files > 0 && (
+                      <div className="mt-2">
+                        <Button size="sm" variant="secondary" icon={<Trash2 className="size-3.5" />} loading={busy === "cleanup-apply"} onClick={() => void applyCleanup()}>
+                          {t("Nettoyer {files} fichier(s)", { files: cleanup.files })}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <Metric label={t("Dernière optimisation")} value={health.maintenance.lastOptimizeAt ? formatDateTime(health.maintenance.lastOptimizeAt) : t("Jamais")} tone={health.maintenance.lastOptimizeAt ? "ok" : "attention"} />
+                  <Metric label={t("Dernier compactage")} value={health.maintenance.lastVacuumAt ? formatDateTime(health.maintenance.lastVacuumAt) : t("Jamais")} />
+                  <Metric label={t("Dernier nettoyage")} value={health.maintenance.lastCleanupAt ? formatDateTime(health.maintenance.lastCleanupAt) : t("Jamais")} />
+                  <Metric label={t("Dernier gain de nettoyage")} value={health.maintenance.lastCleanupAt ? formatBytes(health.maintenance.lastCleanupBytes ?? 0) : "—"} />
+                </div>
+                {maintHistory.length > 0 && (
+                  <div className="rounded-[10px] border border-line/60 p-2 text-xs">
+                    <div className="font-medium text-ink">{t("Historique d'entretien")}</div>
+                    <div className="mt-1 flex flex-col gap-1">
+                      {maintHistory.map((h, i) => (
+                        <div key={`${h.action}-${h.at}-${i}`} className="flex flex-wrap items-center justify-between gap-2 text-ink-2">
+                          <span>{historyLabel(h.action)}</span>
+                          <span className="text-ink-3">
+                            {formatDateTime(h.at)}
+                            {h.savedBytes != null ? ` · ${formatBytes(h.savedBytes)}` : ""}
+                            {h.bytes != null ? ` · ${formatBytes(h.bytes)}` : ""}
+                            {h.durationMs != null ? ` · ${h.durationMs} ms` : ""}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </Card>
+
+          <Card
+            title={t("Performances et stockage")}
+            sub={t("Mémoire, CPU, démarrage, commandes les plus lentes et répartition de l'espace disque.")}
+            actions={health ? <Pill tone="neutral">{formatBytes(health.storage.totalBytes)}</Pill> : undefined}
+          >
+            {!health && (
+              <div className="flex items-center gap-2 text-sm text-ink-2">
+                <Spinner className="size-4" /> {t("Analyse en cours…")}
+              </div>
+            )}
+            {health && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <Metric label={t("Mémoire (RSS)")} value={formatBytes(proc?.rssBytes ?? 0)} />
+                  <Metric label={t("Pic mémoire")} value={formatBytes(proc?.peakRssBytes ?? 0)} />
+                  <Metric label={t("CPU (depuis le dernier relevé)")} value={`${proc?.cpuPercent ?? 0} %`} />
+                  <Metric label={t("Threads / descripteurs")} value={`${proc?.threads ?? 0} / ${proc?.openFds ?? 0}`} />
+                  <Metric label={t("Démarrage backend")} value={`${rt?.startupMs ?? 0} ms`} />
+                  <Metric label={t("Interface prête")} value={rt?.uiReadyMs ? `${rt.uiReadyMs} ms` : "—"} />
+                  <Metric label={t("Script / snapshot UI")} value={`${rt?.uiScriptMs ?? 0} / ${rt?.uiSnapshotMs ?? 0} ms`} />
+                  <Metric label={t("Heap interface")} value={uiHeapBytes != null ? formatBytes(uiHeapBytes) : "—"} />
+                  <Metric label={t("Pool SQLCipher (ouvertes / en cache)")} value={`${rt?.dbPool?.opened ?? 0} / ${rt?.dbPool?.idle ?? 0}`} />
+                  <Metric label={t("PID / uptime")} value={`${rt?.pid ?? status.pid ?? "?"} · ${Math.floor((rt?.uptimeSecs ?? status.uptimeSecs ?? 0) / 60)} min`} />
+                </div>
+                <div className="rounded-[10px] border border-line/60 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-ink">{t("Répartition de l'espace disque")}</span>
+                    <span className="text-ink-3">{formatBytes(health.storage.totalBytes)} · {health.storage.totalFiles} {t("fichier(s)")}</span>
+                  </div>
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    {health.storage.items.map((it) => {
+                      const pct = health.storage.totalBytes > 0 ? Math.round((it.bytes / health.storage.totalBytes) * 100) : 0;
+                      return (
+                        <div key={it.key} className="grid grid-cols-[120px_1fr_minmax(0,120px)] items-center gap-2 text-xs">
+                          <span className="truncate text-ink-2">{storageLabel(it.key)}</span>
+                          <div className="h-2 overflow-hidden rounded-full bg-ink/5">
+                            <div className="h-full rounded-full bg-ink/40" style={{ width: `${Math.max(pct, it.bytes > 0 ? 2 : 0)}%` }} />
+                          </div>
+                          <span className="text-right tabular-nums text-ink-3">{formatBytes(it.bytes)} · {it.files}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="rounded-[10px] border border-line/60 p-3" data-testid="benchmark-result">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-ink">{t("Dernier benchmark")}</span>
+                    {latestBenchmark ? <Pill tone={latestBenchmark.level === "ok" ? "ok" : "attention"}>{latestBenchmark.level === "ok" ? t("Rapide") : t("À surveiller")}</Pill> : <span className="text-ink-3">{t("Jamais")}</span>}
+                  </div>
+                  {latestBenchmark ? (
+                    <>
+                      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <Metric label={t("Lecture base")} value={`${latestBenchmark.dbReadMs} ms`} />
+                        <Metric label={t("Écriture base")} value={`${latestBenchmark.dbWriteMs} ms`} />
+                        <Metric label={t("Vérification audit")} value={`${latestBenchmark.auditVerifyMs} ms`} />
+                        <Metric label={t("Statut workspace")} value={`${latestBenchmark.workspaceStatusMs} ms`} />
+                      </div>
+                      <div className="mt-1 text-[11px] text-ink-3">{formatDateTime(latestBenchmark.timestamp)} · {t("Total {ms} ms", { ms: latestBenchmark.totalMs })}</div>
+                    </>
+                  ) : (
+                    <p className="mt-1 text-xs text-ink-3">{t("Lancez un benchmark pour mesurer la réactivité de la base et de l'audit.")}</p>
+                  )}
+                </div>
+                <div>
+                  <div className="text-sm font-medium text-ink">{t("Commandes les plus lentes")}</div>
+                  {!rt?.slowCommands?.length ? (
+                    <p className="mt-1 text-xs text-ink-3">{t("Aucune mesure pour l'instant.")}</p>
+                  ) : (
+                    <div className="mt-2 flex flex-col gap-1">
+                      {rt.slowCommands.slice(0, 6).map((c) => (
+                        <div key={c.command} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate font-mono text-ink-2">{c.command}</span>
+                          <span className="shrink-0 tabular-nums text-ink-3">{t("{count}× · moy. {avg} ms · max {max} ms", { count: c.count, avg: c.avgMs, max: c.maxMs })}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </Card>
+
           <Card title={t("Service et composants")} actions={<Pill tone={status.agentDb?.ok && audit?.integrity?.ok ? "ok" : "danger"}>{status.agentDb?.ok && audit?.integrity?.ok ? t("Opérationnel") : t("Dégradé")}</Pill>}>
             <div className="grid grid-cols-2 gap-2">
               <Metric label={t("Version")} value={status.version} />
@@ -438,6 +872,16 @@ export function Diagnostics() {
         danger
         onCancel={() => setConfirmLiveRestore(false)}
         onConfirm={() => void restoreLive()}
+      />
+      <Confirm
+        open={confirmVacuum}
+        title={t("Compacter la base maintenant ?")}
+        body={t("VACUUM réécrit agent.db pour récupérer les pages libres. L'opération peut prendre quelques secondes et s'effectue sans perte de données.")}
+        confirmLabel={t("Compacter")}
+        cancelLabel={t("Annuler")}
+        busy={busy === "vacuum"}
+        onCancel={() => setConfirmVacuum(false)}
+        onConfirm={() => void optimizeDb(true)}
       />
       <Confirm
         open={confirmRepair}

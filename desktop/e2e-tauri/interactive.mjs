@@ -218,8 +218,15 @@ async function main() {
     if (!diag || !diag.version || !diag.worker || !diag.agentDb?.ok) throw new Error(`diagnostics.status incomplet: ${JSON.stringify(diag)}`);
     const selfTest = await invoke("diagnostics.selfTest", {});
     if (!selfTest || selfTest.ok !== true) throw new Error(`diagnostics.selfTest échoué: ${JSON.stringify(selfTest)}`);
+    const healthReport = await invoke("diagnostics.health", {});
+    if (!healthReport || typeof healthReport.score !== "number" || !Array.isArray(healthReport.checks) || !healthReport.storage || !healthReport.runtime) {
+      throw new Error(`diagnostics.health incomplet: ${JSON.stringify(healthReport)}`);
+    }
     const health = await httpJson("GET", `${apiBase}/v1/health`);
     if (!health.res.ok || health.json?.status !== "ok") throw new Error(`/v1/health: ${health.text}`);
+    if (typeof health.json?.health?.score !== "number" || !health.json?.performance?.process) {
+      throw new Error(`/v1/health sans health/performance: ${health.text.slice(0, 300)}`);
+    }
     const pwa = await httpJson("GET", `${apiBase}/app`);
     if (!pwa.res.ok || !pwa.text.includes("wroom_pwa_queue")) throw new Error("PWA /app incomplète");
 
@@ -230,6 +237,8 @@ async function main() {
     await clickButtonText("Diagnostics");
     await waitText("Service et composants", 15000);
     await waitText("Chiffrement et clés", 15000);
+    await waitText("Santé & entretien", 15000);
+    await waitText("Performances et stockage", 15000);
 
     const bodyLen = await exec("return document.body.innerText.length;");
     if (!(bodyLen > 100)) throw new Error("WebView vide");

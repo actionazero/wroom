@@ -5149,7 +5149,7 @@ fn create_backup_archive(
     }))
 }
 
-fn list_backups(data_dir: &std::path::Path) -> Vec<Value> {
+pub(crate) fn list_backups(data_dir: &std::path::Path) -> Vec<Value> {
     let dir = backup_dir(data_dir);
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -5681,7 +5681,7 @@ fn restore_backup_to_pending(data_dir: &std::path::Path, name: &str) -> Result<V
     )
 }
 
-fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
+pub(crate) fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::ffi::CString;
@@ -6387,6 +6387,108 @@ pub async fn handle_command(
                 "diskFreeBytes": disk_free_bytes(&data_dir)
             }))
         })),
+        "diagnostics.health" => Some(ok({
+            let store = store.clone();
+            let data_dir = data_dir.clone();
+            let providers = state
+                .db
+                .try_lock()
+                .map(|db| db.providers.iter().filter(|p| p.enabled).count())
+                .unwrap_or(0);
+            let runtime = crate::health::runtime_metrics(state);
+            async move {
+                let worker_ok = matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        crate::worker::request("ping", json!({}), 2),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+                let audit = store
+                    .audit_verify()
+                    .unwrap_or_else(|e| json!({"ok": false, "reason": e}));
+                Ok(crate::health::health_report(
+                    &store,
+                    &data_dir,
+                    &audit,
+                    worker_ok,
+                    providers,
+                    runtime,
+                ))
+            }
+            .await
+        })),
+        "diagnostics.optimize" => Some(ok((|| {
+            let vacuum = input.get("vacuum").and_then(|v| v.as_bool()).unwrap_or(false);
+            let res = crate::health::optimize_database(&store, &data_dir, vacuum)?;
+            let summary = format!(
+                "Base optimisée{} : {} octets libérés en {} ms (intégrité : {})",
+                if vacuum { " (VACUUM)" } else { "" },
+                res["savedBytes"].as_u64().unwrap_or(0),
+                res["durationMs"].as_u64().unwrap_or(0),
+                res["quickCheck"].as_str().unwrap_or("?")
+            );
+            store.audit_add(
+                None,
+                None,
+                "maintenance",
+                Some("diagnostics.optimize"),
+                Some(&json!({"vacuum": vacuum})),
+                None,
+                "ok",
+                Some(&summary),
+                None,
+            );
+            Ok(res)
+        })())),
+        "diagnostics.cleanup" => Some(ok((|| {
+            let dry_run = input
+                .get("dryRun")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let mut res = crate::health::cleanup_caches(&data_dir, dry_run);
+            if !dry_run {
+                let files = res["files"].as_u64().unwrap_or(0);
+                let bytes = res["bytes"].as_u64().unwrap_or(0);
+                let now = crate::health::note_cleanup(&store, files, bytes);
+                res["recordedAt"] = now;
+                store.audit_add(
+                    None,
+                    None,
+                    "maintenance",
+                    Some("diagnostics.cleanup"),
+                    Some(&json!({"files": files, "bytes": bytes})),
+                    None,
+                    "ok",
+                    Some(&format!(
+                        "Caches nettoyés : {files} fichier(s), {bytes} octets libérés"
+                    )),
+                    None,
+                );
+            }
+            Ok(res)
+        })())),
+        "diagnostics.benchmark" => Some(ok((|| {
+            let res = crate::health::benchmark(&store, &data_dir)?;
+            store.audit_add(
+                None,
+                None,
+                "maintenance",
+                Some("diagnostics.benchmark"),
+                None,
+                None,
+                "ok",
+                Some(&format!(
+                    "Benchmark local : lecture {:.2} ms, écriture {:.2} ms, audit {:.2} ms",
+                    res["dbReadMs"].as_f64().unwrap_or(0.0),
+                    res["dbWriteMs"].as_f64().unwrap_or(0.0),
+                    res["auditVerifyMs"].as_f64().unwrap_or(0.0)
+                )),
+                None,
+            );
+            Ok(res)
+        })())),
         "diagnostics.selfTest" => Some(ok(Ok(self_test_report(&store, &data_dir)))),
         "diagnostics.testAll" => Some(ok({
             let providers = { let db = state.db.lock().await; db.providers.clone() };

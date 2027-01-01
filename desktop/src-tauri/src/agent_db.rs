@@ -711,6 +711,17 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
             }
             let _ = conn.execute_batch("PRAGMA user_version = 9;");
         }
+        if version < 10 {
+            // Performance (0.47): indexes for the hottest lookups (runs by session, usage and audit by run,
+            // recent sessions). CREATE INDEX IF NOT EXISTS keeps the migration idempotent.
+            let _ = conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, created_at DESC);
+                 CREATE INDEX IF NOT EXISTS idx_usage_run ON usage(run_id);
+                 CREATE INDEX IF NOT EXISTS idx_audit_run ON audit(run_id);
+                 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+                 PRAGMA user_version = 10;",
+            );
+        }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
             .query_row(
@@ -2672,6 +2683,104 @@ CREATE TRIGGER IF NOT EXISTS trg_fts_audit_ad AFTER DELETE ON audit BEGIN UPDATE
         Ok(json!({
             "messages": messages, "audit": audit, "runs": runs, "sessions": sessions,
             "messagesDays": messages_days, "auditDays": audit_days, "runsDays": runs_days
+        }))
+    }
+
+    // ------------------------------------------------------------ health & maintenance (0.47)
+    /// Database health snapshot: quick_check, page/freelist stats and row counts for the main tables.
+    pub fn health_stats(&self) -> Value {
+        let Ok(conn) = self.conn() else {
+            return json!({"ok": false, "quickCheck": "inaccessible"});
+        };
+        let quick: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .unwrap_or_else(|_| "error".to_string());
+        let pragma_i64 = |name: &str| -> i64 {
+            conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        let page_size = pragma_i64("page_size");
+        let page_count = pragma_i64("page_count");
+        let freelist = pragma_i64("freelist_count");
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap_or_default();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        let free_ratio = if page_count > 0 {
+            freelist as f64 / page_count as f64
+        } else {
+            0.0
+        };
+        json!({
+            "ok": quick.eq_ignore_ascii_case("ok"),
+            "quickCheck": quick,
+            "pageSize": page_size,
+            "pageCount": page_count,
+            "freelistCount": freelist,
+            "freeRatio": (free_ratio * 1000.0).round() / 1000.0,
+            "journalMode": journal,
+            "tables": {
+                "sessions": count("sessions"),
+                "messages": count("messages"),
+                "runs": count("runs"),
+                "audit": count("audit"),
+                "memories": count("memories"),
+                "usage": count("usage"),
+                "ragVectors": count("rag_vectors"),
+            }
+        })
+    }
+
+    /// Runs ANALYZE, PRAGMA optimize and a WAL checkpoint; optionally VACUUMs to reclaim free pages.
+    pub fn optimize(&self, vacuum: bool) -> Result<Value, String> {
+        let conn = self.conn()?;
+        let quick_before: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .unwrap_or_default();
+        let page_count_before: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        let freelist_before: i64 = conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        conn.execute_batch("ANALYZE; PRAGMA optimize;")
+            .map_err(|e| format!("Optimisation SQLite : {e}"))?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let mut vacuumed = false;
+        if vacuum {
+            conn.execute_batch("VACUUM;")
+                .map_err(|e| format!("VACUUM SQLite : {e}"))?;
+            vacuumed = true;
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        let quick_after: String = conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .unwrap_or_default();
+        let page_count_after: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        let freelist_after: i64 = conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        let ratio = |pages: i64, free: i64| -> f64 {
+            if pages > 0 {
+                free as f64 / pages as f64
+            } else {
+                0.0
+            }
+        };
+        Ok(json!({
+            "vacuumed": vacuumed,
+            "quickCheckBefore": quick_before,
+            "quickCheck": quick_after,
+            "ok": quick_after.eq_ignore_ascii_case("ok"),
+            "freelistBefore": freelist_before,
+            "freelistAfter": freelist_after,
+            "freeRatioBefore": (ratio(page_count_before, freelist_before) * 1000.0).round() / 1000.0,
+            "freeRatioAfter": (ratio(page_count_after, freelist_after) * 1000.0).round() / 1000.0,
         }))
     }
 

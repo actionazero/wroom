@@ -30,6 +30,9 @@ Chromium headless, avec le pont Tauri `window.muse` remplacé par un bridge dét
 - **Diagnostics** : santé complète, auto-test, export/import de clé de récupération, historique
   workspace (diff + restauration), point d'ancrage d'audit, export d'usage, réparation depuis
   sauvegarde.
+- **Santé & performance 0.47** (`e2e/health47.spec.ts`) : score de santé, contrôles détaillés,
+  métriques processus/démarrage, répartition du stockage, optimisation + VACUUM, analyse puis
+  nettoyage des caches et benchmark local.
 - **Storyboard éditable & Activité** : modification/réordonnancement/ajout de scènes avant
   lancement, export d'ancrage d'audit et d'usage JSON/CSV.
 - **Timeline vidéo** : ajout/undo/redo/réordonnancement de segments, génération de vignettes de

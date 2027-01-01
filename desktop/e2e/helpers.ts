@@ -1092,6 +1092,95 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
             api: { enabled: true, port: 47821 },
             diskFreeBytes: 100 * 1024 * 1024 * 1024,
           });
+        case "diagnostics.health":
+          return ok({
+            generatedAt: Date.now(),
+            score: 92,
+            status: "attention",
+            checks: [
+              { id: "database", status: "ok", critical: true, bytes: 4096, freeRatio: 0.02, quickCheck: "ok" },
+              { id: "audit", status: "ok", critical: true, checked: state.audit.length },
+              { id: "backups", status: "ok", critical: false, count: state.backups.length, latestAgeHours: 3 },
+              { id: "disk", status: "ok", critical: true, freeBytes: 100 * 1024 * 1024 * 1024 },
+              { id: "workspace", status: "ok", critical: false, files: state.workspaceFiles.length, bytes: 84, skipped: 0, conflicts: 0, encrypted: true },
+              { id: "worker", status: "ok", critical: false, running: true },
+              { id: "maintenance", status: "warn", critical: false, lastOptimizeAt: 0, lastVacuumAt: 0, lastCleanupAt: 0, freeRatio: 0.02 },
+              { id: "memory", status: "ok", critical: false, rssBytes: 256 * 1024 * 1024 },
+              { id: "providers", status: "ok", critical: false, providers: 1 },
+            ],
+            storage: {
+              totalBytes: 200 * 1024 * 1024,
+              totalFiles: 42,
+              cacheBytes: 4096,
+              items: [
+                { key: "databases", files: 2, bytes: 4096 },
+                { key: "backups", files: state.backups.length, bytes: 80 * 1024 * 1024 },
+                { key: "models", files: 0, bytes: 0 },
+                { key: "browserProfile", files: 1, bytes: 100 * 1024 * 1024 },
+                { key: "caches", files: 2, bytes: 4096 },
+                { key: "logs", files: 0, bytes: 0 },
+                { key: "other", files: 37, bytes: 20 * 1024 * 1024 },
+              ],
+            },
+            runtime: {
+              pid: 1234,
+              uptimeSecs: 120,
+              startupMs: 210,
+              uiReadyMs: 340,
+              uiScriptMs: 120,
+              uiSnapshotMs: 80,
+              process: { rssBytes: 256 * 1024 * 1024, peakRssBytes: 300 * 1024 * 1024, threads: 24, openFds: 48, cpuPercent: 1.5, loadAvg: [0.4, 0.2, 0.1] },
+              dbPool: { opened: 3, idle: 2 },
+              slowCommands: [
+                { command: "job.query", count: 12, totalMs: 42, avgMs: 3.5, maxMs: 12, lastMs: 2 },
+                { command: "diagnostics.status", count: 2, totalMs: 18, avgMs: 9, maxMs: 11, lastMs: 7 },
+              ],
+            },
+            database: { ok: true, quickCheck: "ok", pageSize: 4096, pageCount: 64, freelistCount: 1, freeRatio: 0.02 },
+            maintenance: { lastOptimizeAt: 0, lastVacuumAt: 0, lastCleanupAt: 0, lastCleanupBytes: 0, lastCleanupFiles: 0, lastBenchmark: null, history: [] },
+          });
+        case "diagnostics.optimize":
+          return ok({
+            vacuum: !!inp.vacuum,
+            beforeBytes: 1048576,
+            afterBytes: 900000,
+            savedBytes: 148576,
+            durationMs: 42,
+            quickCheck: "ok",
+            ok: true,
+            freelistBefore: 24,
+            freelistAfter: 2,
+            freeRatioBefore: 0.12,
+            freeRatioAfter: 0.01,
+            lastOptimizeAt: Date.now(),
+            lastVacuumAt: inp.vacuum ? Date.now() : 0,
+          });
+        case "diagnostics.cleanup":
+          return ok({
+            dryRun: !!inp.dryRun,
+            files: 2,
+            bytes: 4096,
+            categories: [
+              { key: "thumbs", files: 2, bytes: 4096 },
+              { key: "tmp", files: 0, bytes: 0 },
+              { key: "publishCache", files: 0, bytes: 0 },
+              { key: "logs", files: 0, bytes: 0 },
+              { key: "screenshots", files: 0, bytes: 0 },
+            ],
+            scannedAt: Date.now(),
+            ...(inp.dryRun ? {} : { recordedAt: Date.now() }),
+          });
+        case "diagnostics.benchmark":
+          return ok({
+            timestamp: Date.now(),
+            dbReadMs: 1.2,
+            dbWriteMs: 3.4,
+            auditVerifyMs: 2.1,
+            workspaceStatusMs: 0.8,
+            totalMs: 18,
+            auditEntries: state.audit.length,
+            level: "ok",
+          });
         case "diagnostics.selfTest":
           return ok({
             ok: true,

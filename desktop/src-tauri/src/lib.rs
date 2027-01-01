@@ -12,6 +12,7 @@ mod documents;
 mod egress;
 mod engine;
 mod gateway;
+mod health;
 mod jobs;
 mod mcp_client;
 mod media;
@@ -310,6 +311,7 @@ fn spawn_ipc_listener(handle: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let boot_started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("Wroom {}", env!("CARGO_PKG_VERSION"));
@@ -375,6 +377,10 @@ pub fn run() {
                 eprintln!("Coffre au repos : {e}");
             }
             let state = AppState::load(paths);
+            state.startup_ms.store(
+                boot_started.elapsed().as_millis() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             app.manage(state);
             let dd = app.state::<AppState>().paths.data_dir.clone();
             browser::cleanup_orphan(&dd);

@@ -87,6 +87,12 @@ pub struct AppState {
         std::sync::Arc<tokio::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub agent: crate::agent_db::AgentStore,
     pub started: std::time::Instant,
+    /// Backend startup duration measured from `run()` to the loaded state (milliseconds).
+    pub startup_ms: std::sync::atomic::AtomicU64,
+    /// Renderer ready/script/snapshot timings reported by `app.markReady` (milliseconds).
+    pub ui_ready_ms: std::sync::atomic::AtomicU64,
+    pub ui_script_ms: std::sync::atomic::AtomicU64,
+    pub ui_snapshot_ms: std::sync::atomic::AtomicU64,
 }
 
 fn copy_tree(src: &Path, dst: &Path) {
@@ -309,6 +315,10 @@ impl AppState {
             run_cancels: std::sync::Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             agent,
             started: std::time::Instant::now(),
+            startup_ms: std::sync::atomic::AtomicU64::new(0),
+            ui_ready_ms: std::sync::atomic::AtomicU64::new(0),
+            ui_script_ms: std::sync::atomic::AtomicU64::new(0),
+            ui_snapshot_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }

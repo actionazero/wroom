@@ -308,7 +308,7 @@ async fn openapi() -> Json<Value> {
         "servers": [{"url": "http://127.0.0.1:47821"}],
         "paths": {
             "/v1/status": {"get": {"summary": "Status of accounts, queue and employees"}},
-            "/v1/health": {"get": {"summary": "Detailed public health of the local service (no secrets)"}},
+            "/v1/health": {"get": {"summary": "Detailed public health of the local service: score, checks, storage and performance metrics (no secrets)"}},
             "/v1/usage/export": {"get": {"summary": "Export token usage and costs (format=csv|json, days=30)"}},
             "/v1/jobs": {"get": {"summary": "List jobs"}, "post": {"summary": "Create an image or video job"}},
             "/v1/jobs/{id}": {"get": {"summary": "Read one job"}},
@@ -375,12 +375,27 @@ async fn health(State(ctx): State<Arc<ApiCtx>>) -> Response {
             }
         }
     }
-    let audit_ok = st
+    let audit_report = st
         .agent
         .audit_verify()
-        .ok()
-        .and_then(|v| v["ok"].as_bool())
-        .unwrap_or(false);
+        .unwrap_or_else(|e| json!({"ok": false, "reason": e}));
+    let audit_ok = audit_report["ok"].as_bool().unwrap_or(false);
+    let worker_ok =
+        worker["running"].as_bool().unwrap_or(false) && worker["pingOk"].as_bool().unwrap_or(false);
+    let providers = st
+        .db
+        .try_lock()
+        .map(|db| db.providers.iter().filter(|p| p.enabled).count())
+        .unwrap_or(0);
+    let performance = crate::health::runtime_metrics(&st);
+    let health = crate::health::health_report(
+        &st.agent,
+        &st.paths.data_dir,
+        &audit_report,
+        worker_ok,
+        providers,
+        performance.clone(),
+    );
     let healthy = db_ok && audit_ok;
     (
         if healthy {
@@ -401,7 +416,15 @@ async fn health(State(ctx): State<Arc<ApiCtx>>) -> Response {
             "audit": {"integrity": audit_ok},
             "vault": crate::vault::status(&st.paths.data_dir),
             "lastAutoBackup": st.agent.kv_get("lastAutoBackup").and_then(|v| v.parse::<i64>().ok()),
-            "api": {"listening": true, "port": st.api_port_bound.load(Ordering::Relaxed)}
+            "api": {"listening": true, "port": st.api_port_bound.load(Ordering::Relaxed)},
+            "health": {
+                "score": health["score"],
+                "status": health["status"],
+                "checks": health["checks"],
+                "storage": health["storage"],
+                "maintenance": health["maintenance"]
+            },
+            "performance": performance
         })),
     )
         .into_response()
