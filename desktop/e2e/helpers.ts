@@ -201,6 +201,8 @@ function buildOptions(opts: MockOptions) {
       ],
       employees: [],
       characters: [],
+      promptPresets: [],
+      savedViews: [],
       api: {
         enabled: true,
         port: 47821,
@@ -286,6 +288,8 @@ function buildOptions(opts: MockOptions) {
     },
     vaultEnabled: false,
     characters: [],
+    promptPresets: [],
+    savedViews: [],
   };
 }
 
@@ -375,6 +379,15 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           if (inp.collectionId) list = list.filter((a) => inp.collectionId === "__none" ? !a.collectionId : a.collectionId === inp.collectionId);
           if (inp.tag) list = list.filter((a) => (a.tags ?? []).some((x: string) => x.toLowerCase() === String(inp.tag).toLowerCase()));
           if (inp.search) list = list.filter((a) => String(a.prompt ?? "").toLowerCase().includes(String(inp.search).toLowerCase()));
+          const byNewest = (a: Any, b: Any) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0);
+          switch (inp.sort) {
+            case "oldest": list = [...list].sort((a, b) => byNewest(b, a)); break;
+            case "largest": list = [...list].sort((a, b) => Number(b.bytes ?? 0) - Number(a.bytes ?? 0) || byNewest(a, b)); break;
+            case "smallest": list = [...list].sort((a, b) => Number(a.bytes ?? 0) - Number(b.bytes ?? 0) || byNewest(a, b)); break;
+            case "longest": list = [...list].sort((a, b) => Number(b.durationMs ?? 0) - Number(a.durationMs ?? 0) || byNewest(a, b)); break;
+            case "shortest": list = [...list].sort((a, b) => Number(a.durationMs ?? 0) - Number(b.durationMs ?? 0) || byNewest(a, b)); break;
+            default: list = [...list].sort(byNewest);
+          }
           return ok({ items: clone(list), nextCursor: null, total: list.length });
         }
         case "library.facets": {
@@ -486,6 +499,55 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           state.characters = (state.characters as Any[]).filter((c) => c.id !== inp.id);
           emit("characters", clone(state.characters));
           return ok({ deleted: true, items: clone(state.characters) });
+        case "promptPreset.list":
+          return ok({ items: clone(state.promptPresets ?? []) });
+        case "promptPreset.save": {
+          const existing = (state.promptPresets as Any[]).find((p) => p.id === inp.id);
+          const now = Date.now();
+          let saved: Any;
+          if (existing) {
+            Object.assign(existing, { title: inp.title, prompt: inp.prompt, kind: inp.kind ?? "image", tags: inp.tags ?? "", favorite: inp.favorite ?? existing.favorite ?? false, updatedAt: now });
+            saved = existing;
+          } else {
+            saved = { id: `prs_e2e_${seq++}`, title: inp.title, prompt: inp.prompt, kind: inp.kind ?? "image", tags: inp.tags ?? "", favorite: !!inp.favorite, createdAt: now, updatedAt: now };
+            state.promptPresets.push(saved);
+          }
+          emit("promptPresets", clone(state.promptPresets));
+          return ok({ preset: clone(saved), items: clone(state.promptPresets) });
+        }
+        case "promptPreset.delete":
+          state.promptPresets = (state.promptPresets as Any[]).filter((p) => p.id !== inp.id);
+          emit("promptPresets", clone(state.promptPresets));
+          return ok({ deleted: true, items: clone(state.promptPresets) });
+        case "promptPreset.favorite": {
+          const p = (state.promptPresets as Any[]).find((x) => x.id === inp.id);
+          if (p) { p.favorite = !!inp.value; p.updatedAt = Date.now(); }
+          emit("promptPresets", clone(state.promptPresets));
+          return ok({ preset: clone(p ?? null), items: clone(state.promptPresets) });
+        }
+        case "library.views": {
+          const items = [...(state.savedViews as Any[])].sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0));
+          return ok({ items: clone(items) });
+        }
+        case "library.viewSave": {
+          const existing = (state.savedViews as Any[]).find((v) => v.id === inp.id);
+          const now = Date.now();
+          let saved: Any;
+          if (existing) {
+            Object.assign(existing, { name: inp.name, filter: clone(inp.filter ?? {}), updatedAt: now });
+            saved = existing;
+          } else {
+            saved = { id: `view_e2e_${seq++}`, name: inp.name, filter: clone(inp.filter ?? {}), createdAt: now, updatedAt: now };
+            state.savedViews.push(saved);
+          }
+          const items = [...(state.savedViews as Any[])].sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0));
+          emit("savedViews", clone(items));
+          return ok({ view: clone(saved), items: clone(items) });
+        }
+        case "library.viewDelete":
+          state.savedViews = (state.savedViews as Any[]).filter((v) => v.id !== inp.id);
+          emit("savedViews", clone(state.savedViews));
+          return ok({ deleted: true, items: clone(state.savedViews) });
         case "library.reveal":
           return ok({});
         case "agent.runResume":

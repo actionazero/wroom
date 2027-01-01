@@ -636,6 +636,25 @@ export interface CharacterProfile {
   updatedAt: number;
 }
 
+export interface PromptPreset {
+  id: string;
+  title: string;
+  prompt: string;
+  kind: string;
+  tags: string;
+  favorite: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SavedView {
+  id: string;
+  name: string;
+  filter: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Snapshot {
   accounts: Account[];
   proxies: Proxy[];
@@ -658,6 +677,9 @@ export interface Snapshot {
   providers?: ProviderView[];
   /** Profils personnages sauvegardés (cohérence visuelle, 0.48). */
   characters?: CharacterProfile[];
+  /** Promptothèque et vues enregistrées de la Bibliothèque (0.49). */
+  promptPresets?: PromptPreset[];
+  savedViews?: SavedView[];
   rev: number;
 }
 

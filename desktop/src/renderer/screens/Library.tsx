@@ -1,12 +1,12 @@
 import { museExtendEligibility } from "@shared/museExtend";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertTriangle, Archive, ArrowRightToLine, AudioLines, Captions, ChevronLeft, ChevronRight, Clapperboard, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Maximize2, Music, Palette, Play, Plus, RefreshCw, RotateCw, Scissors, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Tag, Trash2, Volume2, Wand2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRightToLine, AudioLines, Bookmark, Captions, ChevronLeft, ChevronRight, Clapperboard, Columns2, Copy, Download, ExternalLink, Film, FlipHorizontal, FlipVertical, FolderOpen, FolderPlus, Heart, Image as ImageIcon, Images, Info, Layers, Maximize2, Music, Palette, Play, Plus, RefreshCw, RotateCw, Scissors, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Tag, Trash2, Volume2, Wand2, X } from "lucide-react";
 import type { SrtCue } from "@shared/srt";
 import { activeCueAt, formatSrtTime, makeCue, parseSrt, parseSrtTime, serializeSrt, splitCue } from "@shared/srt";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatBytes, formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
-import type { Asset, Batch, CharacterProfile, JobKind, Page } from "@shared/types";
+import type { Asset, Batch, CharacterProfile, JobKind, Page, SavedView } from "@shared/types";
 import { MOTION_PRESETS, SOCIAL_PRESETS, consistencySuffix, motionPreset, socialPreset, socialPromptSuffix } from "@shared/mediaPro";
 import { Confirm, Dialog, Menu, useLayer, useOverlayPresence } from "../components/Overlay";
 import { Button, Empty, IconButton, SectionTitle, SitePill, Spinner } from "../components/ui";
@@ -24,7 +24,7 @@ import { t } from "@shared/i18n";
 
 // S06 library grid (virtualized rows) + S06b lightbox. Files live on disk; the app only indexes them (R13).
 
-const memory: { kind: JobKind | "all"; batchId: string; account: string; collection: string; tag: string; fav: boolean; search: string; scroll: number } = { kind: "all", batchId: "", account: "", collection: "", tag: "", fav: false, search: "", scroll: 0 };
+const memory: { kind: JobKind | "all"; batchId: string; account: string; collection: string; tag: string; fav: boolean; search: string; sort: string; scroll: number } = { kind: "all", batchId: "", account: "", collection: "", tag: "", fav: false, search: "", sort: "newest", scroll: 0 };
 
 type AudioLine = { path: string; volume: number; fadeInS: number; fadeOutS: number; duck: boolean };
 
@@ -94,6 +94,11 @@ export function Library() {
   const [tag, setTag] = useState(memory.tag);
   const [fav, setFav] = useState(memory.fav);
   const [search, setSearch] = useState(memory.search);
+  const [sort, setSort] = useState(memory.sort || "newest");
+  const [views, setViews] = useState<SavedView[]>([]);
+  const [viewsOpen, setViewsOpen] = useState(false);
+  const [viewName, setViewName] = useState("");
+  const [viewsBusy, setViewsBusy] = useState(false);
   const q = useDebounced(search, 250);
   const [items, setItems] = useState<Asset[]>([]);
   const [total, setTotal] = useState(0);
@@ -139,11 +144,22 @@ export function Library() {
   const caps = useUi((s) => s.snap?.capabilities);
 
   useEffect(() => {
-    Object.assign(memory, { kind, batchId, account, collection, tag, fav, search });
-  }, [kind, batchId, account, collection, tag, fav, search]);
+    Object.assign(memory, { kind, batchId, account, collection, tag, fav, search, sort });
+  }, [kind, batchId, account, collection, tag, fav, search, sort]);
+
+  const sortLabel = (value: string) => {
+    switch (value) {
+      case "oldest": return t("Plus anciens");
+      case "largest": return t("Plus volumineux");
+      case "smallest": return t("Plus petits");
+      case "longest": return t("Plus longs");
+      case "shortest": return t("Plus courts");
+      default: return t("Plus récents");
+    }
+  };
 
   // S06-chain: a Kéo dài chain is one tile (its newest output) with “Chuỗi · n bản”.
-  const filter = useMemo(() => ({ kind: kind === "all" ? undefined : kind, batchId: batchId || undefined, accountAlias: account || undefined, collectionId: collection || undefined, tag: tag || undefined, favorite: fav || undefined, search: q || undefined, collapseChains: true }), [kind, batchId, account, collection, tag, fav, q]);
+  const filter = useMemo(() => ({ kind: kind === "all" ? undefined : kind, batchId: batchId || undefined, accountAlias: account || undefined, collectionId: collection || undefined, tag: tag || undefined, favorite: fav || undefined, search: q || undefined, sort, collapseChains: true }), [kind, batchId, account, collection, tag, fav, q, sort]);
   const matches = useCallback(
     (a: Asset) => !a.trashedAt && a.kind !== "file" && (!filter.kind || a.kind === filter.kind) && (!filter.batchId || (filter.batchId === "__standalone" ? a.batchId === null : a.batchId === filter.batchId)) && (!filter.accountAlias || a.accountAlias === filter.accountAlias) && (!filter.collectionId || (filter.collectionId === "__none" ? !a.collectionId : a.collectionId === filter.collectionId)) && (!filter.tag || (a.tags ?? []).some((x) => x.toLowerCase() === filter.tag?.toLowerCase())) && (!filter.favorite || a.favorite) && (!filter.search || a.prompt.toLowerCase().includes(filter.search.toLowerCase())),
     [filter],
@@ -172,10 +188,14 @@ export function Library() {
   useEffect(() => {
     void call<typeof facets>("library.facets", {}, { quiet: true }).then(setFacets, () => undefined);
   }, [total]);
+  useEffect(() => {
+    void call<{ items: SavedView[] }>("library.views", {}, { quiet: true }).then((r) => setViews(r?.items ?? []), () => undefined);
+  }, []);
   useEffect(
     () =>
       onEntity((type, p) => {
         if (type === "collections") { void load(false, null); return; }
+        if (type === "savedViews") { setViews((p as SavedView[]) ?? []); return; }
         if (type !== "asset") return;
         const a = p as Asset;
         setItems((prev) => {
@@ -398,6 +418,53 @@ export function Library() {
     void call<typeof facets>("library.facets", {}, { quiet: true }).then(setFacets, () => undefined);
   };
 
+  const saveCurrentView = async () => {
+    if (viewsBusy || !viewName.trim()) return;
+    setViewsBusy(true);
+    try {
+      const r = await call<{ items?: SavedView[] }>("library.viewSave", { name: viewName.trim(), filter });
+      setViews(r?.items ?? []);
+      setViewName("");
+      pushToast({ tone: "ok", title: t("Vue enregistrée") }, 2500);
+    } catch {
+      /* toast */
+    } finally {
+      setViewsBusy(false);
+    }
+  };
+  const applyView = (view: SavedView) => {
+    const f = (view.filter ?? {}) as Record<string, unknown>;
+    setKind((f.kind as JobKind | undefined) ?? "all");
+    setBatchId(typeof f.batchId === "string" ? f.batchId : "");
+    setAccount(typeof f.accountAlias === "string" ? f.accountAlias : "");
+    setCollection(typeof f.collectionId === "string" ? f.collectionId : "");
+    setTag(typeof f.tag === "string" ? f.tag : "");
+    setFav(!!f.favorite);
+    setSearch(typeof f.search === "string" ? f.search : "");
+    setSort(typeof f.sort === "string" ? f.sort : "newest");
+    setViewsOpen(false);
+    pushToast({ tone: "ok", title: t("Vue appliquée : {name}", { name: view.name }) }, 2500);
+  };
+  const deleteView = async (id: string) => {
+    try {
+      const r = await call<{ items?: SavedView[] }>("library.viewDelete", { id });
+      setViews(r?.items ?? []);
+      pushToast({ tone: "ok", title: t("Vue supprimée") }, 2500);
+    } catch {
+      /* toast */
+    }
+  };
+  const viewSummary = (view: SavedView) => {
+    const f = (view.filter ?? {}) as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof f.kind === "string") parts.push(f.kind === "video" ? t("Vidéos") : t("Images"));
+    if (f.favorite) parts.push(t("Favoris"));
+    if (typeof f.tag === "string" && f.tag) parts.push(`#${f.tag}`);
+    if (typeof f.search === "string" && f.search) parts.push(`« ${f.search} »`);
+    if (typeof f.sort === "string" && f.sort !== "newest") parts.push(sortLabel(f.sort));
+    return parts.length ? parts.join(" · ") : t("Tous les médias");
+  };
+
   return (
     <div className="flex h-full flex-col px-8 pt-6">
       <SectionTitle
@@ -478,6 +545,19 @@ export function Library() {
         <Button size="sm" variant="ghost" icon={<Columns2 className="size-4" />} onClick={() => void loadDuplicates()}>{t("Doublons")}</Button>
         <Button size="sm" variant={fav ? "primary" : "secondary"} icon={<Heart className="size-4" fill={fav ? "currentColor" : "none"} />} onClick={() => setFav((f) => !f)} aria-pressed={fav}>
           {t("Yêu thích")}
+        </Button>
+        <Menu
+          label={t("Trier la bibliothèque")}
+          width={220}
+          items={["newest", "oldest", "largest", "smallest", "longest", "shortest"].map((value) => ({ label: sortLabel(value), checked: sort === value, onSelect: () => setSort(value) }))}
+          trigger={(p) => (
+            <Button size="sm" variant="ghost" icon={<SlidersHorizontal className="size-4" />} {...p}>
+              {sortLabel(sort)}
+            </Button>
+          )}
+        />
+        <Button size="sm" variant="ghost" icon={<Bookmark className="size-4" />} onClick={() => setViewsOpen(true)}>
+          {t("Vues")}
         </Button>
         <div className="relative ml-auto w-[280px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-3" aria-hidden />
@@ -723,6 +803,36 @@ export function Library() {
               <span className="text-xs text-ink-3">{t("Un format réseau social recadre au centre puis redimensionne exactement (JPEG par défaut).")}</span>
             </div>
             <p className="text-xs text-ink-3">{t("Laissez largeur et hauteur vides pour conserver les dimensions d'origine.")}</p>
+          </div>
+        </Dialog>
+      )}
+      {viewsOpen && (
+        <Dialog
+          open
+          onClose={() => !viewsBusy && setViewsOpen(false)}
+          title={t("Vues enregistrées")}
+          width={560}
+          footer={<Button variant="ghost" onClick={() => setViewsOpen(false)} disabled={viewsBusy}>{t("Fermer")}</Button>}
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <input aria-label={t("Nom de la vue")} value={viewName} onChange={(e) => setViewName(e.target.value)} placeholder={t("Ex. Portraits favoris en vidéo")} className="h-9 min-w-[200px] flex-1 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+              <Button size="sm" icon={<Bookmark className="size-3.5" />} loading={viewsBusy} disabled={!viewName.trim()} onClick={() => void saveCurrentView()}>{t("Enregistrer la vue actuelle")}</Button>
+            </div>
+            <p className="text-xs text-ink-3">{t("Enregistre les filtres actifs (type, collection, tag, favoris, recherche et tri) pour les retrouver en un clic.")}</p>
+            {views.length === 0 && <p className="text-sm text-ink-3">{t("Aucune vue enregistrée pour l'instant.")}</p>}
+            <div className="flex max-h-[320px] flex-col gap-2 overflow-y-auto">
+              {views.map((v) => (
+                <div key={v.id} className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line/60 bg-surface/60 px-3 py-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-ink">{v.name}</div>
+                    <div className="text-ink-3">{viewSummary(v)}</div>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => applyView(v)}>{t("Appliquer")}</Button>
+                  <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => void deleteView(v.id)}>{t("Supprimer")}</Button>
+                </div>
+              ))}
+            </div>
           </div>
         </Dialog>
       )}
@@ -1853,6 +1963,18 @@ export function Lightbox() {
               </Button>
               <Button icon={<Copy className="size-4" />} onClick={() => void act("library.copyFile", { assetId: asset.id }, t("Đã chép file"))}>
                 {t("Chép file")}
+              </Button>
+              <Button
+                icon={<Sparkles className="size-4" />}
+                onClick={() => {
+                  setDraft({ prompt: asset.prompt, kind: asset.kind === "video" ? "video" : "image", autoMode: false, mode: "text", references: [] });
+                  close();
+                  navigate("/studio");
+                  focusComposer();
+                  pushToast({ tone: "ok", title: t("Prompt renvoyé au Studio") }, 2500);
+                }}
+              >
+                {t("Réutiliser le prompt")}
               </Button>
               {asset.kind === "image" && <Button icon={<Wand2 className="size-4" />} onClick={openImageEditor}>{t("Modifier l'image (recadrer, redimensionner, convertir)")}</Button>}
               <Button icon={<Info className="size-4" />} onClick={() => void openMetadata()}>{t("Informations, EXIF & tags")}</Button>

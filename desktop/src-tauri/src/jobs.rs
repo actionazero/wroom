@@ -1884,6 +1884,7 @@ pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
     let from_date = input.get("fromDate").and_then(|v| v.as_i64());
     let to_date = input.get("toDate").and_then(|v| v.as_i64());
     let cursor = input.get("cursor").and_then(|v| v.as_i64());
+    let sort = get_opt_s(input, "sort").unwrap_or_else(|| "newest".into());
     let limit = input
         .get("limit")
         .and_then(|v| v.as_i64())
@@ -1965,7 +1966,32 @@ pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
             true
         })
         .collect();
-    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    match sort.as_str() {
+        "oldest" => items.sort_by(|a, b| a.created_at.cmp(&b.created_at)),
+        "largest" => items.sort_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        }),
+        "smallest" => items.sort_by(|a, b| {
+            a.bytes
+                .cmp(&b.bytes)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        }),
+        "longest" => items.sort_by(|a, b| {
+            b.duration_ms
+                .unwrap_or(0)
+                .cmp(&a.duration_ms.unwrap_or(0))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        }),
+        "shortest" => items.sort_by(|a, b| {
+            a.duration_ms
+                .unwrap_or(0)
+                .cmp(&b.duration_ms.unwrap_or(0))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        }),
+        _ => items.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+    }
     if collapse {
         let mut seen = std::collections::HashSet::new();
         items.retain(|a| match &a.chain_id {
@@ -1974,23 +2000,48 @@ pub fn cmd_library_query(db: &Db, input: &Value) -> Result<Value, CmdError> {
         });
     }
     let total = items.len();
-    let filtered: Vec<&Asset> = match cursor {
-        Some(c) => items.into_iter().filter(|a| a.created_at < c).collect(),
-        None => items,
-    };
-    let has_more = filtered.len() > limit;
-    let page: Vec<Value> = filtered
-        .into_iter()
-        .take(limit)
-        .map(|a| asset_view(db, a))
-        .collect();
-    let next_cursor = if has_more {
-        page.last()
-            .and_then(|v| v.get("createdAt"))
-            .and_then(|v| v.as_i64())
+    let offset_sort = !matches!(sort.as_str(), "newest" | "oldest");
+    let (page_refs, next_cursor): (Vec<&Asset>, Option<i64>) = if offset_sort {
+        let skip = match cursor {
+            Some(c) if c < 0 => ((-c - 1) as usize).min(total),
+            _ => 0,
+        };
+        let page_refs: Vec<&Asset> = items.iter().skip(skip).take(limit).copied().collect();
+        let end = skip + page_refs.len();
+        let next = if end < total {
+            Some(-((end as i64) + 1))
+        } else {
+            None
+        };
+        (page_refs, next)
+    } else if sort == "oldest" {
+        let filtered: Vec<&Asset> = match cursor {
+            Some(c) => items.into_iter().filter(|a| a.created_at > c).collect(),
+            None => items,
+        };
+        let has_more = filtered.len() > limit;
+        let page_refs: Vec<&Asset> = filtered.into_iter().take(limit).collect();
+        let next = if has_more {
+            page_refs.last().map(|a| a.created_at)
+        } else {
+            None
+        };
+        (page_refs, next)
     } else {
-        None
+        let filtered: Vec<&Asset> = match cursor {
+            Some(c) => items.into_iter().filter(|a| a.created_at < c).collect(),
+            None => items,
+        };
+        let has_more = filtered.len() > limit;
+        let page_refs: Vec<&Asset> = filtered.into_iter().take(limit).collect();
+        let next = if has_more {
+            page_refs.last().map(|a| a.created_at)
+        } else {
+            None
+        };
+        (page_refs, next)
     };
+    let page: Vec<Value> = page_refs.into_iter().map(|a| asset_view(db, a)).collect();
     Ok(json!({"items": page, "nextCursor": next_cursor, "total": total}))
 }
 
@@ -2706,5 +2757,71 @@ mod tests {
         );
         assert!(bad.is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn library_query_sorts_and_paginates_by_offset() {
+        let mut db = Db::new("/tmp/lib".into());
+        let mk = |id: &str, created: i64, bytes: i64, duration: Option<i64>| Asset {
+            id: id.into(),
+            job_id: "j".into(),
+            batch_id: None,
+            path: format!("/tmp/{id}.png"),
+            sha256: id.into(),
+            kind: if duration.is_some() {
+                "video".into()
+            } else {
+                "image".into()
+            },
+            mime: "image/png".into(),
+            width: 100,
+            height: 100,
+            duration_ms: duration,
+            filename: None,
+            bytes,
+            favorite: false,
+            trashed_at: None,
+            missing: false,
+            account_alias: None,
+            prompt: id.into(),
+            site: "local".into(),
+            parent_asset_id: None,
+            chain_id: None,
+            step_index: None,
+            source_status: None,
+            source_owner_id: None,
+            source_via: None,
+            tags: vec![],
+            collection_id: None,
+            created_at: created,
+            rev: 1,
+        };
+        db.assets.push(mk("a", 100, 50, None));
+        db.assets.push(mk("b", 200, 500, Some(8000)));
+        db.assets.push(mk("c", 300, 10, Some(2000)));
+        let newest = cmd_library_query(&db, &json!({"sort": "newest"})).unwrap();
+        assert_eq!(newest["items"][0]["id"], "c");
+        let oldest = cmd_library_query(&db, &json!({"sort": "oldest"})).unwrap();
+        assert_eq!(oldest["items"][0]["id"], "a");
+        let largest = cmd_library_query(&db, &json!({"sort": "largest"})).unwrap();
+        assert_eq!(largest["items"][0]["id"], "b");
+        let smallest = cmd_library_query(&db, &json!({"sort": "smallest"})).unwrap();
+        assert_eq!(smallest["items"][0]["id"], "c");
+        let longest = cmd_library_query(&db, &json!({"sort": "longest"})).unwrap();
+        assert_eq!(longest["items"][0]["id"], "b");
+        let shortest = cmd_library_query(&db, &json!({"sort": "shortest"})).unwrap();
+        assert_eq!(shortest["items"][0]["id"], "a");
+        // Offset cursor pagination for non-date sorts (negative cursor).
+        let page1 = cmd_library_query(&db, &json!({"sort": "largest", "limit": 2})).unwrap();
+        assert_eq!(page1["items"].as_array().unwrap().len(), 2);
+        let cursor = page1["nextCursor"].as_i64().unwrap();
+        assert!(cursor < 0);
+        let page2 = cmd_library_query(
+            &db,
+            &json!({"sort": "largest", "limit": 2, "cursor": cursor}),
+        )
+        .unwrap();
+        assert_eq!(page2["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page2["items"][0]["id"], "c");
+        assert!(page2["nextCursor"].is_null());
     }
 }

@@ -232,6 +232,14 @@ async function main() {
     if (!characters || !Array.isArray(characters.items)) {
       throw new Error(`character.list incomplet: ${JSON.stringify(characters)}`);
     }
+    const promptPresets = await invoke("promptPreset.list", {});
+    if (!promptPresets || !Array.isArray(promptPresets.items)) {
+      throw new Error(`promptPreset.list incomplet: ${JSON.stringify(promptPresets)}`);
+    }
+    const savedViews = await invoke("library.views", {});
+    if (!savedViews || !Array.isArray(savedViews.items)) {
+      throw new Error(`library.views incomplet: ${JSON.stringify(savedViews)}`);
+    }
     if (typeof health.json?.health?.score !== "number" || !health.json?.performance?.process) {
       throw new Error(`/v1/health sans health/performance: ${health.text.slice(0, 300)}`);
     }

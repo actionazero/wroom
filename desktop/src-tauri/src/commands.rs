@@ -187,6 +187,13 @@ fn is_known_command(c: &str) -> bool {
             | "character.list"
             | "character.save"
             | "character.delete"
+            | "promptPreset.list"
+            | "promptPreset.save"
+            | "promptPreset.delete"
+            | "promptPreset.favorite"
+            | "library.views"
+            | "library.viewSave"
+            | "library.viewDelete"
             | "video.trim"
             | "video.frame"
             | "video.frames"
@@ -1534,6 +1541,207 @@ fn cmd_image_edit(
     Ok(json!({"asset": serde_json::to_value(&asset).unwrap_or(json!({}))}))
 }
 
+fn cmd_prompt_preset_list(db: &Db) -> Result<Value, CmdError> {
+    Ok(json!({"items": db.prompt_presets}))
+}
+
+fn cmd_prompt_preset_save(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let title = get_s(input, "title").trim().to_string();
+    let prompt = get_s(input, "prompt").trim().to_string();
+    if title.is_empty() {
+        return Err(CmdError::validation("Titre du prompt requis."));
+    }
+    if title.chars().count() > 80 {
+        return Err(CmdError::validation(
+            "Titre du prompt trop long (80 caractères max).",
+        ));
+    }
+    if prompt.is_empty() {
+        return Err(CmdError::validation("Texte du prompt requis."));
+    }
+    if prompt.chars().count() > 4000 {
+        return Err(CmdError::validation(
+            "Prompt trop long (4000 caractères max).",
+        ));
+    }
+    let kind = {
+        let k = input
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("image")
+            .trim()
+            .to_ascii_lowercase();
+        if matches!(k.as_str(), "image" | "video" | "chat" | "agent" | "any") {
+            k
+        } else {
+            "image".into()
+        }
+    };
+    let tags = input
+        .get("tags")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let now = now_ms();
+    let id = get_opt_s(input, "id").unwrap_or_default();
+    let preset = if id.is_empty() {
+        let favorite = input
+            .get("favorite")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let p = PromptPreset {
+            id: new_id("prs_", 12),
+            title,
+            prompt,
+            kind,
+            tags,
+            favorite,
+            created_at: now,
+            updated_at: now,
+        };
+        db.prompt_presets.push(p.clone());
+        p
+    } else {
+        let p = db
+            .prompt_presets
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CmdError::not_found("Prompt enregistré introuvable."))?;
+        p.title = title;
+        p.prompt = prompt;
+        p.kind = kind;
+        p.tags = tags;
+        if let Some(fav) = input.get("favorite").and_then(|v| v.as_bool()) {
+            p.favorite = fav;
+        }
+        p.updated_at = now;
+        p.clone()
+    };
+    db.bump();
+    emit(db, events, "promptPresets", json!(db.prompt_presets));
+    Ok(json!({"preset": preset, "items": db.prompt_presets}))
+}
+
+fn cmd_prompt_preset_delete(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let before = db.prompt_presets.len();
+    db.prompt_presets.retain(|p| p.id != id);
+    if db.prompt_presets.len() == before {
+        return Err(CmdError::not_found("Prompt enregistré introuvable."));
+    }
+    db.bump();
+    emit(db, events, "promptPresets", json!(db.prompt_presets));
+    Ok(json!({"deleted": true, "items": db.prompt_presets}))
+}
+
+fn cmd_prompt_preset_favorite(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let value = get_b(input, "value");
+    let preset = {
+        let p = db
+            .prompt_presets
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CmdError::not_found("Prompt enregistré introuvable."))?;
+        p.favorite = value;
+        p.updated_at = now_ms();
+        p.clone()
+    };
+    db.bump();
+    emit(db, events, "promptPresets", json!(db.prompt_presets));
+    Ok(json!({"preset": preset, "items": db.prompt_presets}))
+}
+
+fn cmd_library_views(db: &Db) -> Result<Value, CmdError> {
+    let mut items = db.saved_views.clone();
+    items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(json!({"items": items}))
+}
+
+fn cmd_library_view_save(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let name = get_s(input, "name").trim().to_string();
+    if name.is_empty() {
+        return Err(CmdError::validation("Nom de la vue requis."));
+    }
+    if name.chars().count() > 80 {
+        return Err(CmdError::validation(
+            "Nom de la vue trop long (80 caractères max).",
+        ));
+    }
+    let filter = input.get("filter").cloned().unwrap_or_else(|| json!({}));
+    if !filter.is_object() {
+        return Err(CmdError::validation("Filtre de vue invalide."));
+    }
+    if filter.to_string().len() > 4000 {
+        return Err(CmdError::validation("Filtre de vue trop volumineux."));
+    }
+    let now = now_ms();
+    let id = get_opt_s(input, "id").unwrap_or_default();
+    let view = if id.is_empty() {
+        let v = SavedView {
+            id: new_id("view_", 12),
+            name,
+            filter,
+            created_at: now,
+            updated_at: now,
+        };
+        db.saved_views.push(v.clone());
+        v
+    } else {
+        let v = db
+            .saved_views
+            .iter_mut()
+            .find(|v| v.id == id)
+            .ok_or_else(|| CmdError::not_found("Vue enregistrée introuvable."))?;
+        v.name = name;
+        v.filter = filter;
+        v.updated_at = now;
+        v.clone()
+    };
+    db.bump();
+    let mut items = db.saved_views.clone();
+    items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    emit(db, events, "savedViews", json!(items));
+    Ok(json!({"view": view, "items": items}))
+}
+
+fn cmd_library_view_delete(
+    db: &mut Db,
+    events: &mut Vec<EventItem>,
+    input: &Value,
+) -> Result<Value, CmdError> {
+    let id = get_s(input, "id");
+    let before = db.saved_views.len();
+    db.saved_views.retain(|v| v.id != id);
+    if db.saved_views.len() == before {
+        return Err(CmdError::not_found("Vue enregistrée introuvable."));
+    }
+    db.bump();
+    let mut items = db.saved_views.clone();
+    items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    emit(db, events, "savedViews", json!(items));
+    Ok(json!({"deleted": true, "items": items}))
+}
+
 fn image_output_format(input: &Value, src_path: &Path, default: &str) -> String {
     let raw = input
         .get("format")
@@ -2451,6 +2659,13 @@ async fn run(
         "character.list" => cmd_character_list(db),
         "character.save" => cmd_character_save(db, events, input),
         "character.delete" => cmd_character_delete(db, events, input),
+        "promptPreset.list" => cmd_prompt_preset_list(db),
+        "promptPreset.save" => cmd_prompt_preset_save(db, events, input),
+        "promptPreset.delete" => cmd_prompt_preset_delete(db, events, input),
+        "promptPreset.favorite" => cmd_prompt_preset_favorite(db, events, input),
+        "library.views" => cmd_library_views(db),
+        "library.viewSave" => cmd_library_view_save(db, events, input),
+        "library.viewDelete" => cmd_library_view_delete(db, events, input),
         "video.trim" => cmd_video_trim(db, events, input).await,
         "video.frame" => cmd_video_frame(db, events, input).await,
         "video.frames" => cmd_video_frames(db, events, input).await,
@@ -3448,5 +3663,67 @@ mod tests {
         assert_eq!(deleted["deleted"], true);
         assert!(deleted["items"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn prompt_presets_and_saved_views_commands_work() {
+        let mut db = Db::default();
+        let mut events = Vec::new();
+        let saved = cmd_prompt_preset_save(
+            &mut db,
+            &mut events,
+            &json!({"title": "Renard hiver", "prompt": "Un renard roux dans la neige", "kind": "image", "tags": "animal, hiver"}),
+        )
+        .unwrap();
+        let id = saved["preset"]["id"].as_str().unwrap().to_string();
+        assert_eq!(saved["items"].as_array().unwrap().len(), 1);
+        assert!(
+            cmd_prompt_preset_save(&mut db, &mut events, &json!({"title": "", "prompt": "x"}))
+                .is_err()
+        );
+        assert!(
+            cmd_prompt_preset_save(&mut db, &mut events, &json!({"title": "x", "prompt": ""}))
+                .is_err()
+        );
+        let fav =
+            cmd_prompt_preset_favorite(&mut db, &mut events, &json!({"id": id, "value": true}))
+                .unwrap();
+        assert_eq!(fav["preset"]["favorite"], true);
+        let updated = cmd_prompt_preset_save(&mut db, &mut events, &json!({"id": id, "title": "Renard hiver 2", "prompt": "Un renard roux", "kind": "video"})).unwrap();
+        assert_eq!(updated["preset"]["kind"], "video");
+        assert_eq!(updated["preset"]["favorite"], true);
+        let listed = cmd_prompt_preset_list(&db).unwrap();
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        let deleted = cmd_prompt_preset_delete(&mut db, &mut events, &json!({"id": id})).unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert!(deleted["items"].as_array().unwrap().is_empty());
+
+        let view = cmd_library_view_save(&mut db, &mut events, &json!({"name": "Grandes images", "filter": {"kind": "image", "favorite": true, "sort": "largest"}})).unwrap();
+        let vid = view["view"]["id"].as_str().unwrap().to_string();
+        assert_eq!(view["items"].as_array().unwrap().len(), 1);
+        assert!(
+            cmd_library_view_save(&mut db, &mut events, &json!({"name": "", "filter": {}}))
+                .is_err()
+        );
+        assert!(cmd_library_view_save(
+            &mut db,
+            &mut events,
+            &json!({"name": "X", "filter": "bad"})
+        )
+        .is_err());
+        let updated_view = cmd_library_view_save(&mut db, &mut events, &json!({"id": vid, "name": "Vidéos longues", "filter": {"kind": "video", "sort": "longest"}})).unwrap();
+        assert_eq!(updated_view["view"]["name"], "Vidéos longues");
+        assert_eq!(
+            cmd_library_views(&db).unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let removed = cmd_library_view_delete(&mut db, &mut events, &json!({"id": vid})).unwrap();
+        assert_eq!(removed["deleted"], true);
+        assert!(cmd_library_views(&db).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 }

@@ -37,6 +37,9 @@ Chromium headless, avec le pont Tauri `window.muse` remplacé par un bridge dét
   upscale ×3, format réseau social Instagram Reels, traitement par lot avec preset, animation
   image→vidéo (mouvement, personnage, format TikTok) et profils personnages + preset vidéo
   YouTube dans le composeur.
+- **Organisation & création 0.49** (`e2e/org49.spec.ts`) : promptothèque (enregistrement,
+  favori, utilisation, suppression), tri de la Bibliothèque, vue enregistrée (sauvegarde,
+  application, suppression) et réutilisation du prompt d'un média.
 - **Storyboard éditable & Activité** : modification/réordonnancement/ajout de scènes avant
   lancement, export d'ancrage d'audit et d'usage JSON/CSV.
 - **Timeline vidéo** : ajout/undo/redo/réordonnancement de segments, génération de vignettes de

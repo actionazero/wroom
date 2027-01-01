@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, Clapperboard, Clock, Columns2, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Palette, Paperclip, RectangleHorizontal, Save, Sparkles, Trash2, Users, Video, Wand2, X } from "lucide-react";
+import { ArrowUp, BookMarked, Bot, Clapperboard, Clock, Columns2, FileText, Image as ImageIcon, ImagePlus, Layers, Loader2, MessageSquare, Monitor, Palette, Paperclip, RectangleHorizontal, Save, Sparkles, Star, Trash2, Users, Video, Wand2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hasWorkingAccount } from "@shared/capabilities";
 import { CHAT_ATTACH_FILE_MAX, CHAT_ATTACH_MAX, CHAT_ATTACH_TOTAL_MAX, CHAT_PROMPT_MAX, validateChatPrompt } from "@shared/chat";
@@ -8,14 +8,14 @@ import { SOCIAL_PRESETS, socialPreset, socialPromptSuffix, consistencySuffix as 
 import { formatBytes, formatNumber } from "@shared/format";
 import { acceptsWork } from "@shared/accountMachine";
 import { capKey } from "@shared/scheduler";
-import type { CapabilityKey, CharacterProfile, JobKind, JobMode, Site } from "@shared/types";
+import type { CapabilityKey, CharacterProfile, JobKind, JobMode, PromptPreset, Site } from "@shared/types";
 import { validatePrompt } from "@shared/validate";
 import { Avatar } from "../components/Avatar";
 import { ModelSearchSelect } from "../components/ModelSearch";
 import { Dialog, Menu } from "../components/Overlay";
 import { Button, IconButton, Pill } from "../components/ui";
 import { call } from "../lib/api";
-import { getDraft, setDraft, useDraft, type Draft, type RefView } from "../lib/composer";
+import { focusComposer, getDraft, setDraft, useDraft, type Draft, type RefView } from "../lib/composer";
 import { sendAgentPrompt } from "../lib/agentBridge";
 import { navigate } from "../lib/router";
 import { pushToast, setState, useUi } from "../lib/store";
@@ -173,6 +173,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const [profileNegative, setProfileNegative] = useState("");
   const [profileRef, setProfileRef] = useState("");
   const [profileAssets, setProfileAssets] = useState<{ id: string; prompt: string }[]>([]);
+  const [promptLibOpen, setPromptLibOpen] = useState(false);
+  const [promptPresets, setPromptPresets] = useState<PromptPreset[]>([]);
+  const [promptSearch, setPromptSearch] = useState("");
+  const [promptKindFilter, setPromptKindFilter] = useState<"all" | "image" | "video">("all");
+  const [promptFavOnly, setPromptFavOnly] = useState(false);
+  const [savePromptTitle, setSavePromptTitle] = useState("");
+  const [savePromptTags, setSavePromptTags] = useState("");
+  const [promptBusy, setPromptBusy] = useState(false);
   const [chatModelChoice, setChatModelChoice] = useState(() => {
     try {
       return localStorage.getItem("wroom.chatModel") || "";
@@ -214,6 +222,15 @@ export function Composer({ centered = false }: { centered?: boolean }) {
   const root = useRef<HTMLDivElement | null>(null);
   const attach = useAttach();
   const snapCharacters = useUi((s) => s.snap?.characters);
+  const snapPromptPresets = useUi((s) => s.snap?.promptPresets);
+  useEffect(() => {
+    let live = true;
+    void call<{ items: PromptPreset[] }>("promptPreset.list", {}, { quiet: true }).then(
+      (r) => { if (live) setPromptPresets(r?.items ?? []); },
+      () => undefined,
+    );
+    return () => { live = false; };
+  }, [snapPromptPresets]);
   useEffect(() => {
     let live = true;
     void call<{ items: CharacterProfile[] }>("character.list", {}, { quiet: true }).then(
@@ -444,6 +461,56 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       setCharacters(r?.items ?? []);
       if (d.characterId === id) setDraft({ characterId: "", character: "", style: "", negative: "" });
       pushToast({ tone: "ok", title: t("Profil personnage supprimé") }, 2500);
+    } catch {
+      /* toast */
+    }
+  };
+  const filteredPromptPresets = useMemo(() => {
+    const q = promptSearch.trim().toLowerCase();
+    return promptPresets
+      .filter((p) => (promptKindFilter === "all" || p.kind === promptKindFilter || p.kind === "any") && (!promptFavOnly || p.favorite) && (!q || `${p.title} ${p.prompt} ${p.tags}`.toLowerCase().includes(q)))
+      .sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.updatedAt - a.updatedAt);
+  }, [promptPresets, promptSearch, promptKindFilter, promptFavOnly]);
+  const saveCurrentPrompt = async () => {
+    if (promptBusy || !savePromptTitle.trim() || !d.prompt.trim()) return;
+    setPromptBusy(true);
+    try {
+      const r = await call<{ items?: PromptPreset[] }>("promptPreset.save", {
+        title: savePromptTitle.trim(),
+        prompt: d.prompt.trim(),
+        kind: d.kind === "video" ? "video" : "image",
+        tags: savePromptTags.trim(),
+      });
+      setPromptPresets(r?.items ?? []);
+      setSavePromptTitle("");
+      setSavePromptTags("");
+      pushToast({ tone: "ok", title: t("Prompt enregistré") }, 2500);
+    } catch {
+      /* toast */
+    } finally {
+      setPromptBusy(false);
+    }
+  };
+  const usePromptPreset = (p: PromptPreset) => {
+    const kind: JobKind = p.kind === "video" ? "video" : p.kind === "image" ? "image" : (d.kind === "chat" || d.kind === "agent" ? "image" : d.kind);
+    setDraft({ prompt: p.prompt, kind, autoMode: false, mode: "text", references: [] });
+    setPromptLibOpen(false);
+    focusComposer();
+    pushToast({ tone: "ok", title: t("Prompt chargé : {title}", { title: p.title }) }, 2500);
+  };
+  const togglePromptFavorite = async (p: PromptPreset) => {
+    try {
+      const r = await call<{ items?: PromptPreset[] }>("promptPreset.favorite", { id: p.id, value: !p.favorite });
+      setPromptPresets(r?.items ?? []);
+    } catch {
+      /* toast */
+    }
+  };
+  const deletePromptPreset = async (id: string) => {
+    try {
+      const r = await call<{ items?: PromptPreset[] }>("promptPreset.delete", { id });
+      setPromptPresets(r?.items ?? []);
+      pushToast({ tone: "ok", title: t("Prompt supprimé") }, 2500);
     } catch {
       /* toast */
     }
@@ -910,6 +977,17 @@ export function Composer({ centered = false }: { centered?: boolean }) {
           {!textual && (
             <button
               type="button"
+              onClick={() => setPromptLibOpen(true)}
+              title={t("Enregistrer et réutiliser vos prompts favoris")}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8"
+            >
+              <BookMarked className="size-4" aria-hidden />
+              {t("Promptothèque")}
+            </button>
+          )}
+          {!textual && (
+            <button
+              type="button"
               onClick={() => { setStoryIdea(d.prompt); setStoryPlan(null); setStoryOpen(true); }}
               className="inline-flex h-10 items-center gap-1.5 rounded-full bg-ink/5 px-3.5 text-sm font-medium text-ink hover:bg-ink/8"
               title={t("Storyboard automatique multi-scènes : planifie puis lance les scènes vidéo")}
@@ -1015,6 +1093,59 @@ export function Composer({ centered = false }: { centered?: boolean }) {
       <p id="composer-hint" className="sr-only">
         {agent ? t("Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.") : chat || auto ? t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán tệp đính kèm.") : t("Enter để gửi, Shift+Enter xuống dòng, Ctrl+V để dán ảnh tham chiếu.")}
       </p>
+      {promptLibOpen && (
+        <Dialog
+          open
+          onClose={() => !promptBusy && setPromptLibOpen(false)}
+          title={t("Promptothèque")}
+          width={700}
+          footer={<Button variant="ghost" onClick={() => setPromptLibOpen(false)} disabled={promptBusy}>{t("Fermer")}</Button>}
+        >
+          <div className="flex flex-col gap-3 text-sm">
+            <div className="rounded-[12px] border border-line/60 bg-ink/[0.03] p-3">
+              <div className="text-xs font-medium text-ink-2">{t("Enregistrer le prompt actuel")}</div>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                <input aria-label={t("Titre du prompt")} value={savePromptTitle} onChange={(e) => setSavePromptTitle(e.target.value)} placeholder={t("Ex. Portrait cinématographique")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+                <input aria-label={t("Tags du prompt")} value={savePromptTags} onChange={(e) => setSavePromptTags(e.target.value)} placeholder={t("Ex. portrait, studio, cinéma")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+                <Button size="sm" icon={<Save className="size-3.5" />} loading={promptBusy} disabled={!savePromptTitle.trim() || !d.prompt.trim()} onClick={() => void saveCurrentPrompt()}>{t("Enregistrer")}</Button>
+              </div>
+              {!d.prompt.trim() && <p className="mt-1 text-xs text-ink-3">{t("Rédigez d'abord un prompt dans le composeur pour l'enregistrer.")}</p>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input aria-label={t("Rechercher un prompt")} value={promptSearch} onChange={(e) => setPromptSearch(e.target.value)} placeholder={t("Rechercher un prompt…")} className="h-9 min-w-[180px] flex-1 rounded-[10px] border border-line-strong bg-surface px-3 text-sm text-ink" />
+              <select aria-label={t("Type de prompt")} value={promptKindFilter} onChange={(e) => setPromptKindFilter(e.target.value as "all" | "image" | "video")} className="h-9 rounded-[10px] border border-line-strong bg-surface px-2 text-sm text-ink">
+                <option value="all">{t("Tous")}</option>
+                <option value="image">{t("Image")}</option>
+                <option value="video">{t("Vidéo")}</option>
+              </select>
+              <Button size="sm" variant={promptFavOnly ? "primary" : "ghost"} icon={<Star className="size-3.5" fill={promptFavOnly ? "currentColor" : "none"} />} aria-pressed={promptFavOnly} onClick={() => setPromptFavOnly((v) => !v)}>{t("Favoris")}</Button>
+            </div>
+            {filteredPromptPresets.length === 0 ? (
+              <p className="text-sm text-ink-3">{promptPresets.length === 0 ? t("Aucun prompt enregistré pour l'instant.") : t("Aucun prompt ne correspond au filtre.")}</p>
+            ) : (
+              <div className="flex max-h-[340px] flex-col gap-2 overflow-y-auto pr-1">
+                {filteredPromptPresets.map((p) => (
+                  <div key={p.id} className="rounded-[12px] border border-line/60 bg-surface/60 p-3 text-xs" data-testid={`prompt-preset-${p.id}`}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" aria-label={p.favorite ? t("Retirer des favoris") : t("Ajouter aux favoris")} title={p.favorite ? t("Retirer des favoris") : t("Ajouter aux favoris")} onClick={() => void togglePromptFavorite(p)} className="shrink-0 rounded-full p-1 text-ink-2 hover:bg-ink/5">
+                        <Star className="size-4" fill={p.favorite ? "currentColor" : "none"} />
+                      </button>
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{p.title}</span>
+                      <Pill tone={p.kind === "video" ? "attention" : "neutral"}>{p.kind === "video" ? t("Vidéo") : p.kind === "image" ? t("Image") : p.kind}</Pill>
+                      {p.tags.trim() && <span className="text-ink-3">{p.tags.split(",").map((x) => x.trim()).filter(Boolean).map((x) => `#${x}`).join(" ")}</span>}
+                    </div>
+                    <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-ink-2">{p.prompt}</p>
+                    <div className="mt-2 flex justify-end gap-1.5">
+                      <Button size="sm" variant="primary" onClick={() => usePromptPreset(p)}>{t("Utiliser")}</Button>
+                      <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => void deletePromptPreset(p.id)}>{t("Supprimer")}</Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Dialog>
+      )}
       {profileOpen && (
         <Dialog
           open

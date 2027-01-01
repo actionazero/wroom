@@ -740,6 +740,43 @@ pub struct ApiRequestRec {
     pub via: String,
 }
 
+/// Saved prompt preset for the Studio prompt library (0.49).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPreset {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    #[serde(default = "default_prompt_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub tags: String,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+fn default_prompt_kind() -> String {
+    "image".into()
+}
+
+/// Saved Library view (filters + sort) — 0.49.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedView {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub filter: Value,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
 /// Saved character profile for visual consistency across image/video generations (0.48).
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -816,6 +853,10 @@ pub struct Db {
     pub providers_seeded: bool,
     #[serde(default)]
     pub characters: Vec<CharacterProfile>,
+    #[serde(default)]
+    pub prompt_presets: Vec<PromptPreset>,
+    #[serde(default)]
+    pub saved_views: Vec<SavedView>,
 }
 
 impl Db {

@@ -837,6 +837,8 @@ pub fn build_snapshot(
         "busyConversations": Value::Object(busy),
         "employees": employees,
         "characters": db.characters,
+        "promptPresets": db.prompt_presets,
+        "savedViews": db.saved_views,
         "rev": db.rev
     })
 }
