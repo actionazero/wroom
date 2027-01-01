@@ -174,7 +174,7 @@ for (const id of frRequired) if (frDocs && !frDocs.ids.has(id)) errors.push(`doc
 for (const id of enRequired) if (enDocs && !enDocs.ids.has(id)) errors.push(`docs/en/documentation/index.html : section requise manquante #${id}`);
 
 // Vérifie les fichiers de thème et captures référencées
-for (const shot of ["studio", "library", "agent", "connectors", "publish", "diagnostics", "providers", "memory", "automations"]) {
+for (const shot of ["studio", "library", "agent", "mission", "connectors", "publish", "diagnostics", "providers", "memory", "automations"]) {
   const p = join(docsDir, "assets", "screens", `${shot}.webp`);
   if (!existsSync(p)) errors.push(`Capture manquante : docs/assets/screens/${shot}.webp`);
 }

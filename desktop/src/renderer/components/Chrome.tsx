@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, Brain, CheckCircle2, Clock3, Gauge, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Search, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
+import { Activity, AlertTriangle, BookOpen, Brain, CheckCircle2, Clock3, Gauge, HardDrive, Home, IdCard, Images, Info, Layers, LayoutDashboard, Lightbulb, Minus, Plug, PlugZap, RefreshCw, ScrollText, Search, Settings as SettingsIcon, Square, Target, Users, Workflow, X, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatBytes, formatNumber } from "@shared/format";
 import logo from "../assets/logo.png";
@@ -18,6 +18,7 @@ import { setPendingAgentSession } from "../lib/agentBridge";
 /** By route, not by position: an item can be added anywhere in the list without shifting the others' icons. */
 const NAV_ICON: Record<(typeof NAV)[number]["route"], LucideIcon> = {
   "/studio": Home,
+  "/mission": Activity,
   "/queue": Clock3,
   "/batch": Layers,
   "/library": Images,
@@ -240,6 +241,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const engine = useUi((s) => s.snap?.engine);
   const connected = useUi((s) => s.connected);
   const updateDot = useUpdateDot();
+  const pendingApproval = useUi((s) => !!s.approval);
   // An employee that has work waiting but no account to do it on is the one thing here that needs the person.
   const staffDot = useUi((s) => (s.snap?.employees ?? []).some((e) => e.openTasks > 0 && (e.status === "needs_account" || e.accountTrouble !== null)));
   const active = (route: string) => r.path === route || (route === "/studio" && r.name === "agent") || r.path.startsWith(route.replace("/general", "") + "/") || (route === "/settings/general" && r.path.startsWith("/settings"));
@@ -299,6 +301,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
                   </span>
                 )}
                 {dot && <span className={cx("rounded-full bg-attention", collapsed ? "absolute right-1.5 top-1.5 size-2" : "size-2")} aria-label={t("Có lượt cần anh xem")} />}
+                {n.route === "/mission" && pendingApproval && <span className={cx("rounded-full bg-attention", collapsed ? "absolute right-1.5 top-1.5 size-2" : "size-2")} aria-label={t("Approbation en attente")} />}
                 {n.route === "/employees" && staffDot && <span className={cx("rounded-full bg-attention", collapsed ? "absolute right-1.5 top-1.5 size-2" : "size-2")} aria-label={t("Có nhân viên đang chờ tài khoản")} />}
                 {n.route.startsWith("/settings") && updateDot && <span className={cx("rounded-full bg-accent", collapsed ? "absolute right-1.5 top-1.5 size-2" : "size-2")} aria-label={t("Có bản mới")} />}
               </button>

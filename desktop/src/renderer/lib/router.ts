@@ -6,6 +6,7 @@ import { call } from "./api";
 export type RouteMatch =
   | { name: "onboarding" }
   | { name: "studio" }
+  | { name: "mission" }
   | { name: "queue"; jobId?: string; chainId?: string }
   | { name: "batches" }
   | { name: "batchNew" }
@@ -27,6 +28,7 @@ export type RouteMatch =
 
 export const NAV = [
   { route: "/studio", label: "Studio", key: "1" },
+  { route: "/mission", label: "Mission", key: "" },
   { route: "/queue", label: "Hàng chờ", key: "2" },
   { route: "/batch", label: "Hàng loạt", key: "3" },
   { route: "/library", label: "Thư viện", key: "4" },
@@ -88,6 +90,8 @@ export function match(route: string): RouteMatch {
       // An employee id starts with `em_`, so "tasks" in its place can only be the list of every task.
       if (b === "tasks") return { name: "employees", tab: "tasks", taskCode: c };
       return { name: "employees", id: b, taskCode: c === "tasks" ? d : undefined };
+    case "mission":
+      return { name: "mission" };
     default:
       return { name: "studio" };
   }

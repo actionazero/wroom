@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Documentation — Wroom 0.49.0</title>
-  <meta name="description" content="Guide complet Wroom 0.49.0 : installation, fournisseurs, Studio (Images, Vidéo, Auto, Discuter, Agent), Bibliothèque, connecteurs Meta (Instagram, Facebook, Ads, WhatsApp), mémoire, rappels, santé, mises à jour et dépannage.">
+  <title>Documentation — Wroom 0.50.0</title>
+  <meta name="description" content="Guide complet Wroom 0.50.0 : installation, fournisseurs, Studio (Images, Vidéo, Auto, Discuter, Agent), Bibliothèque, connecteurs Meta (Instagram, Facebook, Ads, WhatsApp), mémoire, rappels, santé, mises à jour et dépannage.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08070f">
   <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
@@ -19,12 +19,12 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Wroom">
   <meta property="og:locale" content="fr_FR">
-  <meta property="og:title" content="Documentation Wroom 0.49.0">
+  <meta property="og:title" content="Documentation Wroom 0.50.0">
   <meta property="og:description" content="Installation, fournisseurs, Studio, Bibliothèque, connecteurs Meta, mémoire, rappels, santé, mises à jour et dépannage.">
   <meta property="og:url" content="https://actionazero.github.io/wroom/documentation/">
   <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Documentation Wroom 0.49.0">
+  <meta name="twitter:title" content="Documentation Wroom 0.50.0">
   <meta name="twitter:description" content="Le guide complet de Wroom : installation, fournisseurs, Studio, Bibliothèque, connecteurs Meta, mémoire, rappels, santé, mises à jour et dépannage.">
   <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
 </head>
@@ -36,7 +36,7 @@
     <div class="container header-inner">
       <a class="brand" href="../" aria-label="Wroom — accueil">
         <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.49.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.50.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Navigation principale">
         <a class="nav-link" href="../#fonctionnalites">Fonctionnalités</a>
@@ -82,7 +82,7 @@
       </nav>
       <div class="docs-hero-row">
         <div>
-          <h1>Documentation Wroom <span class="version-pill">v0.49.0</span></h1>
+          <h1>Documentation Wroom <span class="version-pill">v0.50.0</span></h1>
           <p>Tout ce qu’il faut pour installer Wroom, brancher vos fournisseurs, créer avec le Studio, publier sur Instagram et Facebook, déléguer à l’agent et garder un système sain.</p>
         </div>
         <div class="docs-hero-actions">
@@ -141,7 +141,7 @@
       </button>
 
       <div class="doc-intro">
-        <p><strong>Bienvenue dans la documentation Wroom.</strong> Ce guide décrit la version <strong>0.49.0</strong> (thème sombre ou clair, interface française ou anglaise). Les captures d’écran sont réelles ; les données affichées servent d’exemple.</p>
+        <p><strong>Bienvenue dans la documentation Wroom.</strong> Ce guide décrit la version <strong>0.50.0</strong> (thème sombre ou clair, interface française ou anglaise). Les captures d’écran sont réelles ; les données affichées servent d’exemple.</p>
         <p>Wroom est une application de bureau <strong>Linux local-first</strong> (Tauri 2 + Rust + React) : aucune inscription, aucun serveur Wroom. Vous choisissez vos fournisseurs et connecteurs, et vos clés restent dans le trousseau système.</p>
         <div class="quick-links">
           <a class="chip accent" href="#installation">Installer Wroom</a>
@@ -192,7 +192,7 @@
       <section class="doc-section" id="installation">
         <span class="doc-kicker">02 · Découvrir</span>
         <h2>Installation &amp; mise en route <a class="anchor" href="#installation" aria-label="Lien vers Installation"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
-        <p class="doc-lead">Wroom 0.49.0 est distribué pour <strong>Linux x86_64</strong>. Les paquets GitHub sont construits par le workflow <em>Release</em> à chaque tag <code>v*</code> ; vous pouvez aussi tout construire localement sans GitHub.</p>
+        <p class="doc-lead">Wroom 0.50.0 est distribué pour <strong>Linux x86_64</strong>. Les paquets GitHub sont construits par le workflow <em>Release</em> à chaque tag <code>v*</code> ; vous pouvez aussi tout construire localement sans GitHub.</p>
 
         <h3>Formats de paquets</h3>
         <div class="doc-table-wrap">
@@ -200,10 +200,10 @@
             <thead><tr><th>Format</th><th>Distributions</th><th>Installation</th></tr></thead>
             <tbody>
               <tr><td><strong>Arch</strong> <code>.pkg.tar.zst</code></td><td>Arch Linux, Mainstream OS</td><td><code>./packaging/arch/build-pkg.sh --install</code> (construit puis installe via <code>pkexec pacman -U</code>)</td></tr>
-              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.49.0_amd64.deb</code></td></tr>
-              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.49.0-1.x86_64.rpm</code></td></tr>
-              <tr><td><strong>AppImage</strong></td><td>Toutes distributions x86_64</td><td><code>chmod +x Wroom_0.49.0_amd64.AppImage &amp;&amp; ./Wroom_0.49.0_amd64.AppImage</code></td></tr>
-              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Toutes distributions x86_64</td><td><code>tar -xzf wroom-v0.49.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
+              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.50.0_amd64.deb</code></td></tr>
+              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.50.0-1.x86_64.rpm</code></td></tr>
+              <tr><td><strong>AppImage</strong></td><td>Toutes distributions x86_64</td><td><code>chmod +x Wroom_0.50.0_amd64.AppImage &amp;&amp; ./Wroom_0.50.0_amd64.AppImage</code></td></tr>
+              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Toutes distributions x86_64</td><td><code>tar -xzf wroom-v0.50.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -219,10 +219,10 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <div class="doc-code">
           <div class="code-head"><span>bash — build local complet</span></div>
           <pre><code>./packaging/local/build-all.sh
-# → dist/local-release/wroom-0.49.0/
-#    wroom-0.49.0-1-x86_64.pkg.tar.zst
-#    Wroom_0.49.0_amd64.deb · Wroom-0.49.0-1.x86_64.rpm
-#    Wroom_0.49.0_amd64.AppImage · wroom-v0.49.0-linux-x86_64.tar.gz
+# → dist/local-release/wroom-0.50.0/
+#    wroom-0.50.0-1-x86_64.pkg.tar.zst
+#    Wroom_0.50.0_amd64.deb · Wroom-0.50.0-1.x86_64.rpm
+#    Wroom_0.50.0_amd64.AppImage · wroom-v0.50.0-linux-x86_64.tar.gz
 #    SHA256SUMS.txt · update-manifest.json · UPDATE_PUBLIC_KEY.txt</code></pre>
         </div>
 
@@ -401,6 +401,10 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
 
         <h3 id="studio-agent"><span class="h3-tag">Agent</span> Planifier, utiliser des outils, rendre des comptes</h3>
         <p>Le mode Agent transforme le Studio en espace de travail autonome. Décrivez un objectif : Wroom crée une session et une exécution (<code>run</code>), affiche le plan, appelle les outils et streame la réponse.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../assets/screens/mission.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Mission Control de Wroom : mission Campagne Aube en cours avec plan coché, appels d’outils, Inbox avec approbation de publication Instagram, suggestion et résultat récent." data-caption="Mission Control — missions actives, plan coché, appels d’outils et Inbox actionnable.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Capture réelle — Mission Control : la mission « Campagne Aube » en cours, ses outils et une approbation de publication dans l’Inbox.</figcaption>
+        </figure>
         <div class="doc-grid cols-2">
           <div class="doc-tile">
             <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg></span>
@@ -415,7 +419,7 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
           <div class="doc-tile">
             <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-library"></use></svg></span>
             <h4>Outils intégrés</h4>
-            <p>Fichiers du workspace, shell/Python sandboxés (bubblewrap), web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix locale, mémoire, lieux, espaces, objectifs, automatisations, Computer Use et outils de vos connecteurs/MCP.</p>
+            <p>Fichiers du workspace, shell/Python sandboxés (bubblewrap), web, navigateur Chromium/CDP, <strong>génération et édition d’images/vidéos</strong> (<code>generate_image</code>, <code>generate_video</code>, <code>edit_image</code>, <code>media_job_status</code>), Bibliothèque (<code>library_search</code>, <code>library_publish</code>), documents PDF/DOCX/XLSX/PPTX, OCR, voix locale, mémoire, lieux, espaces, objectifs, automatisations, Computer Use et outils de vos connecteurs/MCP.</p>
           </div>
           <div class="doc-tile">
             <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-activity"></use></svg></span>
@@ -433,6 +437,29 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
             <p><code>delegate_task</code> et <code>delegate_tasks</code> (jusqu’à 5 sous-agents en parallèle, outils restreignables), mode plan sans action avant validation, et transformation d’un run réussi en procédure réutilisable (<code>agent.learnSkill</code>).</p>
           </div>
         </div>
+        <h3 id="studio-agent-media"><span class="h3-tag">Média</span> Agent créatif : génération, édition et vision</h3>
+        <p>Depuis la 0.50.0, l’agent crée et inspecte lui-même ses médias, sans quitter sa boucle d’outils :</p>
+        <ul>
+          <li><strong><code>library_search</code></strong> (autorisé) : retrouve les médias par prompt, type, tag ou favori ; l’option <code>include_images</code> joint jusqu’à deux visuels à l’observation.</li>
+          <li><strong><code>generate_image</code></strong> et <strong><code>generate_video</code></strong> (approbation demandée par défaut, car des crédits peuvent être consommés) : créent une tâche dans le moteur, attendent le résultat (paramètre <code>wait_seconds</code>, 170 s par défaut) et enregistrent les médias dans la Bibliothèque. Pour une vidéo : <code>duration_s</code>, <code>resolution</code> et <code>aspect_ratio</code>. Une image de la Bibliothèque peut servir de référence via <code>reference_asset_ids</code>.</li>
+          <li><strong><code>media_job_status</code></strong> (autorisé) : suivi d’une génération encore en cours (<code>job_id</code>) et récupération des médias produits.</li>
+          <li><strong><code>edit_image</code></strong> (autorisé, local) : <code>operation: "retouch"</code> (auto-niveaux, luminosité, contraste, saturation, chaleur, netteté), <code>"upscale"</code> (facteur 2–4) ou <code>"social"</code> (10 presets réseaux sociaux). L’original est conservé, un nouveau média dérivé est créé.</li>
+          <li><strong><code>library_publish</code></strong> (approbation obligatoire) : publie un média sur Instagram (URL publique temporaire, conversion JPEG/Reels) ou une Page Facebook (multipart local) avec légende, puis journalise l’action dans l’audit.</li>
+        </ul>
+        <div class="doc-callout tip">
+          <span class="callout-ico"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg></span>
+          <div><p><strong>Vision dans la boucle.</strong> Les captures <code>browser_screenshot</code> et <code>computer_screenshot</code>, ainsi que les images générées ou éditées (et l’image clé d’une vidéo), sont redimensionnées à 1280 px max, compressées en JPEG et jointes au modèle multimodal (4 images max dans le contexte, la plus récente remplace les précédentes). Si le modèle ne prend pas en charge les images, Wroom réessaie automatiquement sans image et invite l’agent à utiliser <code>browser_snapshot</code> ou <code>ocr_image</code>. Les checkpoints de reprise ne stockent jamais le base64 des images.</p></div>
+        </div>
+
+        <h3 id="studio-mission"><span class="h3-tag">Mission</span> Mission Control &amp; Inbox</h3>
+        <p>L’écran <strong>Mission</strong> (barre latérale, juste après Studio) centralise le pilotage des agents :</p>
+        <ul>
+          <li><strong>Indicateurs</strong> : missions actives, approbations en attente, exécutions terminées et échecs du jour, nombre d’exécutions et coût estimé sur 24 h.</li>
+          <li><strong>Activité en direct</strong> : pour chaque mission en cours, le plan coché, les trois derniers appels d’outils avec leur durée, le modèle, le temps écoulé, les tokens et le coût ; boutons <strong>Ouvrir</strong> (dans le Studio Agent) et <strong>Arrêter</strong>.</li>
+          <li><strong>Inbox actionnable</strong> : approbations en attente avec aperçu des arguments et portées <em>Une fois / Pour cette tâche / Pour ce site / Toujours autoriser / Refuser</em>, résultats récents, échecs et suggestions « Confier à l’agent » (préremplies dans le composeur, sans envoi automatique).</li>
+          <li><strong>Lancement rapide</strong> : campagne visuelle, analyse Meta Ads, tri de Bibliothèque ou brief du matin ; <strong>Derniers médias</strong> ouvrant la visionneuse de la Bibliothèque et pastille d’état du navigateur piloté.</li>
+        </ul>
+
         <p>Pour la référence exhaustive des outils, politiques, connecteurs et API de l’agent, consultez <a href="https://github.com/actionazero/wroom/blob/main/docs/AGENT.md" rel="noopener" target="_blank">docs/AGENT.md</a> et <a href="https://github.com/actionazero/wroom/blob/main/docs/COMPUTER_USE.md" rel="noopener" target="_blank">docs/COMPUTER_USE.md</a>.</p>
 
         <h3>File d’attente et lots</h3>
@@ -929,8 +956,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
           <div class="code-head"><span>bash — release locale + manifeste signé</span></div>
           <pre><code>./packaging/local/build-all.sh
 # Génère aussi :
-#   dist/local-release/wroom-0.49.0/update-manifest.json
-#   dist/local-release/wroom-0.49.0/UPDATE_PUBLIC_KEY.txt
+#   dist/local-release/wroom-0.50.0/update-manifest.json
+#   dist/local-release/wroom-0.50.0/UPDATE_PUBLIC_KEY.txt
 #
 # Clé privée Ed25519 : ~/.config/wroom/update-signing-key.pem (mode 600)
 # → sauvegardez-la : sans elle, vous ne pourrez plus signer de manifeste
@@ -940,12 +967,12 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         <div class="doc-code">
           <div class="code-head"><span>json — exemple de manifeste</span></div>
           <pre><code>{
-  "version": "0.49.0",
-  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.49.0/wroom-0.49.0-1-x86_64.pkg.tar.zst",
+  "version": "0.50.0",
+  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.50.0/wroom-0.50.0-1-x86_64.pkg.tar.zst",
   "sha256": "&lt;empreinte sha256 du paquet&gt;",
   "bytes": 14283270,
   "signature": "&lt;signature Ed25519 hex (128 caractères)&gt;",
-  "notes": "Mise à jour locale signée Wroom 0.49.0",
+  "notes": "Mise à jour locale signée Wroom 0.50.0",
   "page": null
 }</code></pre>
         </div>
@@ -1033,6 +1060,10 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
             <div class="faq-body"><p>Les paquets officiels et la documentation ciblent <strong>Linux x86_64</strong>. La pile Tauri 2 + Rust + React est multiplateforme dans son principe, mais Windows et macOS ne sont ni empaquetés ni testés dans ce dépôt. Pour un accès mobile, utilisez la PWA servie par l’API locale.</p></div>
           </details>
           <details class="faq-item">
+            <summary>L’agent peut-il vraiment générer et voir des images ?</summary>
+            <div class="faq-body"><p>Oui. L’agent appelle <code>generate_image</code>, <code>generate_video</code> ou <code>edit_image</code>, puis reçoit une observation visuelle jointe (image redimensionnée) qu’il peut analyser avant de retoucher, recadrer ou proposer une publication. Avec un modèle sans vision, Wroom bascule automatiquement sur une observation texte et l’agent s’appuie sur <code>browser_snapshot</code> ou <code>ocr_image</code>. Les générations et publications demandent votre approbation.</p></div>
+          </details>
+          <details class="faq-item">
             <summary>Comment lancer les tests et contribuer ?</summary>
             <div class="faq-body"><p>Le dépôt est sous licence MIT. La CI locale <code>./scripts/check-all.sh</code> enchaîne formatage, clippy, tests Rust, typecheck, Vitest, build, Playwright, shellcheck et E2E Tauri WebDriver. Les workflows GitHub Actions couvrent la CI, la release, Docker et les tests E2E Tauri. Ouvrez une issue ou une pull request sur <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">github.com/actionazero/wroom</a>.</p></div>
           </details>
@@ -1102,7 +1133,7 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
         <div class="footer-legal">
           <a href="../">Accueil</a>
           <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
-          <span>Documentation v0.49.0.</span>
+          <span>Documentation v0.50.0.</span>
         </div>
       </div>
     </div>

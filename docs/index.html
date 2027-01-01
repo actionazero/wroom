@@ -40,7 +40,7 @@
         "name": "Wroom",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Linux",
-        "softwareVersion": "0.49.0",
+        "softwareVersion": "0.50.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://actionazero.github.io/wroom/",
         "downloadUrl": "https://github.com/actionazero/wroom/releases",
@@ -94,7 +94,7 @@
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Wroom — accueil">
         <img src="assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.49.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.50.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Navigation principale">
         <a class="nav-link" href="#fonctionnalites">Fonctionnalités</a>
@@ -235,9 +235,9 @@
           <article class="feature-card span-4 reveal">
             <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg></span>
             <h3>Agent autonome</h3>
-            <p>Il planifie, appelle ses outils et montre chaque étape. Il cherche dans votre workspace, navigue, rédige des documents, gère vos e-mails et vous demande l’accord avant toute action sensible.</p>
+            <p>Il planifie, appelle ses outils et montre chaque étape. Il cherche dans votre workspace, navigue, génère et inspecte des images ou des vidéos, rédige des documents et vous demande l’accord avant toute action sensible.</p>
             <div class="chips">
-              <span class="chip">Plan &amp; checkpoints</span><span class="chip">RAG local</span><span class="chip">Sous-agents</span><span class="chip">Approbations fines</span>
+              <span class="chip">Plan &amp; checkpoints</span><span class="chip">Média &amp; vision</span><span class="chip">Mission Control</span><span class="chip">RAG local</span><span class="chip">Approbations fines</span>
             </div>
           </article>
 
@@ -300,21 +300,24 @@
             <button class="tour-tab" type="button" role="tab" id="tab-agent" aria-controls="panel-agent" aria-selected="false" tabindex="-1">
               <span class="tour-tab-num">03</span><span><strong>Agent</strong><span>Planifie, agit, rend des comptes</span></span>
             </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-mission" aria-controls="panel-mission" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">04</span><span><strong>Mission</strong><span>Vos agents pilotés en direct</span></span>
+            </button>
             <button class="tour-tab" type="button" role="tab" id="tab-connecteurs" aria-controls="panel-connecteurs" aria-selected="false" tabindex="-1">
-              <span class="tour-tab-num">04</span><span><strong>Connecteurs</strong><span>Meta, WhatsApp, calendrier…</span></span>
+              <span class="tour-tab-num">05</span><span><strong>Connecteurs</strong><span>Meta, WhatsApp, calendrier…</span></span>
             </button>
             <button class="tour-tab" type="button" role="tab" id="tab-publication" aria-controls="panel-publication" aria-selected="false" tabindex="-1">
-              <span class="tour-tab-num">05</span><span><strong>Publication</strong><span>De la Bibliothèque au post</span></span>
+              <span class="tour-tab-num">06</span><span><strong>Publication</strong><span>De la Bibliothèque au post</span></span>
             </button>
             <button class="tour-tab" type="button" role="tab" id="tab-diagnostics" aria-controls="panel-diagnostics" aria-selected="false" tabindex="-1">
-              <span class="tour-tab-num">06</span><span><strong>Diagnostics</strong><span>Un système sous contrôle</span></span>
+              <span class="tour-tab-num">07</span><span><strong>Diagnostics</strong><span>Un système sous contrôle</span></span>
             </button>
           </div>
 
           <div class="tour-view">
             <div class="tour-panel is-active" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Capture réelle · v0.49.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Capture réelle · v0.50.0</span></div>
                 <img data-zoom src="assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Studio Wroom avec le mode Auto sélectionné, un prompt de campagne Aube et les résultats de génération d’images dans la timeline." data-caption="Studio Wroom — mode Auto, composition de prompt et timeline de génération.">
               </figure>
               <div class="tour-caption">
@@ -333,7 +336,7 @@
 
             <div class="tour-panel" id="panel-bibliotheque" role="tabpanel" aria-labelledby="tab-bibliotheque" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Bibliothèque</span><span class="shot-tag">Capture réelle · v0.49.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Bibliothèque</span><span class="shot-tag">Capture réelle · v0.50.0</span></div>
                 <img data-zoom src="assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Bibliothèque Wroom avec quinze visuels en grille, filtres par type, collections, tags, favoris, tri et vues enregistrées." data-caption="Bibliothèque Wroom — quinze créations, filtres, collections, tags et vues enregistrées.">
               </figure>
               <div class="tour-caption">
@@ -352,7 +355,7 @@
 
             <div class="tour-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Capture réelle · v0.49.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Capture réelle · v0.50.0</span></div>
                 <img data-zoom src="assets/screens/agent.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Mode Agent de Wroom : plan coché, appels d’outils Meta Ads et Facebook Page, réponse rédigée et sessions de conversation." data-caption="Agent Wroom — plan, appels d’outils, réponse et gestion des sessions.">
               </figure>
               <div class="tour-caption">
@@ -369,9 +372,28 @@
               </div>
             </div>
 
+            <div class="tour-panel" id="panel-mission" role="tabpanel" aria-labelledby="tab-mission" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Capture réelle · v0.50.0</span></div>
+                <img data-zoom src="assets/screens/mission.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Mission Control Wroom : mission active Campagne Aube avec plan coché, derniers appels d’outils, Inbox avec approbation de publication Instagram, suggestion et résultat." data-caption="Mission Control Wroom — mission en direct, plan, appels d’outils et Inbox actionnable.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>Tout voir, tout valider, au même endroit</h3>
+                  <p>Mission Control rassemble vos missions en cours, leur plan, leurs outils, leur coût et les décisions qui attendent votre accord. L’Inbox transforme approbations, résultats et suggestions en actions immédiates.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Cliquez sur la capture pour l’agrandir</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Missions actives : plan coché, dernier outil, durée, tokens et coût</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Approbations actionnables : une fois, pour cette tâche, pour ce site ou toujours</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Suggestions « Confier à l’agent », lancement rapide et médias récents</li>
+                </ul>
+              </div>
+            </div>
+
             <div class="tour-panel" id="panel-connecteurs" role="tabpanel" aria-labelledby="tab-connecteurs" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connecteurs</span><span class="shot-tag">Capture réelle · v0.49.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connecteurs</span><span class="shot-tag">Capture réelle · v0.50.0</span></div>
                 <img data-zoom src="assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Connecteurs de Wroom avec Instagram, Page Facebook, Meta Ads, WhatsApp Business, Calendrier et GitHub configurés et testés." data-caption="Connecteurs Wroom — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendrier et GitHub.">
               </figure>
               <div class="tour-caption">
@@ -390,7 +412,7 @@
 
             <div class="tour-panel" id="panel-publication" role="tabpanel" aria-labelledby="tab-publication" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publier le média</span><span class="shot-tag">Capture réelle · v0.49.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publier le média</span><span class="shot-tag">Capture réelle · v0.50.0</span></div>
                 <img data-zoom src="assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Dialogue de publication Wroom : légende Instagram éditée avec compteur, URL publique temporaire et choix Instagram ou Page Facebook." data-caption="Publication depuis la Bibliothèque — légende Instagram, URL publique temporaire et choix du réseau.">
               </figure>
               <div class="tour-caption">
@@ -409,7 +431,7 @@
 
             <div class="tour-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Capture réelle · v0.49.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Capture réelle · v0.50.0</span></div>
                 <img data-zoom src="assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Diagnostics de Wroom avec score de santé 98 sur 100, neuf contrôles OK, métriques de performances, répartition du stockage et dernier benchmark." data-caption="Diagnostics Wroom — santé 98/100, neuf contrôles, métriques et benchmark.">
               </figure>
               <div class="tour-caption">

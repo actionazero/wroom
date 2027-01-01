@@ -366,14 +366,100 @@ pub fn parse_ollama_reply(v: &Value) -> LlmReply {
     }
 }
 
+/// Nombre maximal d'images jointes conservées dans le contexte envoyé au modèle
+/// (les observations les plus récentes gagnent ; les précédentes restent dans l'historique texte).
+const MAX_IMAGES_IN_CONTEXT: usize = 4;
+
+fn image_data_uri(img: &Value) -> Option<String> {
+    let data = img
+        .get("data")
+        .and_then(|d| d.as_str())
+        .filter(|d| !d.is_empty())?;
+    let mime = img
+        .get("mime")
+        .and_then(|m| m.as_str())
+        .unwrap_or("image/jpeg");
+    Some(format!("data:{mime};base64,{data}"))
+}
+
+fn image_label(img: &Value) -> String {
+    img.get("label")
+        .and_then(|l| l.as_str())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or("capture")
+        .to_string()
+}
+
+fn queue_images(images: Option<&Vec<Value>>, skip: &mut usize, pending: &mut Vec<Value>) {
+    let Some(list) = images else { return };
+    for img in list {
+        if *skip > 0 {
+            *skip -= 1;
+            continue;
+        }
+        if image_data_uri(img).is_some() {
+            pending.push(img.clone());
+        }
+    }
+}
+
+fn image_count(messages: &[Value]) -> usize {
+    messages
+        .iter()
+        .map(|m| {
+            m.get("images")
+                .and_then(|i| i.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+/// Vrai si au moins un message porte des images (captures, médias générés) à transmettre au modèle.
+pub fn messages_have_images(messages: &[Value]) -> bool {
+    image_count(messages) > 0
+}
+
+/// Convertit les messages internes au format OpenAI Chat Completions. Les images attachées à un
+/// résultat d'outil sont émises dans un message `user` multimodal placé APRÈS tous les messages
+/// `tool` contigus, afin de respecter l'ordre exigé par l'API (tool_calls → tool… → user).
 fn to_openai_messages(messages: &[Value]) -> Vec<Value> {
+    let total = image_count(messages);
+    let mut skip = total.saturating_sub(MAX_IMAGES_IN_CONTEXT);
     let mut out = Vec::new();
+    let mut pending: Vec<Value> = Vec::new();
+    let flush = |out: &mut Vec<Value>, pending: &mut Vec<Value>| {
+        if pending.is_empty() {
+            return;
+        }
+        let labels: Vec<String> = pending.iter().map(image_label).collect();
+        let mut parts = vec![json!({
+            "type": "text",
+            "text": format!(
+                "Observation visuelle jointe par l'outil ({}) : analyse l'image avant de poursuivre.",
+                labels.join(", ")
+            )
+        })];
+        for img in pending.iter() {
+            if let Some(url) = image_data_uri(img) {
+                parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+            }
+        }
+        pending.clear();
+        out.push(json!({"role": "user", "content": parts}));
+    };
     for m in messages {
         let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
         match role {
             "assistant" => {
+                flush(&mut out, &mut pending);
                 let content = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
-                if let Some(calls) = m.get("tool_calls").and_then(|t| t.as_array()).filter(|a| !a.is_empty()) {
+                if let Some(calls) = m
+                    .get("tool_calls")
+                    .and_then(|t| t.as_array())
+                    .filter(|a| !a.is_empty())
+                {
                     let tc: Vec<Value> = calls
                         .iter()
                         .map(|c| {
@@ -398,21 +484,79 @@ fn to_openai_messages(messages: &[Value]) -> Vec<Value> {
                     "tool_call_id": m.get("tool_call_id").and_then(|x| x.as_str()).unwrap_or(""),
                     "content": m.get("content").and_then(|x| x.as_str()).unwrap_or("")
                 }));
+                queue_images(
+                    m.get("images").and_then(|i| i.as_array()),
+                    &mut skip,
+                    &mut pending,
+                );
             }
-            _ => out.push(json!({"role": role, "content": m.get("content").and_then(|x| x.as_str()).unwrap_or("")})),
+            _ => {
+                flush(&mut out, &mut pending);
+                let content = m.get("content").and_then(|x| x.as_str()).unwrap_or("");
+                let mut imgs = Vec::new();
+                queue_images(
+                    m.get("images").and_then(|i| i.as_array()),
+                    &mut skip,
+                    &mut imgs,
+                );
+                if imgs.is_empty() {
+                    out.push(json!({"role": role, "content": content}));
+                } else {
+                    let mut parts = vec![json!({"type": "text", "text": content})];
+                    for img in imgs.iter() {
+                        if let Some(url) = image_data_uri(img) {
+                            parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                        }
+                    }
+                    out.push(json!({"role": role, "content": parts}));
+                }
+            }
         }
     }
+    flush(&mut out, &mut pending);
     out
 }
 
+/// Convertit les messages internes au format Ollama `/api/chat`. Les images d'un résultat d'outil
+/// sont placées dans un message `user` (`images: [base64…]`) après les messages `tool`.
 fn to_ollama_messages(messages: &[Value]) -> Vec<Value> {
+    let total = image_count(messages);
+    let mut skip = total.saturating_sub(MAX_IMAGES_IN_CONTEXT);
     let mut out = Vec::new();
+    let mut pending: Vec<Value> = Vec::new();
+    let flush = |out: &mut Vec<Value>, pending: &mut Vec<Value>| {
+        if pending.is_empty() {
+            return;
+        }
+        let labels: Vec<String> = pending.iter().map(image_label).collect();
+        let images: Vec<Value> = pending
+            .iter()
+            .filter_map(|img| img.get("data").and_then(|d| d.as_str()).map(|d| json!(d)))
+            .collect();
+        pending.clear();
+        if images.is_empty() {
+            return;
+        }
+        out.push(json!({
+            "role": "user",
+            "content": format!(
+                "Observation visuelle jointe par l'outil ({}) : analyse l'image avant de poursuivre.",
+                labels.join(", ")
+            ),
+            "images": images
+        }));
+    };
     for m in messages {
         let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("user");
         match role {
             "assistant" => {
+                flush(&mut out, &mut pending);
                 let content = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
-                if let Some(calls) = m.get("tool_calls").and_then(|t| t.as_array()).filter(|a| !a.is_empty()) {
+                if let Some(calls) = m
+                    .get("tool_calls")
+                    .and_then(|t| t.as_array())
+                    .filter(|a| !a.is_empty())
+                {
                     let tc: Vec<Value> = calls
                         .iter()
                         .map(|c| {
@@ -435,11 +579,124 @@ fn to_ollama_messages(messages: &[Value]) -> Vec<Value> {
                     msg["tool_name"] = json!(name);
                 }
                 out.push(msg);
+                queue_images(
+                    m.get("images").and_then(|i| i.as_array()),
+                    &mut skip,
+                    &mut pending,
+                );
             }
-            _ => out.push(json!({"role": role, "content": m.get("content").and_then(|x| x.as_str()).unwrap_or("")})),
+            _ => {
+                flush(&mut out, &mut pending);
+                let content = m.get("content").and_then(|x| x.as_str()).unwrap_or("");
+                let mut imgs = Vec::new();
+                queue_images(
+                    m.get("images").and_then(|i| i.as_array()),
+                    &mut skip,
+                    &mut imgs,
+                );
+                if imgs.is_empty() {
+                    out.push(json!({"role": role, "content": content}));
+                } else {
+                    let images: Vec<Value> = imgs
+                        .iter()
+                        .filter_map(|img| {
+                            img.get("data").and_then(|d| d.as_str()).map(|d| json!(d))
+                        })
+                        .collect();
+                    out.push(json!({"role": role, "content": content, "images": images}));
+                }
+            }
         }
     }
+    flush(&mut out, &mut pending);
     out
+}
+
+/// Retire les images d'une liste de messages et ajoute une note textuelle à leur emplacement
+/// (utilisé quand le modèle ne prend pas en charge les images, ou pour les checkpoints).
+fn strip_images_from_messages(messages: &[Value], note: &str) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let n = m
+                .get("images")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            if n == 0 {
+                return m.clone();
+            }
+            let mut clean = m.clone();
+            if let Some(obj) = clean.as_object_mut() {
+                obj.remove("images");
+                let base = obj
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let addition = note.replace("{n}", &n.to_string());
+                obj.insert("content".into(), json!(format!("{base}\n{addition}")));
+            }
+            clean
+        })
+        .collect()
+}
+
+/// Repli texte quand un fournisseur refuse les entrées image.
+pub fn messages_without_images(messages: &[Value]) -> Vec<Value> {
+    strip_images_from_messages(
+        messages,
+        "[{n} image(s) jointe(s) non transmise(s) : ce modèle ne prend pas en charge les images. Utilise browser_snapshot ou ocr_image pour obtenir une description textuelle.]",
+    )
+}
+
+/// Version allégée pour les checkpoints de reprise (pas de base64 dans SQLite).
+pub fn sanitize_checkpoint_messages(messages: &[Value]) -> Vec<Value> {
+    strip_images_from_messages(
+        messages,
+        "[{n} image(s) jointe(s) — non conservée(s) dans le checkpoint ; relance l'outil si besoin.]",
+    )
+}
+
+/// Estimation de tokens d'un message : le base64 des images ne compte pas comme du texte,
+/// chaque image est estimée à 900 tokens (ordre de grandeur d'une capture redimensionnée).
+pub fn estimate_message_tokens(m: &Value) -> i64 {
+    let images = m
+        .get("images")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0) as i64;
+    let mut clean = m.clone();
+    if let Some(obj) = clean.as_object_mut() {
+        obj.remove("images");
+    }
+    (clean.to_string().chars().count() as i64 / 4) + 1 + images * 900
+}
+
+/// Détecte les erreurs indiquant qu'un fournisseur/modèle refuse les entrées image.
+fn looks_like_image_unsupported(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    [
+        "does not support image",
+        "doesn't support image",
+        "not support images",
+        "unsupported image",
+        "invalid image",
+        "image input",
+        "image_url",
+        "no endpoints found that support image",
+        "not a multimodal",
+        "does not support vision",
+        "vision not supported",
+        "multimodal",
+        "unknown field `images`",
+        "unknown field \"images\"",
+        "invalid content type",
+        "unsupported content type",
+        "expected a string",
+    ]
+    .iter()
+    .any(|needle| e.contains(needle))
 }
 
 fn error_text(v: &Value) -> String {
@@ -619,11 +876,22 @@ pub async fn chat_with_tools_routed(
             continue;
         }
         let started = std::time::Instant::now();
-        let r = if p.kind == "ollama" {
+        let mut r = if p.kind == "ollama" {
             call_ollama(p, &use_model, messages, tools, reasoning_effort).await
         } else {
             call_openai(p, &use_model, messages, tools, reasoning_effort).await
         };
+        // Repli automatique : un modèle texte refuse les images jointes → on réessaie sans images.
+        if let Err(first_err) = &r {
+            if messages_have_images(messages) && looks_like_image_unsupported(first_err) {
+                let stripped = messages_without_images(messages);
+                r = if p.kind == "ollama" {
+                    call_ollama(p, &use_model, &stripped, tools, reasoning_effort).await
+                } else {
+                    call_openai(p, &use_model, &stripped, tools, reasoning_effort).await
+                };
+            }
+        }
         let elapsed = started.elapsed().as_millis() as u64;
         match r {
             Ok(reply) => {
@@ -1046,11 +1314,23 @@ pub async fn chat_with_tools_stream_routed(
             continue;
         }
         let started = std::time::Instant::now();
-        let r = if p.kind == "ollama" {
+        let mut r = if p.kind == "ollama" {
             call_ollama_stream(p, &use_model, messages, tools, reasoning_effort, on_delta).await
         } else {
             call_openai_stream(p, &use_model, messages, tools, reasoning_effort, on_delta).await
         };
+        if let Err(first_err) = &r {
+            if messages_have_images(messages) && looks_like_image_unsupported(first_err) {
+                let stripped = messages_without_images(messages);
+                r = if p.kind == "ollama" {
+                    call_ollama_stream(p, &use_model, &stripped, tools, reasoning_effort, on_delta)
+                        .await
+                } else {
+                    call_openai_stream(p, &use_model, &stripped, tools, reasoning_effort, on_delta)
+                        .await
+                };
+            }
+        }
         let elapsed = started.elapsed().as_millis() as u64;
         match r {
             Ok(reply) => {
@@ -1375,5 +1655,83 @@ mod tests {
         assert_eq!(status["preference"], "auto");
         assert_eq!(status["providers"].as_array().unwrap().len(), 2);
         reset_provider_health();
+    }
+
+    #[test]
+    fn tool_images_are_sent_after_all_tool_messages_openai_and_ollama() {
+        let img =
+            |label: &str, data: &str| json!({"mime": "image/jpeg", "data": data, "label": label});
+        let msgs = vec![
+            json!({"role": "user", "content": "analyse"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "name": "browser_screenshot", "arguments": {}},
+                {"id": "c2", "name": "library_search", "arguments": {"query": "aube"}}
+            ]}),
+            json!({"role": "tool", "tool_call_id": "c1", "name": "browser_screenshot", "content": "capture", "images": [img("capture navigateur", "QUFB")]}),
+            json!({"role": "tool", "tool_call_id": "c2", "name": "library_search", "content": "[]"}),
+            json!({"role": "assistant", "content": "Je regarde"}),
+        ];
+        let oa = to_openai_messages(&msgs);
+        assert_eq!(oa[2]["role"], "tool");
+        assert_eq!(oa[3]["role"], "tool");
+        assert_eq!(oa[4]["role"], "user");
+        assert_eq!(oa[4]["content"][0]["type"], "text");
+        assert_eq!(oa[4]["content"][1]["type"], "image_url");
+        assert_eq!(
+            oa[4]["content"][1]["image_url"]["url"],
+            "data:image/jpeg;base64,QUFB"
+        );
+        assert_eq!(oa[5]["role"], "assistant");
+
+        let ol = to_ollama_messages(&msgs);
+        assert_eq!(ol[2]["role"], "tool");
+        assert_eq!(ol[3]["role"], "tool");
+        assert_eq!(ol[4]["role"], "user");
+        assert_eq!(ol[4]["images"][0], "QUFB");
+        assert!(ol[4]["content"]
+            .as_str()
+            .unwrap()
+            .contains("capture navigateur"));
+        assert_eq!(ol[5]["role"], "assistant");
+    }
+
+    #[test]
+    fn image_context_is_capped_and_text_fallback_strips_images() {
+        let img = |n: usize| json!({"mime": "image/png", "data": format!("img{n}"), "label": format!("vue {n}")});
+        let msgs = vec![
+            json!({"role": "tool", "tool_call_id": "t", "name": "browser_screenshot", "content": "ok", "images": [img(1), img(2), img(3), img(4), img(5)]}),
+        ];
+        let oa = to_openai_messages(&msgs);
+        let parts = oa[1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 5);
+        assert!(oa[1]["content"][4]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .contains("img5"));
+        assert!(messages_have_images(&msgs));
+        let stripped = messages_without_images(&msgs);
+        assert!(!messages_have_images(&stripped));
+        assert!(stripped[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("non transmise"));
+        let cp = sanitize_checkpoint_messages(&msgs);
+        assert!(cp[0].get("images").is_none());
+        assert!(cp[0]["content"].as_str().unwrap().contains("checkpoint"));
+        let est = estimate_message_tokens(&msgs[0]);
+        assert!((4500..5000).contains(&est), "estimation inattendue : {est}");
+    }
+
+    #[test]
+    fn detects_vision_unsupported_errors() {
+        assert!(looks_like_image_unsupported(
+            "Ollama (400) : this model does not support images"
+        ));
+        assert!(looks_like_image_unsupported(
+            "OpenRouter (404) : No endpoints found that support image input"
+        ));
+        assert!(looks_like_image_unsupported("invalid image_url content"));
+        assert!(!looks_like_image_unsupported("401 Unauthorized"));
+        assert!(!looks_like_image_unsupported("délai d'attente dépassé"));
     }
 }

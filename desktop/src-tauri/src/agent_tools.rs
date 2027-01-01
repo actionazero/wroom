@@ -6,7 +6,7 @@ use crate::sandbox::{self, binary_available, truncate_chars};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub struct ToolCtx<'a> {
     pub app: &'a AppHandle,
@@ -98,7 +98,10 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "space_create"
         | "space_update"
         | "idea_list"
-        | "idea_add" => "allow",
+        | "idea_add"
+        | "library_search"
+        | "edit_image"
+        | "media_job_status" => "allow",
         "write_file"
         | "delete_file"
         | "run_shell"
@@ -127,7 +130,10 @@ pub fn default_policy(tool: &str) -> &'static str {
         | "outlook_draft_create"
         | "outlook_draft_send"
         | "drive_upload"
-        | "dropbox_upload" => "ask",
+        | "dropbox_upload"
+        | "generate_image"
+        | "generate_video"
+        | "library_publish" => "ask",
         _ if tool.starts_with("computer_") => "ask",
         _ if tool.starts_with("skill_") => "ask",
         _ if tool.starts_with("mcp__") => "ask",
@@ -166,6 +172,12 @@ pub fn builtin_defs() -> Vec<Value> {
         spec("browser_snapshot", "Obtenir un instantané de l'arbre d'accessibilité de la page (rôles et noms des éléments) pour cibler les interactions plus sûrement.", json!({}), &[]),
         spec("browser_downloads", "Lister les fichiers téléchargés par le navigateur et mettre en quarantaine ceux aux extensions dangereuses (exécutables, scripts, etc.).", json!({}), &[]),
         spec("create_document", "Créer un document (md, html, pdf, docx, xlsx, pptx, txt) dans le dossier Documents de Wroom.", json!({"format": {"type": "string"}, "title": {"type": "string"}, "content": {"type": "string"}, "rows": {"type": "array"}}), &["format", "title"]),
+        spec("library_search", "Rechercher des médias (images et vidéos) dans la Bibliothèque Wroom par prompt, type, tag ou favori. Retourne les identifiants et métadonnées à réutiliser avec edit_image, generate_image (reference_asset_ids) ou library_publish.", json!({"query": {"type": "string", "description": "Texte à rechercher dans les prompts"}, "kind": {"type": "string", "enum": ["image", "video"]}, "tag": {"type": "string"}, "favorite": {"type": "boolean"}, "sort": {"type": "string", "enum": ["newest", "oldest", "largest", "smallest", "longest", "shortest"]}, "limit": {"type": "number", "description": "Nombre de résultats (défaut 8, max 30)"}, "include_images": {"type": "boolean", "description": "Joindre jusqu'à 2 images des premiers résultats à l'observation visuelle (défaut false)"}}), &[]),
+        spec("generate_image", "Générer une image avec le fournisseur d'images configuré (OpenRouter ou compatible) et l'enregistrer dans la Bibliothèque. La ou les images produites sont jointes à l'observation pour que tu puisses les inspecter. Peut consommer des crédits : demande l'approbation. Pour utiliser un média existant comme référence, passe son identifiant dans reference_asset_ids.", json!({"prompt": {"type": "string", "description": "Description détaillée de l'image à générer"}, "reference_asset_ids": {"type": "array", "items": {"type": "string"}, "description": "Identifiants de médias de la Bibliothèque à utiliser comme références (optionnel)"}, "wait_seconds": {"type": "number", "description": "Durée d'attente max avant de rendre la main (5–185 s, défaut 170)"}}), &["prompt"]),
+        spec("generate_video", "Générer une vidéo (texte ou image de référence) avec le fournisseur vidéo configuré et l'enregistrer dans la Bibliothèque. L'image clé de la vidéo est jointe à l'observation. Peut consommer des crédits et prendre du temps : demande l'approbation ; si la génération continue, utilise media_job_status avec le jobId.", json!({"prompt": {"type": "string", "description": "Description détaillée de la vidéo ou du mouvement"}, "reference_asset_ids": {"type": "array", "items": {"type": "string"}, "description": "Identifiant d'une image de la Bibliothèque pour une vidéo image → vidéo (optionnel)"}, "duration_s": {"type": "number", "enum": [4, 5, 6, 8, 10, 15, 20, 30], "description": "Durée souhaitée en secondes (défaut 5)"}, "resolution": {"type": "string", "enum": ["480p", "720p", "1080p"]}, "aspect_ratio": {"type": "string", "enum": ["16:9", "9:16", "1:1"]}, "wait_seconds": {"type": "number", "description": "Durée d'attente max avant de rendre la main (5–185 s, défaut 170)"}}), &["prompt"]),
+        spec("media_job_status", "Vérifier l'état d'une génération d'image ou de vidéo lancée par generate_image/generate_video (jobId) et récupérer les médias produits.", json!({"job_id": {"type": "string"}}), &["job_id"]),
+        spec("edit_image", "Éditer localement une image de la Bibliothèque sans consommer de crédit : retouche (auto-niveaux, luminosité, contraste, saturation, chaleur, netteté), upscale Lanczos ×2–×4, ou recadrage au format d'un réseau social. Crée un nouveau média dérivé (l'original est conservé) et joint le résultat à l'observation.", json!({"asset_id": {"type": "string"}, "operation": {"type": "string", "enum": ["retouch", "upscale", "social"]}, "auto": {"type": "boolean"}, "brightness": {"type": "number"}, "contrast": {"type": "number"}, "saturation": {"type": "number"}, "warmth": {"type": "number"}, "sharpen": {"type": "number"}, "factor": {"type": "number", "description": "Upscale : facteur 2, 3 ou 4"}, "max_dimension": {"type": "number", "description": "Upscale : dimension maximale (64–16384 px)"}, "preset": {"type": "string", "enum": ["instagram_post", "instagram_story", "instagram_reel", "tiktok", "youtube_thumb", "youtube_video", "x_post", "facebook_post", "linkedin_post", "pinterest_pin"], "description": "Format réseau social pour operation=social"}, "format": {"type": "string", "enum": ["jpeg", "png", "webp"]}}), &["asset_id", "operation"]),
+        spec("library_publish", "Publier un média de la Bibliothèque sur Instagram (photo ou Reels via URL publique temporaire) ou sur une Page Facebook (upload multipart local). Action externe et irréversible : demande l'approbation de l'utilisateur et nécessite un connecteur Meta configuré.", json!({"asset_id": {"type": "string"}, "target": {"type": "string", "enum": ["instagram", "facebook"]}, "caption": {"type": "string", "description": "Légende (max 2200 caractères pour Instagram)"}, "connector_id": {"type": "string", "description": "Connecteur à utiliser (optionnel)"}, "public_base_url": {"type": "string", "description": "URL publique de base pour Instagram (optionnel, sinon tunnel Wroom)"}}), &["asset_id", "target", "caption"]),
         spec("ocr_image", "Extraire le texte d'une image du workspace avec tesseract.", json!({"path": {"type": "string"}, "lang": {"type": "string"}}), &["path"]),
         spec("voice_transcribe", "Transcrire un fichier audio/vidéo du workspace avec whisper.cpp (ou enregistrer quelques secondes si aucun chemin).", json!({"path": {"type": "string"}, "seconds": {"type": "number"}}), &[]),
         spec("voice_speak", "Lire un texte à voix haute (espeak-ng ou Piper configuré).", json!({"text": {"type": "string"}, "lang": {"type": "string"}}), &["text"]),
@@ -755,6 +767,464 @@ async fn run_subagent(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> 
     ))
 }
 
+// ---------------------------------------------------------------- médias, vision & publication
+
+fn compact_asset(a: &Value, include_path: bool) -> Value {
+    let mut v = json!({
+        "id": a["id"], "kind": a["kind"], "prompt": a["prompt"],
+        "width": a["width"], "height": a["height"], "durationMs": a["durationMs"],
+        "bytes": a["bytes"], "favorite": a["favorite"], "tags": a["tags"],
+        "collectionId": a["collectionId"], "createdAt": a["createdAt"],
+        "remoteModel": a["remoteModel"], "jobId": a["jobId"]
+    });
+    if include_path {
+        v["path"] = a["path"].clone();
+    }
+    v
+}
+
+/// Charge une image locale, la redimensionne (max 1280 px) et l'encode en JPEG base64 pour
+/// l'envoyer comme observation visuelle au modèle (si celui-ci accepte les images).
+pub fn image_attachment_from_path(path: &Path, label: &str) -> Option<Value> {
+    if !path.is_file() {
+        return None;
+    }
+    let img = image::open(path).ok()?;
+    let resized = if img.width() > 1280 || img.height() > 1280 {
+        img.resize(1280, 1280, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let rgb = image::DynamicImage::ImageRgb8(resized.to_rgb8());
+    let mut buf: Vec<u8> = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 82);
+    enc.encode_image(&rgb).ok()?;
+    if buf.is_empty() || buf.len() > 2_500_000 {
+        return None;
+    }
+    use base64::Engine as _;
+    Some(json!({
+        "mime": "image/jpeg",
+        "data": base64::engine::general_purpose::STANDARD.encode(&buf),
+        "label": label
+    }))
+}
+
+fn push_asset_image(images: &mut Vec<Value>, asset: &Value, data_dir: &Path) {
+    if images.len() >= 2 {
+        return;
+    }
+    let id = asset["id"].as_str().unwrap_or("média");
+    if asset["kind"].as_str() == Some("video") {
+        let thumb = data_dir.join("thumbs").join(format!("{id}.jpg"));
+        if let Some(att) =
+            image_attachment_from_path(&thumb, &format!("image clé de la vidéo {id}"))
+        {
+            images.push(att);
+        }
+    } else if let Some(p) = asset["path"].as_str() {
+        if let Some(att) = image_attachment_from_path(Path::new(p), &format!("média {id}")) {
+            images.push(att);
+        }
+    }
+}
+
+/// Images à joindre à l'observation après un outil : captures navigateur/Computer Use et médias
+/// générés ou édités (max 2 par résultat). Les autres outils ne joignent rien.
+pub fn result_images(name: &str, value: &Value, data_dir: &Path) -> Vec<Value> {
+    let mut images = Vec::new();
+    match name {
+        "browser_screenshot" => {
+            if let Some(p) = value["path"].as_str() {
+                if let Some(att) =
+                    image_attachment_from_path(Path::new(p), "capture de la page navigateur")
+                {
+                    images.push(att);
+                }
+            }
+        }
+        "computer_screenshot" => {
+            if let Some(p) = value["path"].as_str() {
+                if let Some(att) =
+                    image_attachment_from_path(Path::new(p), "capture d'écran Computer Use")
+                {
+                    images.push(att);
+                }
+            }
+        }
+        "library_search" => {
+            if let Some(list) = value["items"].as_array() {
+                for a in list {
+                    push_asset_image(&mut images, a, data_dir);
+                }
+            }
+        }
+        "generate_image" | "generate_video" | "media_job_status" | "edit_image" => {
+            if let Some(list) = value["assets"].as_array() {
+                for a in list {
+                    push_asset_image(&mut images, a, data_dir);
+                }
+            }
+            if let Some(asset) = value.get("asset").filter(|a| a.is_object()) {
+                push_asset_image(&mut images, asset, data_dir);
+            }
+        }
+        _ => {}
+    }
+    images
+}
+
+fn media_job_snapshot(detail: &Value) -> Value {
+    let job = &detail["job"];
+    let assets = detail["assets"].as_array().cloned().unwrap_or_default();
+    let state = job["state"].as_str().unwrap_or("unknown");
+    let message = match state {
+        "completed" => format!(
+            "{} média(s) généré(s) et enregistré(s) dans la Bibliothèque. Inspecte l'observation visuelle jointe puis poursuis (retouche, format social, publication avec accord).",
+            assets.len()
+        ),
+        "running" | "queued" => "Génération encore en cours : rappelle media_job_status avec ce jobId dans quelques instants.".to_string(),
+        "failed" => job["errorMessage"].as_str().unwrap_or("La génération a échoué.").to_string(),
+        "cancelled" => "Génération annulée.".to_string(),
+        _ => format!("État de la génération : {state}"),
+    };
+    json!({
+        "status": state,
+        "jobId": job["id"],
+        "kind": job["kind"],
+        "prompt": job["prompt"],
+        "model": job["remoteModel"].as_str().or(job["model"].as_str()),
+        "message": message,
+        "assets": assets
+    })
+}
+
+async fn wait_for_media_job(
+    ctx: &ToolCtx<'_>,
+    job_id: &str,
+    wait_seconds: u64,
+) -> Result<Value, String> {
+    let state = ctx.app.state::<crate::store::AppState>();
+    let started = std::time::Instant::now();
+    loop {
+        let detail = {
+            let db = state.db.lock().await;
+            crate::jobs::job_detail(&db, job_id).map_err(|e| e.message)?
+        };
+        let job_status = detail["job"]["state"].as_str().unwrap_or("").to_string();
+        match job_status.as_str() {
+            "completed" => return Ok(media_job_snapshot(&detail)),
+            "failed" | "cancelled" => {
+                let msg = detail["job"]["errorMessage"]
+                    .as_str()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or(if job_status == "cancelled" {
+                        "Génération annulée."
+                    } else {
+                        "La génération a échoué."
+                    });
+                return Err(format!("Génération {job_status} : {msg}"));
+            }
+            "needs_review" => {
+                return Err(
+                    "Génération à vérifier dans la File d'attente (résultat incertain).".into(),
+                );
+            }
+            _ => {}
+        }
+        if started.elapsed().as_secs() >= wait_seconds {
+            return Ok(media_job_snapshot(&detail));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn tool_generate_media(ctx: &ToolCtx<'_>, kind: &str, args: &Value) -> Result<Value, String> {
+    let prompt = args
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or("prompt requis pour générer un média.")?;
+    let wait_seconds = args
+        .get("wait_seconds")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(170)
+        .clamp(5, 185);
+    let refs: Vec<String> = args
+        .get("reference_asset_ids")
+        .or_else(|| args.get("referenceIds"))
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .take(4)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut payload = json!({
+        "kind": kind,
+        "mode": if refs.is_empty() { "text" } else { "reference" },
+        "prompt": prompt,
+        "repeat": 1,
+        "accountPref": "auto",
+        "clientRequestId": format!("agent:{}:{}", ctx.run_id, &uuid::Uuid::new_v4().simple().to_string()[..8])
+    });
+    if kind == "video" {
+        if let Some(d) = args
+            .get("duration_s")
+            .or_else(|| args.get("durationS"))
+            .and_then(|v| v.as_i64())
+        {
+            payload["durationS"] = json!(d.clamp(4, 30));
+        }
+        if let Some(r) = args.get("resolution").and_then(|v| v.as_str()) {
+            if matches!(r, "480p" | "720p" | "1080p") {
+                payload["resolution"] = json!(r);
+            }
+        }
+        if let Some(a) = args
+            .get("aspect_ratio")
+            .or_else(|| args.get("aspectRatio"))
+            .and_then(|v| v.as_str())
+        {
+            if matches!(a, "16:9" | "9:16" | "1:1") {
+                payload["aspectRatio"] = json!(a);
+            }
+        }
+    }
+    let state = ctx.app.state::<crate::store::AppState>();
+    let job_id = {
+        let mut db = state.db.lock().await;
+        let mut events: Vec<crate::models::EventItem> = Vec::new();
+        let mut ref_ids: Vec<String> = Vec::new();
+        for rid in &refs {
+            let r = crate::jobs::cmd_reference_from_asset(
+                &mut db,
+                &state.paths,
+                &json!({"assetId": rid}),
+            )
+            .map_err(|e| format!("Référence {rid} invalide : {}", e.message))?;
+            if let Some(id) = r["id"].as_str() {
+                ref_ids.push(id.to_string());
+            }
+        }
+        if !ref_ids.is_empty() {
+            payload["referenceIds"] = json!(ref_ids);
+        }
+        let ids =
+            crate::jobs::cmd_job_create(&mut db, &mut events, &payload).map_err(|e| e.message)?;
+        let id = ids
+            .get(0)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        crate::store::save_db(&state.paths, &db);
+        drop(db);
+        if !events.is_empty() {
+            let _ = ctx.app.emit("muse:events", &events);
+        }
+        id
+    };
+    if job_id.is_empty() {
+        return Err("Impossible de créer la tâche de génération.".into());
+    }
+    ctx.store.audit_add(
+        Some(ctx.run_id),
+        None,
+        "media",
+        Some(if kind == "video" {
+            "generate_video"
+        } else {
+            "generate_image"
+        }),
+        Some(&json!({"jobId": job_id, "prompt": prompt})),
+        Some("submitted"),
+        "ok",
+        Some(&format!("Tâche de génération {kind} créée : {job_id}")),
+        None,
+    );
+    wait_for_media_job(ctx, &job_id, wait_seconds).await
+}
+
+async fn tool_media_job_status(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
+    let job_id = args
+        .get("job_id")
+        .or_else(|| args.get("jobId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("job_id requis.")?;
+    let state = ctx.app.state::<crate::store::AppState>();
+    let detail = {
+        let db = state.db.lock().await;
+        crate::jobs::job_detail(&db, job_id).map_err(|e| e.message)?
+    };
+    Ok(media_job_snapshot(&detail))
+}
+
+async fn tool_library_search(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
+    let state = ctx.app.state::<crate::store::AppState>();
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(8)
+        .clamp(1, 30);
+    let mut input = json!({"limit": limit, "sort": args.get("sort").and_then(|v| v.as_str()).unwrap_or("newest")});
+    for key in ["query", "kind", "tag"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if key == "kind" && !matches!(v, "image" | "video") {
+                continue;
+            }
+            let mapped = if key == "query" { "search" } else { key };
+            input[mapped] = json!(v);
+        }
+    }
+    if let Some(f) = args.get("favorite").and_then(|v| v.as_bool()) {
+        input["favorite"] = json!(f);
+    }
+    let include_images = args
+        .get("include_images")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let db = state.db.lock().await;
+    let res = crate::jobs::cmd_library_query(&db, &input).map_err(|e| e.message)?;
+    let total = res["total"].as_i64().unwrap_or(0);
+    // Le chemin n'est exposé au modèle que lorsqu'il demande les observations visuelles.
+    let items: Vec<Value> = res["items"]
+        .as_array()
+        .map(|a| a.iter().map(|x| compact_asset(x, include_images)).collect())
+        .unwrap_or_default();
+    Ok(json!({"count": items.len(), "total": total, "items": items}))
+}
+
+async fn tool_edit_image(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
+    let asset_id = args
+        .get("asset_id")
+        .or_else(|| args.get("assetId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("asset_id requis.")?;
+    let operation = args
+        .get("operation")
+        .and_then(|v| v.as_str())
+        .unwrap_or("retouch");
+    let (command, payload) = match operation {
+        "retouch" => {
+            let num = |k: &str| args.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let mut p = json!({
+                "assetId": asset_id,
+                "auto": args.get("auto").and_then(|v| v.as_bool()).unwrap_or(false),
+                "brightness": num("brightness"), "contrast": num("contrast"),
+                "saturation": num("saturation"), "warmth": num("warmth"), "sharpen": num("sharpen")
+            });
+            if let Some(f) = args.get("format").and_then(|v| v.as_str()) {
+                p["format"] = json!(f);
+            }
+            ("image.retouch", p)
+        }
+        "upscale" => {
+            let mut p = json!({
+                "assetId": asset_id,
+                "factor": args.get("factor").and_then(|v| v.as_f64()).unwrap_or(2.0).clamp(1.1, 8.0),
+                "sharpen": args.get("sharpen").and_then(|v| v.as_bool()).unwrap_or(true)
+            });
+            if let Some(m) = args
+                .get("max_dimension")
+                .or_else(|| args.get("maxDimension"))
+                .and_then(|v| v.as_u64())
+            {
+                p["maxDimension"] = json!(m.clamp(64, 16384));
+            }
+            if let Some(f) = args.get("format").and_then(|v| v.as_str()) {
+                p["format"] = json!(f);
+            }
+            ("image.upscale", p)
+        }
+        "social" => {
+            let raw = args.get("preset").and_then(|v| v.as_str()).unwrap_or("");
+            let preset = if raw == "instagram_reel" {
+                "instagram_story"
+            } else {
+                raw
+            };
+            if crate::media::social_preset(preset).is_none() {
+                return Err(format!("Format réseau social inconnu : {raw}. Formats : instagram_post, instagram_story, instagram_reel, tiktok, youtube_thumb, youtube_video, x_post, facebook_post, linkedin_post, pinterest_pin."));
+            }
+            let mut p = json!({"assetId": asset_id, "preset": preset});
+            if let Some(f) = args.get("format").and_then(|v| v.as_str()) {
+                p["format"] = json!(f);
+            }
+            ("image.socialPreset", p)
+        }
+        other => {
+            return Err(format!(
+                "Opération edit_image inconnue : {other} (retouch, upscale ou social)."
+            ))
+        }
+    };
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = crate::commands::dispatch(ctx.app.clone(), &state, command, payload).await;
+    if res.ok {
+        Ok(res.data.unwrap_or(json!({})))
+    } else {
+        Err(res
+            .error
+            .unwrap_or_else(|| "Édition d'image impossible.".into()))
+    }
+}
+
+async fn tool_library_publish(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, String> {
+    let asset_id = args
+        .get("asset_id")
+        .or_else(|| args.get("assetId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("asset_id requis.")?;
+    let target = args
+        .get("target")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if target != "instagram" && target != "facebook" {
+        return Err("target doit être « instagram » ou « facebook ».".into());
+    }
+    let caption = args.get("caption").and_then(|v| v.as_str()).unwrap_or("");
+    let mut payload = json!({"assetId": asset_id, "target": target, "caption": caption});
+    if let Some(c) = args
+        .get("connector_id")
+        .or_else(|| args.get("connectorId"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        payload["connectorId"] = json!(c.trim());
+    }
+    if let Some(u) = args
+        .get("public_base_url")
+        .or_else(|| args.get("publicBaseUrl"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        payload["publicBaseUrl"] = json!(u.trim());
+    }
+    let state = ctx.app.state::<crate::store::AppState>();
+    let res = crate::commands::dispatch(ctx.app.clone(), &state, "library.publish", payload).await;
+    if res.ok {
+        Ok(res.data.unwrap_or(json!({})))
+    } else {
+        Err(res
+            .error
+            .unwrap_or_else(|| "Publication impossible.".into()))
+    }
+}
+
 pub fn execute<'a>(
     ctx: &'a ToolCtx<'a>,
     name: &'a str,
@@ -832,6 +1302,12 @@ pub fn execute<'a>(
             .map(|v| v == "true")
             .unwrap_or(false);
         match name {
+            "library_search" => tool_library_search(ctx, args).await,
+            "generate_image" => tool_generate_media(ctx, "image", args).await,
+            "generate_video" => tool_generate_media(ctx, "video", args).await,
+            "media_job_status" => tool_media_job_status(ctx, args).await,
+            "edit_image" => tool_edit_image(ctx, args).await,
+            "library_publish" => tool_library_publish(ctx, args).await,
             "update_plan" => {
                 let steps = args.get("steps").cloned().unwrap_or(json!([]));
                 if !steps.is_array() {
@@ -1704,6 +2180,66 @@ pub fn select_tools_for_goal(defs: &[Value], goal: &str) -> Vec<Value> {
         ],
     );
     let ideas = has_any(&folded, &["idee", "suggestion", "inspiration"]);
+    let creation = has_any(
+        &folded,
+        &[
+            "image",
+            "photo",
+            "visuel",
+            "packshot",
+            "illustration",
+            "dessin",
+            "affiche",
+            "portrait",
+            "logo",
+            "video",
+            "anime",
+            "animer",
+            "animation",
+            "film",
+            "clip",
+            "reel",
+            "storyboard",
+            "retouche",
+            "retoucher",
+            "upscale",
+            "agrandi",
+            "format social",
+            "campagne",
+            "media",
+            "creer une image",
+            "genere",
+            "generer",
+            "cree une",
+        ],
+    );
+    let publishing = has_any(
+        &folded,
+        &[
+            "publie",
+            "publier",
+            "publication",
+            "post",
+            "instagram",
+            "facebook",
+            "reseaux sociaux",
+            "reels",
+        ],
+    );
+    let library = has_any(
+        &folded,
+        &[
+            "bibliotheque",
+            "library",
+            "media",
+            "asset",
+            "image",
+            "photo",
+            "video",
+            "visuel",
+            "packshot",
+        ],
+    );
     let workflows = has_any(
         &folded,
         &[
@@ -1791,6 +2327,15 @@ pub fn select_tools_for_goal(defs: &[Value], goal: &str) -> Vec<Value> {
             workflows
         } else if matches!(name, "delegate_task" | "delegate_tasks" | "skill_create") {
             delegation
+        } else if name == "library_search" {
+            library
+        } else if matches!(
+            name,
+            "generate_image" | "generate_video" | "edit_image" | "media_job_status"
+        ) {
+            creation
+        } else if name == "library_publish" {
+            publishing
         } else {
             // Connecteurs, outils MCP, skills personnalisés : pertinents si le nom ou la description
             // partage un radical avec un mot de l'objectif (4 premières lettres).
@@ -3380,5 +3925,88 @@ mod tests {
             extract_places_from_google(&payload, 33.9716, -6.8498, "restaurant", 5, true);
         assert_eq!(only_open.len(), 1);
         assert_eq!(only_open[0]["name"], "Chez Google");
+    }
+
+    #[test]
+    fn media_and_library_tools_are_exposed_with_safe_policies() {
+        let defs = builtin_defs();
+        let names: Vec<&str> = defs.iter().filter_map(|d| d["name"].as_str()).collect();
+        for n in [
+            "library_search",
+            "generate_image",
+            "generate_video",
+            "media_job_status",
+            "edit_image",
+            "library_publish",
+        ] {
+            assert!(names.contains(&n), "outil manquant : {n}");
+        }
+        assert_eq!(default_policy("library_search"), "allow");
+        assert_eq!(default_policy("edit_image"), "allow");
+        assert_eq!(default_policy("media_job_status"), "allow");
+        assert_eq!(default_policy("generate_image"), "ask");
+        assert_eq!(default_policy("generate_video"), "ask");
+        assert_eq!(default_policy("library_publish"), "ask");
+        let goal = "Génère un visuel de campagne, retouche-le au format Instagram puis publie-le sur Facebook";
+        let picked = select_tools_for_goal(&defs, goal);
+        let picked_names: Vec<&str> = picked.iter().filter_map(|d| d["name"].as_str()).collect();
+        assert!(picked_names.contains(&"generate_image"));
+        assert!(picked_names.contains(&"edit_image"));
+        assert!(picked_names.contains(&"library_publish"));
+        assert!(picked_names.contains(&"library_search"));
+        let small_talk = select_tools_for_goal(&defs, "Quelle est la capitale du Maroc ?");
+        let small_names: Vec<&str> = small_talk
+            .iter()
+            .filter_map(|d| d["name"].as_str())
+            .collect();
+        assert!(!small_names.contains(&"generate_image"));
+        assert!(!small_names.contains(&"library_publish"));
+    }
+
+    #[test]
+    fn image_attachments_are_compressed_and_collected_for_vision() {
+        use base64::Engine as _;
+        let dir = std::env::temp_dir().join(format!(
+            "wroom-vision-{}-{}",
+            std::process::id(),
+            crate::models::now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("capture.png");
+        let img = image::RgbImage::from_pixel(640, 360, image::Rgb([40, 90, 200]));
+        img.save(&path).unwrap();
+        let att = image_attachment_from_path(&path, "capture test").expect("pièce jointe image");
+        assert_eq!(att["mime"], "image/jpeg");
+        assert_eq!(att["label"], "capture test");
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(att["data"].as_str().unwrap())
+            .unwrap();
+        let decoded = image::load_from_memory(&raw).unwrap();
+        assert!(
+            decoded.width() <= 1280 && decoded.height() <= 1280,
+            "image redimensionnée: {}x{}",
+            decoded.width(),
+            decoded.height()
+        );
+
+        let screen = json!({"path": path.to_string_lossy()});
+        assert_eq!(result_images("browser_screenshot", &screen, &dir).len(), 1);
+        assert_eq!(result_images("computer_screenshot", &screen, &dir).len(), 1);
+        let generated = json!({"status": "completed", "assets": [{"id": "ast_1", "kind": "image", "path": path.to_string_lossy()}]});
+        assert_eq!(result_images("generate_image", &generated, &dir).len(), 1);
+        assert_eq!(result_images("media_job_status", &generated, &dir).len(), 1);
+        assert_eq!(
+            result_images(
+                "edit_image",
+                &json!({"asset": {"id": "ast_2", "kind": "image", "path": path.to_string_lossy()}}),
+                &dir
+            )
+            .len(),
+            1
+        );
+        assert!(result_images("library_search", &json!({"items": []}), &dir).is_empty());
+        let found = json!({"items": [{"id": "ast_1", "kind": "image", "path": path.to_string_lossy()}, {"id": "ast_2", "kind": "image", "path": path.to_string_lossy()}, {"id": "ast_3", "kind": "image", "path": path.to_string_lossy()}]});
+        assert_eq!(result_images("library_search", &found, &dir).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

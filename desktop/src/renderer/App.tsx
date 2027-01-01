@@ -29,6 +29,7 @@ const Onboarding = lazy(() => import("./screens/Onboarding").then((m) => ({ defa
 const Queue = lazy(() => import("./screens/Queue").then((m) => ({ default: m.Queue })));
 const Settings = lazy(() => import("./screens/Settings").then((m) => ({ default: m.Settings })));
 const Studio = lazy(() => import("./screens/Studio").then((m) => ({ default: m.Studio })));
+const Mission = lazy(() => import("./screens/Mission").then((m) => ({ default: m.Mission })));
 const Guide = lazy(() => import("./screens/Guide").then((m) => ({ default: m.Guide })));
 const Goals = lazy(() => import("./screens/Goals").then((m) => ({ default: m.Goals })));
 const Spaces = lazy(() => import("./screens/Spaces").then((m) => ({ default: m.Spaces })));
@@ -248,6 +249,9 @@ export function App() {
       break;
     case "agent":
       view = <Studio agent />;
+      break;
+    case "mission":
+      view = <Mission />;
       break;
     case "goals":
       view = <Goals />;

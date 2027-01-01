@@ -47,6 +47,12 @@ const TOOL_LABEL: Record<string, string> = {
   whatsapp_send_message: "Envoyer sur WhatsApp",
   github_create_issue: "Créer une issue GitHub",
   notion_create_page: "Créer une page Notion",
+  library_search: "Rechercher dans la Bibliothèque",
+  generate_image: "Générer une image",
+  generate_video: "Générer une vidéo",
+  media_job_status: "Suivre une génération",
+  edit_image: "Retoucher une image",
+  library_publish: "Publier un média",
 };
 
 function toolLabel(tool: string): string {
@@ -79,6 +85,9 @@ const RISK_HINT: Record<string, string> = {
   github_create_issue: "Création d'une issue sur GitHub.",
   notion_create_page: "Création d'une page dans Notion.",
   skill_create: "Création d'un outil personnalisé exécutable par l'agent.",
+  generate_image: "Lance une génération d'image auprès du fournisseur configuré (des crédits peuvent être consommés).",
+  generate_video: "Lance une génération de vidéo auprès du fournisseur configuré (des crédits peuvent être consommés et cela peut prendre plusieurs minutes).",
+  library_publish: "Publie un média sur Instagram ou une Page Facebook en votre nom : action externe et irréversible.",
 };
 
 function riskHint(tool: string): string {

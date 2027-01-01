@@ -23,6 +23,8 @@ export interface MockOptions {
   voiceStatus?: Record<string, unknown>;
   serviceStatus?: Record<string, unknown>;
   agentSettings?: Record<string, unknown>;
+  approvals?: Record<string, unknown>[];
+  ideas?: Record<string, unknown>[];
 }
 
 const SETTINGS = {
@@ -231,6 +233,8 @@ function buildOptions(opts: MockOptions) {
     assets: opts.assets ?? [],
     messages: opts.messages ?? {},
     runs: opts.runs ?? {},
+    approvals: opts.approvals ?? [],
+    ideas: opts.ideas ?? [],
     jobs: [] as Record<string, unknown>[],
     tools: [
       { name: "web_fetch", description: "Lire une page web", policy: "allow" },
@@ -1165,8 +1169,65 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         case "media.waveform":
           return ok({ peaks: Array.from({ length: 24 }, (_, i) => 0.2 + 0.6 * Math.abs(Math.sin(i / 3))) });
         case "computer.resolveApproval":
-        case "agent.resolveApproval":
-          return ok({ resolved: true });
+        case "agent.resolveApproval": {
+          const id = String(inp.id ?? "");
+          const before = state.approvals.length;
+          state.approvals = state.approvals.filter((a: Any) => a.id !== id);
+          emit("approval.resolved", { id });
+          return ok({ resolved: state.approvals.length < before || before === 0, scope: inp.scope ?? null });
+        }
+        case "agent.cancel": {
+          const rid = String(inp.runId ?? "");
+          for (const list of Object.values(state.runs ?? {})) {
+            for (const r of list as Any[]) if (r.id === rid) r.status = "cancelled";
+          }
+          return ok({ cancelled: true });
+        }
+        case "agent.mission": {
+          const now = Date.now();
+          const sessions = state.sessions as Any[];
+          const sessionOf = (sid: string) => sessions.find((x) => x.id === sid);
+          const allRuns: Any[] = [];
+          for (const [sid, list] of Object.entries(state.runs ?? {})) {
+            for (const r of list as Any[]) allRuns.push({ ...r, sessionId: r.sessionId ?? sid });
+          }
+          const enrich = (r: Any) => {
+            const ses = sessionOf(r.sessionId);
+            return {
+              ...r, sessionTitle: ses?.title ?? null, project: ses?.project ?? "", tags: ses?.tags ?? "", sessionKind: ses?.kind ?? "main",
+              costUsd: r.costUsd ?? 0.0021, stepsPreview: Array.isArray(r.stepsPreview) ? r.stepsPreview : [], lastTool: r.lastTool ?? "generate_image", lastStatus: r.lastStatus ?? "ok",
+            };
+          };
+          const sorted = allRuns.map(enrich).sort((a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0));
+          const activeRuns = sorted.filter((r) => r.status === "running");
+          const recentRuns = sorted.filter((r) => r.status !== "running");
+          const approvals = (state.approvals as Any[]).map((a) => {
+            const run = allRuns.find((r) => r.id === (a.taskId ?? a.runId));
+            const ses = run ? sessionOf(run.sessionId) : undefined;
+            return { ...a, runId: a.taskId ?? a.runId ?? "", goal: run?.goal ?? null, sessionId: run?.sessionId ?? "", sessionTitle: ses?.title ?? null, project: ses?.project ?? "" };
+          });
+          const inbox: Any[] = [];
+          for (const a of approvals) inbox.push({ id: `approval:${a.id}`, kind: "approval", ts: a.createdAt ?? now, approvalId: a.id, tool: a.tool, arguments: a.arguments ?? {}, site: a.site ?? null, runId: a.runId, sessionId: a.sessionId, goal: a.goal, sessionTitle: a.sessionTitle, project: a.project });
+          for (const r of recentRuns.slice(0, 6)) inbox.push({ id: `run:${r.id}`, kind: r.status === "failed" || r.status === "cancelled" ? "alert" : "result", ts: r.endedAt ?? r.createdAt ?? now, runId: r.id, sessionId: r.sessionId, status: r.status, goal: r.goal, sessionTitle: r.sessionTitle, project: r.project, result: r.result ?? null, error: r.error ?? null, steps: r.steps ?? 0, tokens: r.tokens ?? 0, costUsd: r.costUsd });
+          const ideas = (state.ideas as Any[]).filter((i) => i.status === "new").slice(0, 3);
+          for (const i of ideas) inbox.push({ id: `idea:${i.id}`, kind: "suggestion", ts: i.updatedAt ?? now, ideaId: i.id, title: i.title, body: i.description ?? "", source: i.source ?? "agent" });
+          inbox.sort((a, b) => Number(b.kind === "approval") - Number(a.kind === "approval") || Number(b.ts) - Number(a.ts));
+          const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+          const recentAssets = (state.assets as Any[]).filter((a) => !a.trashedAt).sort((a, b) => Number(b.createdAt ?? 0) - Number(a.createdAt ?? 0)).slice(0, 8).map((a) => ({ id: a.id, kind: a.kind, prompt: a.prompt, width: a.width, height: a.height, durationMs: a.durationMs ?? null, createdAt: a.createdAt, favorite: !!a.favorite }));
+          const usage = state.snapshot.usage24h ?? { count: 3, totalTokens: 18400, costUsd: 0.0124 };
+          return ok({
+            now,
+            metrics: {
+              active: activeRuns.length, approvals: approvals.length,
+              completedToday: recentRuns.filter((r) => r.status === "completed" && Number(r.endedAt ?? r.createdAt ?? 0) >= startOfDay.getTime()).length,
+              failedToday: recentRuns.filter((r) => r.status === "failed" && Number(r.endedAt ?? r.createdAt ?? 0) >= startOfDay.getTime()).length,
+              usage24h: usage, ideas: ideas.length,
+            },
+            activeRuns, recentRuns, approvals, inbox, recentAssets,
+            browser: { running: state.browserStatus?.running ?? false, paused: state.browserStatus?.paused ?? false, url: state.browserStatus?.url ?? null, title: state.browserStatus?.title ?? null },
+            computerEnabled: !!state.snapshot.settings.computer_enabled,
+          });
+        }
         case "agent.auditCheckpoint":
           return ok({ path: "/home/test/.local/share/wroom/audit-checkpoints/audit-checkpoint-e2e.json", count: state.audit.length, lastId: state.audit.length, lastHash: "abc123", hmac: "deadbeef" });
         case "agent.auditCheckpointVerify":
