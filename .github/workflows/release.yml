@@ -57,29 +57,28 @@ jobs:
       - name: Build structured release notes
         run: |
           cat <<'NOTES' > release-notes.md
-          # Wroom v0.52.0
+          # Wroom v0.53.0
 
-          **Studio IA local-first — compétences auto-apprises, apprentissage continu et savoir partagé.**
+          **Studio IA local-first — équipe d'agents spécialisés, orchestration parallèle et savoir partagé.**
 
           ## Points forts
 
-          ### Compétences V2 & apprentissage continu
-          - **Procédures auto-apprises** : après une mission réussie avec au moins deux outils, Wroom extrait en arrière-plan une procédure réutilisable (modèle utilitaire ou repli local), la nomme, la versionne et l'audite (`kind=skill`). Option `autoLearnSkills` activée par défaut, débrayable dans Connecteurs › Outils & skills.
-          - **Compétences V2** : source (`Auto` / `Apprise` / `Manuel`), version, activation/désactivation, statistiques d'utilisation et de réussite, détail des instructions, suppression. Les procédures et outils désactivés sont exclus des prompts et des outils exposés au modèle.
-          - **Correction du contexte procédural** : le code des procédures apprises est désormais réellement injecté dans le prompt système (auparavant vide), trié par usage et réussite ; les procédures utilisées sont notées à chaque exécution.
-          - **Inbox Mission** : les compétences apprises récemment apparaissent comme suggestions actionnables avec accès direct à Connecteurs › Outils & skills ; l'onglet est adressable par `/connectors/tools`.
+          ### Équipe d'agents spécialisés
+          - **Profils d'agents persistants** : nom, rôle, instructions spécifiques, fournisseur/modèle dédiés (ou hérités), outils autorisés, nombre d'étapes max, couleur, activation. Cinq modèles prédéfinis dans l'interface : Chercheur, Rédacteur, Créatif, Analyste, Développeur.
+          - **Affectation aux tâches DAG** : le planificateur IA propose un profil par tâche selon les profils actifs ; l'éditeur de plan permet d'assigner ou modifier l'agent de chaque tâche. Les tâches affichent le badge du profil.
+          - **Exécution incarnée** : le profil assigné impose ses instructions dans le prompt système, filtre les outils autorisés, applique son fournisseur/modèle et son nombre d'étapes max ; le run conserve `agentId` (reprise après crash comprise) et Mission Control affiche le nom/couleur du profil.
+          - **Gestion complète** : commandes `agentProfile.list/get/save/toggle/delete`, événements `agentProfile`, migration SQLite v13 (`agent_profiles`, `goal_tasks.agent_id`, `runs.agent_id`).
 
-          ### Sous-agents gouvernés & contexte partagé
-          - Les sous-agents (`delegate_task` / `delegate_tasks`) héritent désormais de la mémoire, des préférences, de la position et des procédures actives de l'agent principal.
-          - Ils appliquent la même résolution de politique que l'agent principal : `deny` > garde-fou achats > autorisation de portée > capacité Sentinel > `ask`, avec audit `sentinel` et délais d'outils média dédiés.
-          - Migration SQLite v12 (compétences V2).
+          ### Orchestration parallèle des branches indépendantes
+          - Le planificateur lance jusqu'à `goalMaxParallel` tâches prêtes en parallèle (2 par défaut, réglable de 1 à 4) lorsque leurs dépendances sont satisfaites.
+          - Les branches dépendantes attendent leurs préalables ; un échec ou une annulation bloque l'enchaînement automatique ; le lancement manuel de tâches indépendantes reste possible.
+          - Progression recalculée, reprise et Sentinel inchangés pour chaque tâche parallèle.
 
-          ### Rappel des nouveautés 0.51.0
-          - **Objectifs orchestrés (DAG)** : plan IA ou manuel, dépendances validées, orchestration manuelle/auto, reprise après crash rattachée à la tâche.
-          - **Capacités Sentinel** : pré-autorisations bornées (outil, site, quota, expiration), révocables, audit signé, achats toujours soumis à validation humaine.
+          ### Rappel des nouveautés 0.52.0
+          - **Compétences V2 & apprentissage continu** : procédures auto-apprises, versions, statistiques, activation, Inbox Mission ; sous-agents partageant mémoire, préférences, procédures et capacités Sentinel.
 
-          ### Rappel des nouveautés 0.50.0
-          - Agent multimédia & vision, Mission Control & Inbox actionnable.
+          ### Rappel des nouveautés 0.51.0 / 0.50.0
+          - **Objectifs orchestrés (DAG) & capacités Sentinel** ; agent multimédia & vision, Mission Control & Inbox actionnable.
 
           ## Vérification
 
@@ -98,11 +97,11 @@ jobs:
 
           ## Installation
 
-          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.52.0_amd64.deb`
-          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.52.0-1.x86_64.rpm`
-          - **Portable** : `chmod +x Wroom_0.52.0_amd64.AppImage && ./Wroom_0.52.0_amd64.AppImage`
-          - **Archive** : `tar -xzf wroom-v0.52.0-linux-x86_64.tar.gz && ./wroom`
-          - **Arch Linux / Mainstream OS** : paquet `wroom-0.52.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
+          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.53.0_amd64.deb`
+          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.53.0-1.x86_64.rpm`
+          - **Portable** : `chmod +x Wroom_0.53.0_amd64.AppImage && ./Wroom_0.53.0_amd64.AppImage`
+          - **Archive** : `tar -xzf wroom-v0.53.0-linux-x86_64.tar.gz && ./wroom`
+          - **Arch Linux / Mainstream OS** : paquet `wroom-0.53.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
 
           ## Prérequis
 

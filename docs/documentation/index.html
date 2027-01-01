@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Documentation — Wroom 0.52.0</title>
-  <meta name="description" content="Guide complet Wroom 0.52.0 : installation, fournisseurs, Studio (Images, Vidéo, Auto, Discuter, Agent), Bibliothèque, connecteurs Meta (Instagram, Facebook, Ads, WhatsApp), mémoire, rappels, santé, mises à jour et dépannage.">
+  <title>Documentation — Wroom 0.53.0</title>
+  <meta name="description" content="Guide complet Wroom 0.53.0 : installation, fournisseurs, Studio (Images, Vidéo, Auto, Discuter, Agent), Bibliothèque, connecteurs Meta (Instagram, Facebook, Ads, WhatsApp), mémoire, rappels, santé, mises à jour et dépannage.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08070f">
   <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
@@ -19,12 +19,12 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Wroom">
   <meta property="og:locale" content="fr_FR">
-  <meta property="og:title" content="Documentation Wroom 0.52.0">
+  <meta property="og:title" content="Documentation Wroom 0.53.0">
   <meta property="og:description" content="Installation, fournisseurs, Studio, Bibliothèque, connecteurs Meta, mémoire, rappels, santé, mises à jour et dépannage.">
   <meta property="og:url" content="https://actionazero.github.io/wroom/documentation/">
   <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Documentation Wroom 0.52.0">
+  <meta name="twitter:title" content="Documentation Wroom 0.53.0">
   <meta name="twitter:description" content="Le guide complet de Wroom : installation, fournisseurs, Studio, Bibliothèque, connecteurs Meta, mémoire, rappels, santé, mises à jour et dépannage.">
   <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
 </head>
@@ -36,7 +36,7 @@
     <div class="container header-inner">
       <a class="brand" href="../" aria-label="Wroom — accueil">
         <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.52.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.53.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Navigation principale">
         <a class="nav-link" href="../#fonctionnalites">Fonctionnalités</a>
@@ -82,7 +82,7 @@
       </nav>
       <div class="docs-hero-row">
         <div>
-          <h1>Documentation Wroom <span class="version-pill">v0.52.0</span></h1>
+          <h1>Documentation Wroom <span class="version-pill">v0.53.0</span></h1>
           <p>Tout ce qu’il faut pour installer Wroom, brancher vos fournisseurs, créer avec le Studio, publier sur Instagram et Facebook, déléguer à l’agent et garder un système sain.</p>
         </div>
         <div class="docs-hero-actions">
@@ -141,7 +141,7 @@
       </button>
 
       <div class="doc-intro">
-        <p><strong>Bienvenue dans la documentation Wroom.</strong> Ce guide décrit la version <strong>0.52.0</strong> (thème sombre ou clair, interface française ou anglaise). Les captures d’écran sont réelles ; les données affichées servent d’exemple.</p>
+        <p><strong>Bienvenue dans la documentation Wroom.</strong> Ce guide décrit la version <strong>0.53.0</strong> (thème sombre ou clair, interface française ou anglaise). Les captures d’écran sont réelles ; les données affichées servent d’exemple.</p>
         <p>Wroom est une application de bureau <strong>Linux local-first</strong> (Tauri 2 + Rust + React) : aucune inscription, aucun serveur Wroom. Vous choisissez vos fournisseurs et connecteurs, et vos clés restent dans le trousseau système.</p>
         <div class="quick-links">
           <a class="chip accent" href="#installation">Installer Wroom</a>
@@ -192,7 +192,7 @@
       <section class="doc-section" id="installation">
         <span class="doc-kicker">02 · Découvrir</span>
         <h2>Installation &amp; mise en route <a class="anchor" href="#installation" aria-label="Lien vers Installation"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
-        <p class="doc-lead">Wroom 0.52.0 est distribué pour <strong>Linux x86_64</strong>. Les paquets GitHub sont construits par le workflow <em>Release</em> à chaque tag <code>v*</code> ; vous pouvez aussi tout construire localement sans GitHub.</p>
+        <p class="doc-lead">Wroom 0.53.0 est distribué pour <strong>Linux x86_64</strong>. Les paquets GitHub sont construits par le workflow <em>Release</em> à chaque tag <code>v*</code> ; vous pouvez aussi tout construire localement sans GitHub.</p>
 
         <h3>Formats de paquets</h3>
         <div class="doc-table-wrap">
@@ -200,10 +200,10 @@
             <thead><tr><th>Format</th><th>Distributions</th><th>Installation</th></tr></thead>
             <tbody>
               <tr><td><strong>Arch</strong> <code>.pkg.tar.zst</code></td><td>Arch Linux, Mainstream OS</td><td><code>./packaging/arch/build-pkg.sh --install</code> (construit puis installe via <code>pkexec pacman -U</code>)</td></tr>
-              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.52.0_amd64.deb</code></td></tr>
-              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.52.0-1.x86_64.rpm</code></td></tr>
-              <tr><td><strong>AppImage</strong></td><td>Toutes distributions x86_64</td><td><code>chmod +x Wroom_0.52.0_amd64.AppImage &amp;&amp; ./Wroom_0.52.0_amd64.AppImage</code></td></tr>
-              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Toutes distributions x86_64</td><td><code>tar -xzf wroom-v0.52.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
+              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.53.0_amd64.deb</code></td></tr>
+              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.53.0-1.x86_64.rpm</code></td></tr>
+              <tr><td><strong>AppImage</strong></td><td>Toutes distributions x86_64</td><td><code>chmod +x Wroom_0.53.0_amd64.AppImage &amp;&amp; ./Wroom_0.53.0_amd64.AppImage</code></td></tr>
+              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Toutes distributions x86_64</td><td><code>tar -xzf wroom-v0.53.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -219,10 +219,10 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <div class="doc-code">
           <div class="code-head"><span>bash — build local complet</span></div>
           <pre><code>./packaging/local/build-all.sh
-# → dist/local-release/wroom-0.52.0/
-#    wroom-0.52.0-1-x86_64.pkg.tar.zst
-#    Wroom_0.52.0_amd64.deb · Wroom-0.52.0-1.x86_64.rpm
-#    Wroom_0.52.0_amd64.AppImage · wroom-v0.52.0-linux-x86_64.tar.gz
+# → dist/local-release/wroom-0.53.0/
+#    wroom-0.53.0-1-x86_64.pkg.tar.zst
+#    Wroom_0.53.0_amd64.deb · Wroom-0.53.0-1.x86_64.rpm
+#    Wroom_0.53.0_amd64.AppImage · wroom-v0.53.0-linux-x86_64.tar.gz
 #    SHA256SUMS.txt · update-manifest.json · UPDATE_PUBLIC_KEY.txt</code></pre>
         </div>
 
@@ -433,8 +433,8 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
           </div>
           <div class="doc-tile">
             <span class="tile-ico"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span>
-            <h4>Sous-agents &amp; procédures</h4>
-            <p><code>delegate_task</code> et <code>delegate_tasks</code> (jusqu’à 5 sous-agents en parallèle, outils restreignables) partagent mémoire, préférences, procédures et capacités Sentinel avec l’agent principal. Mode plan sans action avant validation, et procédures auto-apprises réutilisables.</p>
+            <h4>Équipe, sous-agents &amp; procédures</h4>
+            <p>Profils d’agents spécialisés (rôle, instructions, modèle, outils, étapes max) assignés aux tâches DAG et exécutés en parallèle sur les branches indépendantes. <code>delegate_task</code> et <code>delegate_tasks</code> (jusqu’à 5 sous-agents) partagent mémoire, préférences, procédures et capacités Sentinel. Procédures auto-apprises réutilisables.</p>
           </div>
         </div>
         <h3 id="studio-agent-media"><span class="h3-tag">Média</span> Agent créatif : génération, édition et vision</h3>
@@ -777,6 +777,20 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
           <li><strong>Inbox Mission</strong> : les compétences apprises récemment (48 h) apparaissent dans l’Inbox avec un lien direct vers <strong>Connecteurs › Outils &amp; skills</strong> (<code>/connectors/tools</code>).</li>
         </ul>
 
+        <h3 id="studio-equipe"><span class="h3-tag">0.53</span> Équipe d’agents spécialisés &amp; orchestration parallèle</h3>
+        <p>Depuis la 0.53.0, les tâches d’un objectif peuvent être confiées à des profils d’agents persistants et les branches indépendantes du DAG s’exécutent en parallèle.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../assets/screens/team.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Objectifs de Wroom : équipe de profils d’agents spécialisés (Chercheur, Créatif, Rédacteur, Analyste) avec rôles, instructions, modèle, nombre d’outils autorisés et activation." data-caption="Équipe d’agents Wroom — profils spécialisés, outils dédiés et activation.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Capture réelle — profils Chercheur, Créatif, Rédacteur et Analyste avec rôle, instructions, modèle, outils et activation.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Profils persistants</strong> : table <code>agent_profiles</code> (migration SQLite v13) avec nom, rôle, instructions, fournisseur/modèle optionnels, liste d’outils autorisés, étapes max (1–60), couleur et activation. Cinq modèles prédéfinis dans le dialogue : Chercheur, Rédacteur, Créatif, Analyste, Développeur.</li>
+          <li><strong>Affectation aux tâches DAG</strong> : <code>goal.plan</code> reçoit la liste des profils actifs et propose un champ <code>agent</code> par tâche ; l’éditeur de plan permet de choisir ou modifier l’agent (<code>goal.tasksSet</code>, colonne <code>goal_tasks.agent_id</code>). Le badge du profil apparaît sur la tâche et dans Mission Control.</li>
+          <li><strong>Exécution incarnée</strong> : au lancement d’une tâche, le profil fournit son <code>agentId</code> au run (<code>runs.agent_id</code>), son fournisseur/modèle s’ils sont définis, puis à l’exécution ses instructions sont ajoutées au prompt système, ses outils autorisés filtrent les outils exposés et son <code>maxSteps</code> s’applique. Un profil désactivé ou supprimé laisse la tâche revenir à l’agent principal ; la reprise après crash conserve le profil.</li>
+          <li><strong>Branches parallèles</strong> : le planificateur lance jusqu’à <code>goalMaxParallel</code> tâches prêtes simultanément (2 par défaut, réglable de 1 à 4 via <code>agent.settingsSet</code>). Les tâches dépendantes attendent leurs préalables ; un échec ou une annulation bloque l’enchaînement automatique ; le lancement manuel de tâches indépendantes reste possible. Progression, reprise et capacités Sentinel restent inchangées.</li>
+          <li><strong>IPC</strong> : <code>agentProfile.list</code>, <code>agentProfile.get</code>, <code>agentProfile.save</code>, <code>agentProfile.toggle</code>, <code>agentProfile.delete</code> ; événement <code>agentProfile</code>.</li>
+        </ul>
+
         <h3>Service 24/7 (fenêtre fermée)</h3>
         <p>Activez le service systemd utilisateur depuis <strong>Connecteurs › Navigateur, voix &amp; agent</strong> ou en ligne de commande. L’unité <code>~/.config/systemd/user/wroom.service</code> lance <code>wroom --background</code> après la session graphique, avec redémarrage automatique en cas d’échec.</p>
         <div class="doc-code">
@@ -984,8 +998,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
           <div class="code-head"><span>bash — release locale + manifeste signé</span></div>
           <pre><code>./packaging/local/build-all.sh
 # Génère aussi :
-#   dist/local-release/wroom-0.52.0/update-manifest.json
-#   dist/local-release/wroom-0.52.0/UPDATE_PUBLIC_KEY.txt
+#   dist/local-release/wroom-0.53.0/update-manifest.json
+#   dist/local-release/wroom-0.53.0/UPDATE_PUBLIC_KEY.txt
 #
 # Clé privée Ed25519 : ~/.config/wroom/update-signing-key.pem (mode 600)
 # → sauvegardez-la : sans elle, vous ne pourrez plus signer de manifeste
@@ -995,12 +1009,12 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         <div class="doc-code">
           <div class="code-head"><span>json — exemple de manifeste</span></div>
           <pre><code>{
-  "version": "0.52.0",
-  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.52.0/wroom-0.52.0-1-x86_64.pkg.tar.zst",
+  "version": "0.53.0",
+  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.53.0/wroom-0.53.0-1-x86_64.pkg.tar.zst",
   "sha256": "&lt;empreinte sha256 du paquet&gt;",
   "bytes": 14283270,
   "signature": "&lt;signature Ed25519 hex (128 caractères)&gt;",
-  "notes": "Mise à jour locale signée Wroom 0.52.0",
+  "notes": "Mise à jour locale signée Wroom 0.53.0",
   "page": null
 }</code></pre>
         </div>
@@ -1092,6 +1106,10 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
             <div class="faq-body"><p>Les paquets officiels et la documentation ciblent <strong>Linux x86_64</strong>. La pile Tauri 2 + Rust + React est multiplateforme dans son principe, mais Windows et macOS ne sont ni empaquetés ni testés dans ce dépôt. Pour un accès mobile, utilisez la PWA servie par l’API locale.</p></div>
           </details>
           <details class="faq-item">
+            <summary>Comment fonctionne l’équipe d’agents spécialisés ?</summary>
+            <div class="faq-body"><p>Dans Objectifs › Équipe d’agents, créez des profils avec rôle, instructions, fournisseur/modèle, outils autorisés et étapes max, ou partez des modèles prédéfinis. Chaque tâche DAG peut être assignée à un profil (proposé par le planificateur IA ou choisi dans l’éditeur). À l’exécution, le profil impose ses instructions, son modèle, ses outils et sa limite d’étapes. Les branches indépendantes s’exécutent en parallèle (2 par défaut, jusqu’à 4) sans changer les approbations, Sentinel ni la reprise après crash.</p></div>
+          </details>
+          <details class="faq-item">
             <summary>Comment l’agent apprend-il de ses missions ?</summary>
             <div class="faq-body"><p>Après une mission réussie avec au moins deux outils, Wroom peut en extraire une procédure réutilisable (option « Apprentissage automatique des procédures »). Chaque compétence indique sa source (Auto, Apprise ou Manuel), sa version, son nombre d’utilisations et son taux de réussite ; vous pouvez la lire, la désactiver ou la supprimer. Les procédures actives sont injectées dans le prompt de l’agent et de ses sous-agents, les désactivées sont ignorées. Aucun modèle externe n’est entraîné : tout reste dans votre base locale.</p></div>
           </details>
@@ -1169,7 +1187,7 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
         <div class="footer-legal">
           <a href="../">Accueil</a>
           <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
-          <span>Documentation v0.52.0.</span>
+          <span>Documentation v0.53.0.</span>
         </div>
       </div>
     </div>

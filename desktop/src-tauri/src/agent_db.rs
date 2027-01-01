@@ -789,6 +789,39 @@ PRAGMA user_version = 11;
             }
             let _ = conn.execute_batch("PRAGMA user_version = 12;");
         }
+        if version < 13 {
+            // 0.53 — profils d'agents spécialisés, affectation des tâches DAG et runs.
+            let _ = conn.execute_batch(
+                r#"
+CREATE TABLE IF NOT EXISTS agent_profiles (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, role TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '', provider_id TEXT, model TEXT,
+  tools TEXT NOT NULL DEFAULT '[]', max_steps INTEGER NOT NULL DEFAULT 12,
+  color TEXT NOT NULL DEFAULT '#7c6cff', enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_profiles_enabled ON agent_profiles(enabled);
+"#,
+            );
+            for (table, col, ddl) in [
+                ("goal_tasks", "agent_id", "TEXT"),
+                ("runs", "agent_id", "TEXT"),
+            ] {
+                let cols: Vec<String> = conn
+                    .prepare(&format!("PRAGMA table_info({table})"))
+                    .ok()
+                    .and_then(|mut s| {
+                        let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                        Some(rows.filter_map(|x| x.ok()).collect())
+                    })
+                    .unwrap_or_default();
+                if !cols.iter().any(|c| c == col) {
+                    let _ =
+                        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl}"), []);
+                }
+            }
+            let _ = conn.execute_batch("PRAGMA user_version = 13;");
+        }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
             .query_row(
@@ -1183,6 +1216,7 @@ PRAGMA user_version = 11;
             "provider_id",
             "model",
             "tokens",
+            "agent_id",
         ];
         let mut sets = Vec::new();
         let mut vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -1229,7 +1263,7 @@ PRAGMA user_version = 11;
 
     pub fn run_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort,(checkpoint IS NOT NULL) FROM runs WHERE id=?1", params![id], |r| {
+        conn.query_row("SELECT id,session_id,goal,status,source,provider_id,model,reply_to,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort,(checkpoint IS NOT NULL),agent_id FROM runs WHERE id=?1", params![id], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "sessionId": r.get::<_, String>(1)?, "goal": r.get::<_, String>(2)?,
                 "status": r.get::<_, String>(3)?, "source": r.get::<_, String>(4)?,
@@ -1239,7 +1273,8 @@ PRAGMA user_version = 11;
                 "result": r.get::<_, Option<String>>(10)?, "error": r.get::<_, Option<String>>(11)?,
                 "steps": r.get::<_, i64>(12)?, "tokens": r.get::<_, i64>(13)?, "createdAt": r.get::<_, i64>(14)?, "endedAt": r.get::<_, Option<i64>>(15)?,
                 "reasoningEffort": r.get::<_, Option<String>>(16)?,
-                "hasCheckpoint": r.get::<_, i64>(17)? != 0
+                "hasCheckpoint": r.get::<_, i64>(17)? != 0,
+                "agentId": r.get::<_, Option<String>>(18)?
             }))
         }).optional().ok().flatten()
     }
@@ -1284,7 +1319,7 @@ PRAGMA user_version = 11;
         let conn = self.conn()?;
         let limit = limit.clamp(1, 200);
         let mut stmt = conn
-            .prepare("SELECT id,session_id,goal,status,source,provider_id,model,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort FROM runs WHERE (?1 IS NULL OR session_id=?1) AND (?2=0 OR status='running') ORDER BY created_at DESC LIMIT ?3")
+            .prepare("SELECT id,session_id,goal,status,source,provider_id,model,origin,plan,result,error,steps,tokens,created_at,ended_at,reasoning_effort,agent_id FROM runs WHERE (?1 IS NULL OR session_id=?1) AND (?2=0 OR status='running') ORDER BY created_at DESC LIMIT ?3")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![session_id, if active_only { 1 } else { 0 }, limit], |r| {
@@ -1295,7 +1330,8 @@ PRAGMA user_version = 11;
                     "origin": r.get::<_, Option<String>>(7)?, "plan": r.get::<_, Option<String>>(8)?.map(parse).unwrap_or(Value::Null),
                     "result": r.get::<_, Option<String>>(9)?, "error": r.get::<_, Option<String>>(10)?,
                     "steps": r.get::<_, i64>(11)?, "tokens": r.get::<_, i64>(12)?, "createdAt": r.get::<_, i64>(13)?, "endedAt": r.get::<_, Option<i64>>(14)?,
-                    "reasoningEffort": r.get::<_, Option<String>>(15)?
+                    "reasoningEffort": r.get::<_, Option<String>>(15)?,
+                    "agentId": r.get::<_, Option<String>>(16)?
                 }))
             })
             .map_err(|e| e.to_string())?;
@@ -1876,6 +1912,166 @@ PRAGMA user_version = 11;
             .unwrap_or_default()
     }
 
+    // ------------------------------------------------------------ profils d'agents spécialisés
+    const AGENT_PROFILE_COLS: &'static str = "id,name,role,instructions,provider_id,model,tools,max_steps,color,enabled,created_at,updated_at";
+
+    fn agent_profile_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?,
+            "role": r.get::<_, String>(2)?, "instructions": r.get::<_, String>(3)?,
+            "providerId": r.get::<_, Option<String>>(4)?, "model": r.get::<_, Option<String>>(5)?,
+            "tools": parse(r.get::<_, String>(6)?), "maxSteps": r.get::<_, i64>(7)?,
+            "color": r.get::<_, String>(8)?, "enabled": r.get::<_, i64>(9)? != 0,
+            "createdAt": r.get::<_, i64>(10)?, "updatedAt": r.get::<_, i64>(11)?
+        }))
+    }
+
+    pub fn agent_profiles_list(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let sql = format!(
+            "SELECT {} FROM agent_profiles ORDER BY enabled DESC, name ASC",
+            Self::AGENT_PROFILE_COLS
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], Self::agent_profile_row).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn agent_profile_get(&self, id: &str) -> Option<Value> {
+        if id.trim().is_empty() {
+            return None;
+        }
+        let conn = self.conn().ok()?;
+        let sql = format!(
+            "SELECT {} FROM agent_profiles WHERE id=?1",
+            Self::AGENT_PROFILE_COLS
+        );
+        conn.query_row(&sql, params![id], Self::agent_profile_row)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn agent_profile_save(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        role: &str,
+        instructions: &str,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+        tools: &[String],
+        max_steps: i64,
+        color: &str,
+        enabled: bool,
+    ) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 {
+            return Err("Nom du profil requis (80 caractères maximum).".into());
+        }
+        let clean_opt = |v: Option<&str>| -> Option<String> {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(160).collect())
+        };
+        let provider_id = clean_opt(provider_id);
+        let model = clean_opt(model);
+        let role = crate::sandbox::truncate_chars(role.trim(), 160);
+        let instructions = crate::sandbox::truncate_chars(instructions.trim(), 6000);
+        let color = {
+            let c = color.trim();
+            if c.is_empty() {
+                "#7c6cff"
+            } else {
+                c
+            }
+        };
+        let color: String = color.chars().take(20).collect();
+        let tools_json = {
+            let mut clean: Vec<String> = Vec::new();
+            for t in tools {
+                let t = t.trim();
+                if !t.is_empty() && !clean.iter().any(|x| x == t) && clean.len() < 80 {
+                    clean.push(t.chars().take(80).collect());
+                }
+            }
+            json!(clean)
+        };
+        let conn = self.conn()?;
+        if let Some(existing_id) = id.filter(|s| !s.trim().is_empty()) {
+            let dup: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM agent_profiles WHERE name=?1 AND id!=?2",
+                    params![name, existing_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if dup.is_some() {
+                return Err("Un profil d'agent porte déjà ce nom.".into());
+            }
+            let n = conn
+                .execute(
+                    "UPDATE agent_profiles SET name=?2, role=?3, instructions=?4, provider_id=?5, model=?6, tools=?7, max_steps=?8, color=?9, enabled=?10, updated_at=?11 WHERE id=?1",
+                    params![existing_id, name, role, instructions, provider_id, model, sv(&tools_json), max_steps.clamp(1, 60), color, if enabled { 1 } else { 0 }, now_ms()],
+                )
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("Profil d'agent introuvable.".into());
+            }
+            Ok(existing_id.to_string())
+        } else {
+            let dup: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM agent_profiles WHERE name=?1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if dup.is_some() {
+                return Err("Un profil d'agent porte déjà ce nom.".into());
+            }
+            let new_id = format!("prof_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+            let now = now_ms();
+            conn.execute(
+                "INSERT INTO agent_profiles(id,name,role,instructions,provider_id,model,tools,max_steps,color,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)",
+                params![new_id, name, role, instructions, provider_id, model, sv(&tools_json), max_steps.clamp(1, 60), color, if enabled { 1 } else { 0 }, now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(new_id)
+        }
+    }
+
+    pub fn agent_profile_set_enabled(&self, id: &str, enabled: bool) -> Result<bool, String> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "UPDATE agent_profiles SET enabled=?2, updated_at=?3 WHERE id=?1",
+                params![id, if enabled { 1 } else { 0 }, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    pub fn agent_profile_delete(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE goal_tasks SET agent_id=NULL WHERE agent_id=?1",
+            params![id],
+        )
+        .map_err(|e| e.to_string())?;
+        let n = conn
+            .execute("DELETE FROM agent_profiles WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
     // ------------------------------------------------------------ skills (compétences V2)
     const SKILL_COLS: &'static str = "id,name,description,language,code,created_at,updated_at,COALESCE(enabled,1),COALESCE(source,'manual'),source_run_id,COALESCE(usage_count,0),COALESCE(success_count,0),COALESCE(failure_count,0),last_used_at,COALESCE(version,1)";
 
@@ -2139,7 +2335,8 @@ PRAGMA user_version = 11;
             "status": r.get::<_, String>(5)?, "runId": r.get::<_, Option<String>>(6)?,
             "sessionId": r.get::<_, Option<String>>(7)?, "result": r.get::<_, Option<String>>(8)?,
             "error": r.get::<_, Option<String>>(9)?, "position": r.get::<_, i64>(10)?,
-            "createdAt": r.get::<_, i64>(11)?, "updatedAt": r.get::<_, i64>(12)?
+            "createdAt": r.get::<_, i64>(11)?, "updatedAt": r.get::<_, i64>(12)?,
+            "agentId": r.get::<_, Option<String>>(13)?
         }))
     }
 
@@ -2147,7 +2344,7 @@ PRAGMA user_version = 11;
         let Ok(conn) = self.conn() else {
             return Vec::new();
         };
-        let Ok(mut stmt) = conn.prepare("SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at FROM goal_tasks WHERE goal_id=?1 ORDER BY position ASC, created_at ASC") else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at,agent_id FROM goal_tasks WHERE goal_id=?1 ORDER BY position ASC, created_at ASC") else { return Vec::new() };
         let rows = stmt.query_map(params![goal_id], Self::goal_task_row).ok();
         rows.map(|it| it.filter_map(|x| x.ok()).collect())
             .unwrap_or_default()
@@ -2155,7 +2352,7 @@ PRAGMA user_version = 11;
 
     pub fn goal_task_get(&self, id: &str) -> Option<Value> {
         let conn = self.conn().ok()?;
-        conn.query_row("SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at FROM goal_tasks WHERE id=?1", params![id], Self::goal_task_row).optional().ok().flatten()
+        conn.query_row("SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at,agent_id FROM goal_tasks WHERE id=?1", params![id], Self::goal_task_row).optional().ok().flatten()
     }
 
     /// Retrouve la tâche rattachée à une exécution (y compris après reprise de checkpoint).
@@ -2165,7 +2362,7 @@ PRAGMA user_version = 11;
         }
         let conn = self.conn().ok()?;
         conn.query_row(
-            "SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at FROM goal_tasks WHERE run_id=?1 LIMIT 1",
+            "SELECT id,goal_id,title,prompt,depends_on,status,run_id,session_id,result,error,position,created_at,updated_at,agent_id FROM goal_tasks WHERE run_id=?1 LIMIT 1",
             params![run_id],
             Self::goal_task_row,
         )
@@ -2201,7 +2398,7 @@ PRAGMA user_version = 11;
             .collect();
         let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
         // Normalise et valide toutes les tâches avant d'écrire quoi que ce soit.
-        let mut normalized: Vec<(String, String, Vec<String>)> = Vec::new();
+        let mut normalized: Vec<(String, String, Vec<String>, Option<String>)> = Vec::new();
         for (pos, t) in tasks.iter().enumerate() {
             let title = t["title"].as_str().unwrap_or("").trim();
             if title.is_empty() {
@@ -2255,12 +2452,31 @@ PRAGMA user_version = 11;
                     }
                 }
             }
-            normalized.push((title.to_string(), prompt.to_string(), deps));
+            let agent_id = t["agentId"]
+                .as_str()
+                .or_else(|| t["agent_id"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            if let Some(aid) = &agent_id {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM agent_profiles WHERE id=?1",
+                        params![aid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if exists.is_none() {
+                    return Err(format!("Tâche {} : profil d'agent introuvable.", pos + 1));
+                }
+            }
+            normalized.push((title.to_string(), prompt.to_string(), deps, agent_id));
         }
         // Détection de cycle (algorithme de Kahn sur le graphe des dépendances).
-        let mut indegree: Vec<usize> = normalized.iter().map(|(_, _, d)| d.len()).collect();
+        let mut indegree: Vec<usize> = normalized.iter().map(|(_, _, d, _)| d.len()).collect();
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); normalized.len()];
-        for (i, (_, _, deps)) in normalized.iter().enumerate() {
+        for (i, (_, _, deps, _)) in normalized.iter().enumerate() {
             for dep in deps {
                 if let Some(j) = ids.iter().position(|x| x == dep) {
                     dependents[j].push(i);
@@ -2285,10 +2501,10 @@ PRAGMA user_version = 11;
         }
         conn.execute("DELETE FROM goal_tasks WHERE goal_id=?1", params![goal_id])
             .map_err(|e| e.to_string())?;
-        for (pos, (title, prompt, deps)) in normalized.iter().enumerate() {
+        for (pos, (title, prompt, deps, agent_id)) in normalized.iter().enumerate() {
             conn.execute(
-                "INSERT INTO goal_tasks(id,goal_id,title,prompt,depends_on,status,position,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'todo',?6,?7,?7)",
-                params![&ids[pos], goal_id, title, prompt, sv(&json!(deps)), pos as i64, now],
+                "INSERT INTO goal_tasks(id,goal_id,title,prompt,depends_on,status,position,created_at,updated_at,agent_id) VALUES(?1,?2,?3,?4,?5,'todo',?6,?7,?7,?8)",
+                params![&ids[pos], goal_id, title, prompt, sv(&json!(deps)), pos as i64, now, agent_id],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -4528,5 +4744,95 @@ mod tests {
         assert_eq!(store.skills_list()[0]["enabled"], false);
         assert!(!store.skill_set_enabled("skl_missing", true).unwrap());
         assert!(store.skill_get("absent").is_none());
+    }
+    #[test]
+    fn agent_profiles_crud_goal_assignment_and_run_link() {
+        let store = temp_store("agent-profiles");
+        let id = store
+            .agent_profile_save(
+                None,
+                "Chercheur",
+                "Recherche & synthèse",
+                "Cite tes sources.",
+                Some("openrouter"),
+                Some("model-x"),
+                &[
+                    "web_search".to_string(),
+                    "read_file".to_string(),
+                    " web_search ".to_string(),
+                ],
+                16,
+                "#3b82f6",
+                true,
+            )
+            .unwrap();
+        let p = store.agent_profile_get(&id).unwrap();
+        assert_eq!(p["name"], "Chercheur");
+        assert_eq!(p["providerId"], "openrouter");
+        assert_eq!(p["model"], "model-x");
+        assert_eq!(p["tools"], json!(["web_search", "read_file"]));
+        assert_eq!(p["maxSteps"], 16);
+        assert_eq!(p["enabled"], true);
+        assert_eq!(store.agent_profiles_list().len(), 1);
+        assert!(store
+            .agent_profile_save(None, "Chercheur", "", "", None, None, &[], 12, "", true)
+            .is_err());
+
+        store
+            .agent_profile_save(
+                Some(&id),
+                "Chercheur Aube",
+                "Recherche",
+                "Nouvelle consigne",
+                None,
+                None,
+                &[],
+                60,
+                "#112233",
+                false,
+            )
+            .unwrap();
+        let p = store.agent_profile_get(&id).unwrap();
+        assert_eq!(p["name"], "Chercheur Aube");
+        assert_eq!(p["providerId"], Value::Null);
+        assert_eq!(p["tools"], json!([]));
+        assert_eq!(p["enabled"], false);
+        assert_eq!(p["maxSteps"], 60);
+        assert!(store.agent_profile_set_enabled(&id, true).unwrap());
+        assert_eq!(store.agent_profile_get(&id).unwrap()["enabled"], true);
+
+        // Affectation d'une tâche DAG à un profil.
+        let gid = store
+            .goal_save(None, "Campagne", "", "active", 0, &json!([]))
+            .unwrap();
+        let tasks = vec![
+            json!({"title": "Recherche", "agentId": id}),
+            json!({"title": "Rédaction"}),
+        ];
+        let saved = store.goal_tasks_replace(&gid, &tasks).unwrap();
+        assert_eq!(saved[0]["agentId"], id);
+        assert_eq!(saved[1]["agentId"], Value::Null);
+        assert_eq!(store.goal_tasks_list(&gid)[0]["agentId"], json!(id));
+        assert!(store
+            .goal_tasks_replace(&gid, &[json!({"title": "X", "agentId": "prof_missing"})])
+            .is_err());
+
+        // Lien run → profil (agentId) relu par run_get et runs_list.
+        let sid = store.session_create("Session profil", None).unwrap();
+        let rid = store
+            .run_create(&sid, "Tâche", "goal_task", None, None, None, None, None)
+            .unwrap();
+        store.run_update(&rid, &[("agent_id", json!(id))]).unwrap();
+        assert_eq!(store.run_get(&rid).unwrap()["agentId"], id);
+        assert_eq!(
+            store.runs_list(Some(&sid), 1, false).unwrap()[0]["agentId"],
+            id
+        );
+
+        // Supprimer le profil détache les tâches mais conserve l'historique des runs.
+        assert!(store.agent_profile_delete(&id).unwrap());
+        assert!(store.agent_profile_get(&id).is_none());
+        assert_eq!(store.goal_tasks_list(&gid)[0]["agentId"], Value::Null);
+        assert_eq!(store.run_get(&rid).unwrap()["agentId"], id);
     }
 }

@@ -11,7 +11,7 @@ function snap(overrides: Partial<Snapshot> = {}): Snapshot {
     proxies: [],
     batches: [],
     settings: {} as Snapshot["settings"],
-    engine: { version: "0.52.0" } as Snapshot["engine"],
+    engine: { version: "0.53.0" } as Snapshot["engine"],
     capabilities: { "image.text": true, "video.text": true } as Snapshot["capabilities"],
     counts: { unfinished: 0, review: 0, failedUnseen: 0 },
     chains: [],

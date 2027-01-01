@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Bot,
   CheckCircle2,
   Circle,
   Clock3,
@@ -14,9 +15,10 @@ import {
   Sparkles,
   Target,
   Trash2,
+  Users,
   XCircle,
 } from "lucide-react";
-import type { Goal, GoalTask, SentinelCapability } from "@shared/agent";
+import type { AgentProfile, Goal, GoalTask, SentinelCapability } from "@shared/agent";
 import { formatDateTime } from "@shared/format";
 import { t } from "@shared/i18n";
 import { call } from "../lib/api";
@@ -25,7 +27,7 @@ import { navigate } from "../lib/router";
 import { onEntity, pushToast, useUi } from "../lib/store";
 import { Confirm, Dialog } from "../components/Overlay";
 import { ProgressBar } from "../components/EmployeeBits";
-import { Button, Field, IconButton, Pill, SectionTitle, Segmented, Spinner, TextInput } from "../components/ui";
+import { Button, Field, IconButton, Pill, SectionTitle, Segmented, Spinner, Switch, TextInput } from "../components/ui";
 
 const STATUS_TONE: Record<string, "ok" | "neutral" | "attention"> = { active: "ok", paused: "attention", done: "neutral", archived: "neutral" };
 const STATUS_LABEL: Record<string, string> = { active: "Actif", paused: "En pause", done: "Terminé", archived: "Archivé" };
@@ -66,6 +68,51 @@ const DEFAULT_TOOLS = [
   "write_file",
   "web_fetch",
 ];
+
+const PROFILE_TEMPLATES: { label: string; role: string; instructions: string; tools: string[]; maxSteps: number; color: string }[] = [
+  {
+    label: "Chercheur",
+    role: "Recherche & synthèse",
+    instructions: "Tu es un chercheur méthodique. Croise les sources, cite les URLs et distingue faits vérifiés et hypothèses. Rends une synthèse concise avec les points clés et les incertitudes.",
+    tools: ["web_search", "web_fetch", "browser_open", "browser_read", "browser_snapshot", "read_file", "local_search", "memory_search", "update_plan"],
+    maxSteps: 16,
+    color: "#3b82f6",
+  },
+  {
+    label: "Rédacteur",
+    role: "Rédaction & contenus",
+    instructions: "Tu es un rédacteur clair et précis. Structure tes textes, adapte le ton au public et relis avant de rendre. Appuie-toi sur les documents et médias fournis.",
+    tools: ["read_file", "write_file", "create_document", "web_search", "memory_search", "update_plan"],
+    maxSteps: 12,
+    color: "#8b5cf6",
+  },
+  {
+    label: "Créatif",
+    role: "Direction artistique & médias",
+    instructions: "Tu es directeur artistique. Recherche les médias existants, génère ou retouche les visuels, inspecte les images jointes et prépare les formats sociaux. Demande l'accord avant toute publication.",
+    tools: ["library_search", "generate_image", "generate_video", "edit_image", "media_job_status", "library_publish", "read_file", "update_plan"],
+    maxSteps: 16,
+    color: "#e2557b",
+  },
+  {
+    label: "Analyste",
+    role: "Analyse & chiffres",
+    instructions: "Tu es analyste. Appuie chaque conclusion sur des données, calcule ce qui peut l'être, présente les résultats en tableaux ou listes claires et signale les limites.",
+    tools: ["read_file", "write_file", "run_python", "web_search", "meta_ads_insights", "meta_ads_campaigns", "memory_search", "update_plan"],
+    maxSteps: 12,
+    color: "#2bb673",
+  },
+  {
+    label: "Développeur",
+    role: "Code & automatisation",
+    instructions: "Tu es développeur. Lis le code existant, propose des changements minimaux et vérifiés, exécute les tests ou scripts dans la sandbox et rends un compte rendu précis.",
+    tools: ["read_file", "list_files", "write_file", "run_shell", "run_python", "update_plan"],
+    maxSteps: 20,
+    color: "#e0a526",
+  },
+];
+
+const PROFILE_COLORS = ["#7c6cff", "#3b82f6", "#2bb673", "#e0a526", "#e2557b", "#8b5cf6"];
 
 function riskForTool(tool: string): string {
   if (tool === "*") return "*";
@@ -169,9 +216,10 @@ interface DraftTask {
   title: string;
   prompt: string;
   dependsOn: number[];
+  agentId: string;
 }
 
-function PlanDialog({ open, goal, onClose, onSaved }: { open: boolean; goal: Goal | null; onClose: () => void; onSaved: () => void }) {
+function PlanDialog({ open, goal, profiles, onClose, onSaved }: { open: boolean; goal: Goal | null; profiles: AgentProfile[]; onClose: () => void; onSaved: () => void }) {
   const [tasks, setTasks] = useState<DraftTask[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,11 +232,12 @@ function PlanDialog({ open, goal, onClose, onSaved }: { open: boolean; goal: Goa
       title: task.title,
       prompt: task.prompt || "",
       dependsOn: (task.dependsOn ?? []).map((id) => index.get(id)).filter((n): n is number => typeof n === "number" && n !== i),
+      agentId: task.agentId || "",
     })));
     setError(null);
   }, [open, goal]);
 
-  const addTask = () => setTasks((prev) => [...prev, { title: "", prompt: "", dependsOn: [] }]);
+  const addTask = () => setTasks((prev) => [...prev, { title: "", prompt: "", dependsOn: [], agentId: "" }]);
   const removeTask = (i: number) => setTasks((prev) => prev
     .filter((_, j) => j !== i)
     .map((task) => ({ ...task, dependsOn: task.dependsOn.filter((n) => n !== i).map((n) => (n > i ? n - 1 : n)) })));
@@ -212,7 +261,7 @@ function PlanDialog({ open, goal, onClose, onSaved }: { open: boolean; goal: Goa
     setBusy(true);
     setError(null);
     try {
-      await call("goal.tasksSet", { id: goal.id, tasks: tasks.map((task) => ({ title: task.title.trim(), prompt: task.prompt.trim(), dependsOn: task.dependsOn })) });
+      await call("goal.tasksSet", { id: goal.id, tasks: tasks.map((task) => ({ title: task.title.trim(), prompt: task.prompt.trim(), dependsOn: task.dependsOn, agentId: task.agentId || null })) });
       pushToast({ tone: "ok", title: t("Plan de tâches enregistré") }, 2500);
       onSaved();
       onClose();
@@ -251,6 +300,22 @@ function PlanDialog({ open, goal, onClose, onSaved }: { open: boolean; goal: Goa
               <Field label={t("Instructions pour l'agent")} htmlFor={`plan-task-prompt-${i}`}>
                 <textarea id={`plan-task-prompt-${i}`} rows={2} value={task.prompt} onChange={(e) => updateTask(i, { prompt: e.target.value })} placeholder={t("Décrivez précisément le résultat attendu pour cette tâche.")} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
               </Field>
+              <Field label={t("Agent assigné")} htmlFor={`plan-task-agent-${i}`}>
+                <select
+                  id={`plan-task-agent-${i}`}
+                  value={task.agentId}
+                  onChange={(e) => updateTask(i, { agentId: e.target.value })}
+                  disabled={busy}
+                  className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink"
+                >
+                  <option value="">{t("Agent principal (par défaut)")}</option>
+                  {profiles.filter((p) => p.enabled || p.id === task.agentId).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}{p.role ? ` — ${p.role}` : ""}{p.enabled ? "" : ` ${t("(désactivé)")}`}
+                    </option>
+                  ))}
+                </select>
+              </Field>
               {tasks.length > 1 && (
                 <div>
                   <div className="text-xs font-medium text-ink-2">{t("Dépend de")}</div>
@@ -269,6 +334,211 @@ function PlanDialog({ open, goal, onClose, onSaved }: { open: boolean; goal: Goa
         ))}
         <div>
           <Button size="sm" icon={<Plus className="size-4" />} onClick={addTask} disabled={busy || tasks.length >= 50}>{t("Ajouter une tâche")}</Button>
+        </div>
+        {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+interface ProfileFormState {
+  name: string;
+  role: string;
+  instructions: string;
+  providerId: string;
+  model: string;
+  tools: string[];
+  maxSteps: string;
+  color: string;
+  enabled: boolean;
+}
+
+const EMPTY_PROFILE: ProfileFormState = {
+  name: "",
+  role: "",
+  instructions: "",
+  providerId: "",
+  model: "",
+  tools: [],
+  maxSteps: "12",
+  color: "#7c6cff",
+  enabled: true,
+};
+
+function ProfileDialog({ open, initial, tools, onClose, onSaved }: { open: boolean; initial: AgentProfile | null; tools: string[]; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState<ProfileFormState>(EMPTY_PROFILE);
+  const [toolFilter, setToolFilter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const providers = useUi((s) => s.snap?.providers) ?? [];
+
+  useEffect(() => {
+    if (!open) return;
+    setForm(initial ? {
+      name: initial.name,
+      role: initial.role || "",
+      instructions: initial.instructions || "",
+      providerId: initial.providerId || "",
+      model: initial.model || "",
+      tools: Array.isArray(initial.tools) ? initial.tools : [],
+      maxSteps: String(initial.maxSteps || 12),
+      color: initial.color || "#7c6cff",
+      enabled: initial.enabled !== false,
+    } : EMPTY_PROFILE);
+    setToolFilter("");
+    setError(null);
+  }, [open, initial]);
+
+  const toolOptions = Array.from(new Set([
+    ...tools.filter((name) => name !== "*"),
+    ...PROFILE_TEMPLATES.flatMap((tpl) => tpl.tools),
+  ])).sort();
+  const visibleTools = toolOptions.filter((name) => !toolFilter.trim() || name.toLowerCase().includes(toolFilter.trim().toLowerCase()));
+  const selectedProvider = providers.find((p) => p.id === form.providerId);
+  const modelOptions = selectedProvider?.availableModels ?? [];
+
+  const toggleTool = (name: string) => setForm((f) => ({
+    ...f,
+    tools: f.tools.includes(name) ? f.tools.filter((x) => x !== name) : [...f.tools, name],
+  }));
+
+  const applyTemplate = (tpl: typeof PROFILE_TEMPLATES[number]) => setForm((f) => ({
+    ...f,
+    name: f.name.trim() ? f.name : t(tpl.label),
+    role: tpl.role,
+    instructions: tpl.instructions,
+    tools: [...tpl.tools],
+    maxSteps: String(tpl.maxSteps),
+    color: tpl.color,
+  }));
+
+  const save = async () => {
+    if (!form.name.trim()) {
+      setError(t("Le nom du profil est requis."));
+      return;
+    }
+    const maxSteps = Number(form.maxSteps);
+    if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 60) {
+      setError(t("Le nombre d'étapes doit être compris entre 1 et 60."));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await call("agentProfile.save", {
+        id: initial?.id,
+        name: form.name.trim(),
+        role: form.role.trim(),
+        instructions: form.instructions.trim(),
+        providerId: form.providerId || null,
+        model: form.model.trim() || null,
+        tools: form.tools,
+        maxSteps,
+        color: form.color,
+        enabled: form.enabled,
+      });
+      pushToast({ tone: "ok", title: t("Profil d'agent enregistré") }, 2500);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={initial ? t("Modifier le profil d'agent") : t("Nouveau profil d'agent")}
+      width={680}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Annuler")}</Button>
+          <Button variant="primary" loading={busy} onClick={() => void save()}>{initial ? t("Enregistrer") : t("Créer le profil")}</Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <div>
+          <div className="text-xs font-medium text-ink-2">{t("Modèles prédéfinis")}</div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {PROFILE_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.label}
+                type="button"
+                disabled={busy}
+                onClick={() => applyTemplate(tpl)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:border-accent/50 hover:text-ink disabled:opacity-40"
+              >
+                <span className="size-2 rounded-full" style={{ backgroundColor: tpl.color }} aria-hidden />
+                {t(tpl.label)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label={t("Nom du profil")} htmlFor="profile-name">
+            <TextInput id="profile-name" data-autofocus value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={t("Ex. Chercheur Aube")} maxLength={80} />
+          </Field>
+          <Field label={t("Rôle")} htmlFor="profile-role">
+            <TextInput id="profile-role" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} placeholder={t("Ex. Recherche & synthèse")} maxLength={160} />
+          </Field>
+        </div>
+        <Field label={t("Instructions spécifiques")} htmlFor="profile-instructions" hint={t("Ajoutées au prompt système lorsque ce profil exécute une tâche.")}>
+          <textarea id="profile-instructions" rows={4} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} placeholder={t("Méthode, ton, contraintes, format de réponse attendu…")} className="w-full rounded-[12px] border border-line-strong bg-surface px-3 py-2 text-base text-ink placeholder:text-ink-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+        </Field>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label={t("Fournisseur")} htmlFor="profile-provider">
+            <select id="profile-provider" value={form.providerId} onChange={(e) => setForm({ ...form, providerId: e.target.value, model: "" })} className="h-10 w-full rounded-[12px] border border-line-strong bg-surface px-3 text-base text-ink">
+              <option value="">{t("Hérité de l'agent")}</option>
+              {providers.filter((p) => p.enabled).map((p) => (
+                <option key={p.id} value={p.id}>{p.label}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label={t("Modèle")} htmlFor="profile-model">
+            <TextInput id="profile-model" list="profile-model-options" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder={form.providerId ? t("Modèle du fournisseur (optionnel)") : t("Hérité de l'agent")} />
+            <datalist id="profile-model-options">
+              {modelOptions.map((m) => <option key={m} value={m} />)}
+            </datalist>
+          </Field>
+        </div>
+        <div className="rounded-[12px] border border-line/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-medium text-ink">{t("Outils autorisés")}</div>
+              <p className="text-xs text-ink-2">{form.tools.length === 0 ? t("Aucun outil sélectionné : tous les outils de l'agent sont hérités.") : t("{count} outil(s) sélectionné(s).", { count: form.tools.length })}</p>
+            </div>
+            <TextInput value={toolFilter} onChange={(e) => setToolFilter(e.target.value)} placeholder={t("Filtrer les outils…")} className="h-8 w-48 text-sm" aria-label={t("Filtrer les outils du profil")} />
+          </div>
+          <div className="scroll-area mt-2.5 grid max-h-40 grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
+            {visibleTools.map((name) => (
+              <label key={name} className="flex cursor-pointer items-center gap-2 rounded-[8px] px-1.5 py-1 font-mono text-[11px] text-ink-2 hover:bg-ink/5">
+                <input type="checkbox" checked={form.tools.includes(name)} onChange={() => toggleTool(name)} disabled={busy} />
+                <span className="truncate">{name}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
+          <Field label={t("Étapes max")} htmlFor="profile-steps" error={form.maxSteps && (!Number.isInteger(Number(form.maxSteps)) || Number(form.maxSteps) < 1 || Number(form.maxSteps) > 60) ? "1–60" : null}>
+            <TextInput id="profile-steps" type="number" min={1} max={60} value={form.maxSteps} onChange={(e) => setForm({ ...form, maxSteps: e.target.value })} />
+          </Field>
+          <Field label={t("Couleur")} htmlFor="profile-color">
+            <div className="flex items-center gap-2">
+              <input id="profile-color" type="color" value={form.color} onChange={(e) => setForm({ ...form, color: e.target.value })} className="h-10 w-12 cursor-pointer rounded-[10px] border border-line-strong bg-surface p-1" />
+              <div className="flex flex-wrap gap-1">
+                {PROFILE_COLORS.map((c) => (
+                  <button key={c} type="button" aria-label={t("Couleur {color}", { color: c })} onClick={() => setForm({ ...form, color: c })} className="size-5 rounded-full border border-line" style={{ backgroundColor: c }} />
+                ))}
+              </div>
+            </div>
+          </Field>
+          <Field label={t("Actif")} htmlFor="profile-enabled">
+            <div className="flex h-10 items-center"><Switch label={t("Profil actif")} checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} /></div>
+          </Field>
         </div>
         {error && <p className="text-sm text-danger-ink" role="alert">{error}</p>}
       </div>
@@ -389,11 +659,14 @@ function CapabilityDialog({ open, tools, onClose, onSaved }: { open: boolean; to
 export function Goals() {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [caps, setCaps] = useState<SentinelCapability[]>([]);
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [tools, setTools] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialog, setDialog] = useState<FormState | null>(null);
   const [planEdit, setPlanEdit] = useState<Goal | null>(null);
   const [capDialog, setCapDialog] = useState(false);
+  const [profileDialog, setProfileDialog] = useState<{ profile: AgentProfile | null } | null>(null);
+  const [deleteProfile, setDeleteProfile] = useState<AgentProfile | null>(null);
   const [revokeCap, setRevokeCap] = useState<SentinelCapability | null>(null);
   const [showInactiveCaps, setShowInactiveCaps] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -416,6 +689,12 @@ export function Goals() {
     } catch {
       setCaps([]);
     }
+    try {
+      const r = await call<{ items: AgentProfile[] }>("agentProfile.list", {}, { quiet: true });
+      setProfiles(r.items ?? []);
+    } catch {
+      setProfiles([]);
+    }
     setLoading(false);
   }, []);
 
@@ -434,7 +713,7 @@ export function Goals() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const off = onEntity((type) => {
-      if (type !== "goal.task" && type !== "capability") return;
+      if (type !== "goal.task" && type !== "capability" && type !== "agentProfile") return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => void refresh(), 250);
     });
@@ -523,6 +802,19 @@ export function Goals() {
     }
   };
 
+  const toggleProfile = async (profile: AgentProfile, enabled: boolean) => {
+    setProfiles((cur) => cur.map((p) => (p.id === profile.id ? { ...p, enabled } : p)));
+    await call("agentProfile.toggle", { id: profile.id, enabled }, { quiet: true }).catch(() => undefined);
+    void refresh();
+  };
+
+  const removeProfile = async (profile: AgentProfile) => {
+    await call("agentProfile.delete", { id: profile.id }, { quiet: true }).catch(() => undefined);
+    pushToast({ tone: "ok", title: t("Profil d'agent supprimé") }, 2500);
+    setDeleteProfile(null);
+    void refresh();
+  };
+
   const revokeCapability = async (cap: SentinelCapability) => {
     try {
       await call("sentinel.revoke", { id: cap.id });
@@ -567,7 +859,7 @@ export function Goals() {
       >
         {t("Objectifs")}
       </SectionTitle>
-      <p className="mt-1 text-sm text-ink-2">{t("Décomposez vos objectifs à long terme en tâches orchestrées et donnez à l'agent des capacités Sentinel bornées (outil, site, quota, expiration) pour qu'il avance en votre absence.")}</p>
+      <p className="mt-1 text-sm text-ink-2">{t("Décomposez vos objectifs en tâches orchestrées, confiez-les à des profils d'agents spécialisés et donnez à l'agent des capacités Sentinel bornées (outil, site, quota, expiration) pour qu'il avance en votre absence.")}</p>
 
       <div className="scroll-area mt-4 min-h-0 flex-1 overflow-y-auto pb-5">
         {loading ? (
@@ -638,6 +930,7 @@ export function Goals() {
                           const deps = (task.dependsOn ?? []).map((depId) => tasks.findIndex((x) => x.id === depId)).filter((n) => n >= 0);
                           const depsDone = deps.every((n) => tasks[n]?.status === "done");
                           const ready = task.status === "todo" && depsDone;
+                          const agent = task.agentId ? profiles.find((p) => p.id === task.agentId) : undefined;
                           return (
                             <li key={task.id} data-testid={`goal-task-${task.id}`} className="rounded-[10px] border border-line/60 bg-surface/60 px-3 py-2">
                               <div className="flex items-start gap-2">
@@ -646,6 +939,12 @@ export function Goals() {
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-sm font-medium text-ink">{task.title}</span>
                                     <Pill tone={TASK_STATUS_TONE[task.status] ?? "neutral"}>{t(TASK_STATUS_LABEL[task.status] ?? task.status)}</Pill>
+                                    {agent && (
+                                      <span className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2 py-0.5 text-[11px] font-medium text-ink-2">
+                                        <span className="size-2 rounded-full" style={{ backgroundColor: agent.color }} aria-hidden />
+                                        {agent.name}
+                                      </span>
+                                    )}
                                     {deps.length > 0 && <span className="text-[11px] text-ink-3">{t("Dépend de {list}", { list: deps.map((n) => `#${n + 1}`).join(", ") })}</span>}
                                   </div>
                                   {task.error && <p className="mt-1 text-xs text-danger-ink" role="alert">{task.error}</p>}
@@ -658,7 +957,7 @@ export function Goals() {
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
                                   {ready && (
-                                    <Button size="sm" variant="ghost" icon={<Play className="size-3.5" />} loading={taskBusy === task.id} disabled={g.status !== "active" || !!runningTask} onClick={() => void runTask(task)}>{t("Lancer")}</Button>
+                                    <Button size="sm" variant="ghost" icon={<Play className="size-3.5" />} loading={taskBusy === task.id} disabled={g.status !== "active"} onClick={() => void runTask(task)}>{t("Lancer")}</Button>
                                   )}
                                   {(task.status === "failed" || task.status === "cancelled") && (
                                     <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} loading={taskBusy === task.id} onClick={() => void retryTask(task)}>{t("Réessayer")}</Button>
@@ -725,6 +1024,52 @@ export function Goals() {
           </div>
         )}
 
+        <section className="glass-card mt-6 rounded-lg p-5" aria-labelledby="team-title">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 id="team-title" className="flex items-center gap-2 text-md font-semibold text-ink">
+                <Users className="size-4 text-accent-ink" aria-hidden />
+                {t("Équipe d'agents")}
+              </h2>
+              <p className="mt-1 max-w-3xl text-sm text-ink-2">{t("Créez des profils spécialisés (chercheur, rédacteur, créatif…) avec instructions, modèle et outils dédiés, puis assignez-les aux tâches du plan. Les branches indépendantes peuvent s'exécuter en parallèle.")}</p>
+            </div>
+            <Button size="sm" icon={<Plus className="size-4" />} onClick={() => setProfileDialog({ profile: null })}>{t("Nouveau profil")}</Button>
+          </div>
+          {profiles.length === 0 ? (
+            <p className="mt-4 text-sm text-ink-2">{t("Aucun profil d'agent. Créez-en un ou partez d'un modèle prédéfini (chercheur, rédacteur, créatif, analyste, développeur).")}</p>
+          ) : (
+            <div className="mt-4 grid grid-cols-1 gap-2.5 xl:grid-cols-2">
+              {profiles.map((profile) => (
+                <div key={profile.id} data-testid={`agent-profile-${profile.id}`} className={`flex flex-wrap items-start justify-between gap-3 rounded-[12px] border border-line/70 bg-surface/60 px-3.5 py-3 ${profile.enabled ? "" : "opacity-60"}`}>
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <span className="mt-1 flex size-8 shrink-0 items-center justify-center rounded-[10px] text-white" style={{ backgroundColor: profile.color || "#7c6cff" }}>
+                      <Bot className="size-4" aria-hidden />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-ink">{profile.name}</span>
+                        {profile.role && <span className="text-xs text-ink-2">{profile.role}</span>}
+                        <Pill tone={profile.enabled ? "ok" : "attention"}>{profile.enabled ? t("Actif") : t("En pause")}</Pill>
+                      </div>
+                      {profile.instructions && <p className="mt-1 line-clamp-2 text-xs text-ink-2">{profile.instructions}</p>}
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
+                        <span>{profile.providerId ? `${profile.providerId}${profile.model ? ` · ${profile.model}` : ""}` : t("Modèle hérité de l'agent")}</span>
+                        <span>{t("{count} étape(s) max", { count: profile.maxSteps })}</span>
+                        <span>{profile.tools.length > 0 ? t("{count} outil(s) autorisé(s)", { count: profile.tools.length }) : t("Tous les outils")}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Switch label={t("Profil actif")} checked={profile.enabled !== false} onChange={(v) => void toggleProfile(profile, v)} />
+                    <IconButton label={t("Modifier")} size="sm" onClick={() => setProfileDialog({ profile })}><Pencil className="size-4" /></IconButton>
+                    <IconButton label={t("Supprimer")} size="sm" onClick={() => setDeleteProfile(profile)}><Trash2 className="size-4" /></IconButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         <section className="glass-card mt-6 rounded-lg p-5" aria-labelledby="sentinel-title">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -782,7 +1127,8 @@ export function Goals() {
       </div>
 
       {dialog && <GoalDialog open initial={dialog} onClose={() => setDialog(null)} onSaved={() => void refresh()} />}
-      <PlanDialog open={!!planEdit} goal={planEdit} onClose={() => setPlanEdit(null)} onSaved={() => void refresh()} />
+      <PlanDialog open={!!planEdit} goal={planEdit} profiles={profiles} onClose={() => setPlanEdit(null)} onSaved={() => void refresh()} />
+      <ProfileDialog open={!!profileDialog} initial={profileDialog?.profile ?? null} tools={tools} onClose={() => setProfileDialog(null)} onSaved={() => void refresh()} />
       <CapabilityDialog open={capDialog} tools={tools} onClose={() => setCapDialog(false)} onSaved={() => void refresh()} />
       <Confirm
         open={!!revokeCap}
@@ -796,6 +1142,15 @@ export function Goals() {
           setRevokeCap(null);
           if (cap) void revokeCapability(cap);
         }}
+      />
+      <Confirm
+        open={!!deleteProfile}
+        title={t("Supprimer ce profil d'agent ?")}
+        body={deleteProfile ? t("Les tâches assignées à « {name} » reviendront à l'agent principal. Les exécutions passées restent dans l'historique.", { name: deleteProfile.name }) : undefined}
+        confirmLabel={t("Supprimer")}
+        danger
+        onCancel={() => setDeleteProfile(null)}
+        onConfirm={() => { if (deleteProfile) void removeProfile(deleteProfile); }}
       />
       <Confirm
         open={!!deleteId}

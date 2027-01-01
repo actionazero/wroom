@@ -30,6 +30,9 @@ export interface MissionRun {
   providerId?: string | null;
   model?: string | null;
   origin?: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
+  agentColor?: string | null;
   plan?: { steps?: string[]; current?: number; note?: string } | null;
   result?: string | null;
   error?: string | null;
@@ -428,6 +431,12 @@ export function Mission() {
                                 <span className="font-mono">{formatNumber(run.tokens || 0)} {t("tokens")}</span>
                                 <span className="font-mono">{formatUsd(run.costUsd)}</span>
                                 {run.model && <span className="truncate font-mono text-[11px]">{run.model}</span>}
+                                {run.agentName && (
+                                  <span className="inline-flex items-center gap-1.5 rounded-full bg-ink/5 px-2 py-0.5 text-[11px] font-medium text-ink-2">
+                                    <span className="size-2 rounded-full" style={{ backgroundColor: run.agentColor || "#7c6cff" }} aria-hidden />
+                                    {run.agentName}
+                                  </span>
+                                )}
                               </div>
                             </div>
                             <div className="flex shrink-0 items-center gap-1.5">

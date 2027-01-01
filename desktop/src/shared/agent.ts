@@ -95,6 +95,7 @@ export interface AgentRun {
   providerId?: string | null;
   model?: string | null;
   origin?: string | null;
+  agentId?: string | null;
   plan?: AgentPlan | null;
   result?: string | null;
   error?: string | null;
@@ -145,12 +146,28 @@ export interface GoalMilestone {
   done?: boolean;
 }
 
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  instructions: string;
+  providerId?: string | null;
+  model?: string | null;
+  tools: string[];
+  maxSteps: number;
+  color: string;
+  enabled: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 export interface GoalTask {
   id: string;
   goalId: string;
   title: string;
   prompt: string;
   dependsOn: string[];
+  agentId?: string | null;
   status: "todo" | "running" | "done" | "failed" | "cancelled" | string;
   runId?: string | null;
   sessionId?: string | null;

@@ -188,6 +188,13 @@ L'écran **Activité** permet de rechercher/filtrer et d'exporter un CSV ; l'API
 - **Sous-agents** : `subagent_context_prompt` injecte mémoire, préférences, position et procédures actives ; `resolve_tool_policy` et `audit_sentinel_capability` sont partagés avec l'agent principal (mêmes garde-fous achats, grants, capacités Sentinel et audit `sentinel`).
 - **Mission Control** : l'Inbox expose les compétences `auto`/`learned` modifiées depuis moins de 48 h (`kind=skill`) ; le bouton ouvre `/connectors/tools` (onglet Outils & skills adressable).
 
+### Équipe d'agents spécialisés & orchestration parallèle (0.53, migration SQLite v13)
+- **Table `agent_profiles`** : `id`, `name` (unique), `role`, `instructions`, `provider_id`, `model`, `tools` (JSON), `max_steps` (1–60), `color`, `enabled`, timestamps. Colonnes ajoutées : `goal_tasks.agent_id` et `runs.agent_id`.
+- **IPC** : `agentProfile.list`, `agentProfile.get`, `agentProfile.save` (création/édition, validation du nom unique), `agentProfile.toggle`, `agentProfile.delete` (détache les tâches assignées, conserve l'historique des runs) ; événement `agentProfile`.
+- **Planification** : `goal.plan` reçoit les profils actifs et demande un champ `agent` optionnel par tâche (nom exact ou index) ; le handler résout vers `agentId`. `goal.tasksSet` accepte `agentId` par tâche et `goal_tasks_replace` vérifie que le profil existe.
+- **Exécution** : `start_goal_task` transmet `agentId`, `providerId` et `model` du profil actif (un profil désactivé/supprimé est ignoré → agent principal). `start_run` valide le profil, applique le modèle/fournisseur par défaut et persiste `runs.agent_id`. `execute_run` ajoute les instructions du profil au prompt système, filtre les outils selon sa liste (`tools` vide = tous), applique `maxSteps`, et conserve le profil lors d'une reprise après crash (`agentId` recopié dans la reprise). Mission Control enrichit les runs avec `agentName`/`agentColor`.
+- **Parallélisme** : réglage `goalMaxParallel` (défaut 2, borné 1–4). `select_ready_goal_tasks` sélectionne les tâches `todo` dont toutes les dépendances sont `done`, dans la limite des slots restants ; `tick_goal` lance ces tâches en parallèle (les branches dépendantes attendent). Un échec/une annulation bloque l'enchaînement automatique. `goal.taskRun` manuel n'est plus bloqué par une autre tâche en cours (les dépendances restent vérifiées).
+
 ## Connecteurs
 Configuration dans **Connecteurs** ; secrets stockés dans le trousseau
 (`connector:<id>:<champ>`), le reste dans SQLite. Types disponibles :

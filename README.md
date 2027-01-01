@@ -10,7 +10,7 @@ Images · Vidéos · Discussion multi-modèles · Agent autonome · Connecteurs 
 [![Site officiel](https://img.shields.io/badge/site-actionazero.github.io%2Fwroom-7c6cff?style=flat-square)](https://actionazero.github.io/wroom/)
 [![Documentation](https://img.shields.io/badge/documentation-FR%20%2F%20EN-8b7bff?style=flat-square)](https://actionazero.github.io/wroom/documentation/)
 [![Licence MIT](https://img.shields.io/badge/licence-MIT-5be0b4?style=flat-square)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.52.0-ffb16e?style=flat-square)](desktop/package.json)
+[![Version](https://img.shields.io/badge/version-0.53.0-ffb16e?style=flat-square)](desktop/package.json)
 [![Plateforme](https://img.shields.io/badge/Linux-x86__64-17142b?style=flat-square)](#téléchargements)
 
 [**Site vitrine**](https://actionazero.github.io/wroom/) · [**Documentation (FR)**](https://actionazero.github.io/wroom/documentation/) · [**Docs (EN)**](https://actionazero.github.io/wroom/en/documentation/) · [**Téléchargements**](https://github.com/actionazero/wroom/releases) · [**Signaler un bug**](https://github.com/actionazero/wroom/issues)
@@ -39,18 +39,21 @@ Images · Vidéos · Discussion multi-modèles · Agent autonome · Connecteurs 
 
 ![Compétences auto-apprises & apprentissage continu Wroom](docs/assets/screens/skills.webp)
 
+![Équipe d'agents spécialisés & orchestration parallèle Wroom](docs/assets/screens/team.webp)
+
 ## Fonctionnalités clés
 
 - **Studio créatif** — modes **Auto**, **Images**, **Vidéo**, **Discuter** et **Agent** dans un composeur unique. Génération d'images (texte ou référence, personnages, presets sociaux, promptothèque), vidéos de 4–10 s jusqu'à 30 s selon le modèle (480p/720p/1080p, 16:9, 9:16, 1:1), storyboard multi-scènes, prolongation par étapes, streaming et comparateur de deux modèles.
 - **Bibliothèque média pro** — stockage dans `~/Pictures/Wroom/AAAA/MM/`, filtres, collections, tags, favoris, tri, vues enregistrées, recherche par prompt, corbeille, doublons SHA-256, EXIF, comparaison, export ZIP. Édition d'image (Transformer, Retouche, **upscale Lanczos ×2–×4**, 10 formats sociaux), animation image → vidéo, timeline vidéo multi-pistes, sous-titres Whisper, audio et voix off.
-- **Agent autonome** — plan, appels d'outils, approbations fines (une fois / tâche / site / toujours), checkpoints et reprise, RAG local, mémoire, sous-agents partageant mémoire et procédures, mode plan, sources citées, sessions par projet, export Markdown. Outils : fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix locale, connecteurs et MCP.
+- **Agent autonome** — plan, appels d'outils, approbations fines (une fois / tâche / site / toujours), checkpoints et reprise, RAG local, mémoire, profils d'agents spécialisés, sous-agents partageant mémoire et procédures, mode plan, sources citées, sessions par projet, export Markdown. Outils : fichiers, sandbox bubblewrap shell/Python, web, navigateur Chromium/CDP, documents PDF/DOCX/XLSX/PPTX, OCR, voix locale, connecteurs et MCP.
 - **Agent multimédia & vision (0.50)** — outils natifs `generate_image`, `generate_video`, `edit_image` (retouche, upscale, formats sociaux), `media_job_status`, `library_search` et `library_publish` (approbation requise). Les captures navigateur, Computer Use et les médias générés/édités sont joints au modèle multimodal (jusqu'à 4 images, redimensionnées et compressées) avec repli texte automatique pour les modèles sans vision ; les checkpoints ne stockent jamais le base64.
 - **Mission Control & Inbox (0.50)** — nouvel écran **Mission** : missions actives avec plan coché, derniers appels d'outils, durée, tokens et coût ; arrêt et ouverture dans l'Agent ; **Inbox** actionnable (approbations avec portées une fois / tâche / site / toujours, résultats, échecs, suggestions « Confier à l'agent ») ; lancement rapide de campagnes, brief du matin ou tri de Bibliothèque ; aperçu des derniers médias et du navigateur piloté.
 - **Objectifs orchestrés & Sentinel (0.51)** — décomposition d'un objectif en **tâches DAG** (planification IA ou édition manuelle, dépendances validées sans cycle), orchestration **manuelle ou automatique** en arrière-plan (application ou service 24/7) avec session continue, résultats des dépendances transmis, pause/reprise, réessai et reprise après crash rattachée à la tâche. **Capacités Sentinel** : pré-autorisation bornée par outil et site, quota d'utilisations et expiration, révocation immédiate, audit signé. Les achats et paiements restent toujours soumis à approbation humaine.
 - **Compétences & apprentissage continu (0.52)** — après une mission réussie avec au moins deux outils, Wroom extrait automatiquement une **procédure réutilisable** (source Auto / Apprise / Manuel, version, activation, statistiques d'usage et de réussite, détail des instructions). Le code des procédures est injecté dans le prompt système, trié par usage ; les compétences désactivées sont exclues des prompts et outils. L'Inbox Mission signale les compétences apprises et ouvre directement Connecteurs › Outils & skills. Les **sous-agents** héritent de la mémoire, des préférences, de la position et des procédures, et appliquent les mêmes politiques et capacités Sentinel que l'agent principal.
+- **Équipe d'agents & parallélisme (0.53)** — **profils d'agents spécialisés** persistants (nom, rôle, instructions, fournisseur/modèle, outils autorisés, étapes max, couleur, activation) avec modèles prédéfinis Chercheur / Rédacteur / Créatif / Analyste / Développeur. Les tâches DAG peuvent être assignées à un profil (proposé par le planificateur IA ou choisi dans l'éditeur de plan) : le profil impose ses instructions, son modèle, ses outils et sa limite d'étapes, et son badge apparaît dans Objectifs et Mission Control. Les branches indépendantes du DAG s'exécutent en parallèle (2 tâches par défaut, réglable de 1 à 4).
 - **Connecteurs Meta** — **Instagram** (profil, médias, publication photo/Reels), **Facebook Page** (post, statistiques, publication photo/vidéo en multipart local), **Meta Ads** (insights et campagnes en lecture seule), **WhatsApp Business** (envoi + webhook entrant signé). Publication directe depuis la Bibliothèque avec légende éditable, URL publique temporaire (1 h) pour Instagram, conversion JPEG/Reels automatique et audit `publish`.
 - **Autres connecteurs** — e-mail SMTP/IMAP (OAuth2 Google/Microsoft), calendrier (ICS, CalDAV, Google, Microsoft), Telegram, Discord, Slack, webhooks, GitHub, Notion, RSS, HubSpot, Xero, Google Drive, Dropbox, Stripe, PayPal, Poppy, VM SSH, HTTP personnalisé/OpenAPI et serveurs MCP (HTTP + stdio).
-- **Mémoire, compétences & rappels** — préférences, intérêts, souvenirs et position modifiables ou effaçables (Réglages › Mémoire), réflexion automatique, apprentissage continu de procédures, embeddings Ollama avec repli mots-clés. Rappels en langage naturel (« rappelle-moi demain à 10 h », « dans 30 minutes », « lundi 9 h », dates ISO, répétition daily/weekly), automatisations intervalle / quotidien / cron / RSS / webhook / e-mail / calendrier, objectifs DAG orchestrés, heartbeat et service 24/7.
+- **Mémoire, compétences & rappels** — préférences, intérêts, souvenirs et position modifiables ou effaçables (Réglages › Mémoire), réflexion automatique, apprentissage continu de procédures, équipe d'agents spécialisés, embeddings Ollama avec repli mots-clés. Rappels en langage naturel (« rappelle-moi demain à 10 h », « dans 30 minutes », « lundi 9 h », dates ISO, répétition daily/weekly), automatisations intervalle / quotidien / cron / RSS / webhook / e-mail / calendrier, objectifs DAG orchestrés, heartbeat et service 24/7.
 - **Local-first & sécurité** — aucun serveur Wroom ; clés au trousseau système (repli `secrets.json` 600) ; `agent.db` et workspace chiffrés en continu avec **SQLCipher AES-256** ; coffre volontaire et clé de récupération ; audit signé HMAC-SHA256 avec points d'ancrage ; anti-SSRF, proxy egress L4/L7 avec DNS pinning ; anti-injection FR/EN ; capacités **Sentinel** bornées (quota + expiration) et garde-fou achats ; worker connecteurs isolé ; sauvegardes vérifiées SHA-256 et restauration live ; Computer Use Wayland désactivé par défaut ; mises à jour signées **Ed25519**.
 - **Santé & performances** — écran Diagnostics avec **score /100** et neuf contrôles, optimisation (`ANALYZE`, `PRAGMA optimize`, checkpoint WAL), `VACUUM`, nettoyage sécurisé des caches en deux temps, benchmark local, métriques processus/démarrage/commandes IPC lentes, index SQLite v10 et `GET /v1/health` enrichi.
 - **API locale, MCP & PWA** — REST et MCP sur `127.0.0.1:47821` avec clés `wsk_…` (portées `read` / `staff`), PWA mobile installable (`/app`) avec file hors ligne, approbations à distance et notifications Web Push, déploiement Docker/VPS et kit agent (`agent-kit/wroom`).
@@ -62,16 +65,16 @@ Les paquets Linux x86_64 sont publiés dans les [GitHub Releases](https://github
 | Format | Distributions | Installation |
 | --- | --- | --- |
 | **Arch** `.pkg.tar.zst` | Arch Linux / Mainstream OS | `./packaging/arch/build-pkg.sh --install` (build local + `pkexec pacman -U`) |
-| **Debian** `.deb` | Debian, Ubuntu, Linux Mint… | `sudo apt install ./Wroom_0.52.0_amd64.deb` |
-| **Fedora** `.rpm` | Fedora, RHEL, Rocky, Alma, openSUSE | `sudo dnf install ./Wroom-0.52.0-1.x86_64.rpm` |
-| **AppImage** | Toutes distributions x86_64 | `chmod +x Wroom_0.52.0_amd64.AppImage && ./Wroom_0.52.0_amd64.AppImage` |
-| **Archive** `.tar.gz` | Toutes distributions x86_64 | `tar -xzf wroom-v0.52.0-linux-x86_64.tar.gz && ./wroom` |
+| **Debian** `.deb` | Debian, Ubuntu, Linux Mint… | `sudo apt install ./Wroom_0.53.0_amd64.deb` |
+| **Fedora** `.rpm` | Fedora, RHEL, Rocky, Alma, openSUSE | `sudo dnf install ./Wroom-0.53.0-1.x86_64.rpm` |
+| **AppImage** | Toutes distributions x86_64 | `chmod +x Wroom_0.53.0_amd64.AppImage && ./Wroom_0.53.0_amd64.AppImage` |
+| **Archive** `.tar.gz` | Toutes distributions x86_64 | `tar -xzf wroom-v0.53.0-linux-x86_64.tar.gz && ./wroom` |
 
 Construire tous les paquets localement (Arch, `.deb`, `.rpm`, AppImage, archive, `SHA256SUMS.txt`, manifeste signé) :
 
 ```bash
 ./packaging/local/build-all.sh
-# → dist/local-release/wroom-0.52.0/
+# → dist/local-release/wroom-0.53.0/
 ```
 
 Guide détaillé (prérequis, compilation, chemins de données, mises à jour) : [Installation & mise en route](https://actionazero.github.io/wroom/documentation/#installation).

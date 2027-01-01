@@ -87,6 +87,7 @@ pub fn settings_view(store: &AgentStore) -> Value {
         "retentionBackupsDays": kv_i64(store, "retentionBackupsDays", kv_i64(store, "backupRetentionDays", 14)).clamp(1, 365),
         "memoryReflection": kv_bool(store, "memoryReflection", true),
         "autoLearnSkills": kv_bool(store, "autoLearnSkills", true),
+        "goalMaxParallel": kv_i64(store, "goalMaxParallel", 2).clamp(1, 4),
         "maxTokensPerRun": kv_i64(store, "maxTokensPerRun", 120_000).clamp(0, 4_000_000),
         "purchaseGuard": kv_bool(store, "purchaseGuard", true),
         "blockedDomains": kv_str(store, "blockedDomains", ""),
@@ -2087,8 +2088,46 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
             store.session_create(&title, input.get("employeeId").and_then(|v| v.as_str()))?
         }
     };
-    let provider_id = input.get("providerId").and_then(|v| v.as_str());
-    let model = input.get("model").and_then(|v| v.as_str());
+    let agent_id = input
+        .get("agentId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let agent_profile = match agent_id.as_deref() {
+        Some(id) => {
+            let profile = store
+                .agent_profile_get(id)
+                .ok_or("Profil d'agent introuvable.")?;
+            if profile["enabled"].as_bool() == Some(false) {
+                return Err("Profil d'agent désactivé.".into());
+            }
+            Some(profile)
+        }
+        None => None,
+    };
+    let provider_override = agent_profile
+        .as_ref()
+        .and_then(|p| p["providerId"].as_str())
+        .map(String::from)
+        .filter(|s| !s.is_empty());
+    let model_override = agent_profile
+        .as_ref()
+        .and_then(|p| p["model"].as_str())
+        .map(String::from)
+        .filter(|s| !s.is_empty());
+    let provider_id = input
+        .get("providerId")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .filter(|s| !s.is_empty())
+        .or(provider_override);
+    let model = input
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .filter(|s| !s.is_empty())
+        .or(model_override);
     let reply_to = input.get("replyTo").filter(|v| !v.is_null());
     let origin = input.get("origin").and_then(|v| v.as_str());
     let requested_effort = input
@@ -2126,12 +2165,15 @@ pub async fn start_run(app: &AppHandle, input: &Value) -> Result<Value, String> 
         &session_id,
         &prompt,
         &source,
-        provider_id,
-        model,
+        provider_id.as_deref(),
+        model.as_deref(),
         reply_to,
         origin,
         run_effort,
     )?;
+    if let Some(aid) = &agent_id {
+        let _ = store.run_update(&run_id, &[("agent_id", json!(aid))]);
+    }
     if let Some(tid) = &goal_task_id {
         if !store
             .goal_task_claim(tid, &run_id, &session_id)
@@ -2361,6 +2403,31 @@ fn goal_task_is_ready(task: &Value, tasks: &[Value]) -> bool {
     })
 }
 
+/// Sélectionne les tâches prêtes à lancer dans la limite du parallélisme autorisé.
+/// Un échec/annulation bloque l'enchaînement automatique ; les branches indépendantes peuvent
+/// tourner en parallèle (max 4), les branches dépendantes attendent leur tour.
+fn select_ready_goal_tasks<'a>(tasks: &'a [Value], max_parallel: usize) -> Vec<&'a Value> {
+    if tasks
+        .iter()
+        .any(|t| matches!(t["status"].as_str(), Some("failed") | Some("cancelled")))
+    {
+        return Vec::new();
+    }
+    let running = tasks
+        .iter()
+        .filter(|t| t["status"].as_str() == Some("running"))
+        .count();
+    let slots = max_parallel.max(1).saturating_sub(running);
+    if slots == 0 {
+        return Vec::new();
+    }
+    tasks
+        .iter()
+        .filter(|t| t["status"].as_str() == Some("todo") && goal_task_is_ready(t, tasks))
+        .take(slots)
+        .collect()
+}
+
 /// Construit le prompt d'une tâche d'objectif orchestré avec le contexte et les résultats des
 /// dépendances directes (bornés pour préserver le contexte du modèle).
 fn build_goal_task_prompt(goal: &Value, task: &Value, tasks: &[Value]) -> String {
@@ -2523,24 +2590,15 @@ async fn tick_goal(app: &AppHandle, store: &AgentStore, goal_id: &str) {
     if tasks.is_empty() {
         return;
     }
-    if tasks
-        .iter()
-        .any(|t| t["status"].as_str() == Some("running"))
-    {
-        return;
-    }
-    // Après un échec ou une annulation, on attend une décision humaine (réessai) avant de continuer.
-    if tasks
-        .iter()
-        .any(|t| matches!(t["status"].as_str(), Some("failed") | Some("cancelled")))
-    {
-        return;
-    }
-    if let Some(task) = tasks
-        .iter()
-        .find(|t| t["status"].as_str() == Some("todo") && goal_task_is_ready(t, &tasks))
-    {
-        let _ = start_goal_task(app, &goal, task, &tasks).await;
+    let max_parallel = kv_i64(store, "goalMaxParallel", 2).clamp(1, 4) as usize;
+    let ready: Vec<Value> = select_ready_goal_tasks(&tasks, max_parallel)
+        .into_iter()
+        .cloned()
+        .collect();
+    for task in ready {
+        if start_goal_task(app, &goal, &task, &tasks).await.is_err() {
+            break;
+        }
     }
 }
 
@@ -2594,13 +2652,26 @@ async fn start_goal_task(
         }
     };
     let prompt = build_goal_task_prompt(goal, task, tasks);
-    let input = json!({
+    let mut input = json!({
         "prompt": prompt,
         "sessionId": session_id,
         "source": "goal_task",
         "origin": format!("goal_task:{gid}:{tid}"),
         "goalTaskId": tid
     });
+    let profile = task["agentId"]
+        .as_str()
+        .and_then(|id| store.agent_profile_get(id))
+        .filter(|p| p["enabled"].as_bool() != Some(false));
+    if let Some(profile) = &profile {
+        input["agentId"] = profile["id"].clone();
+        if let Some(pid) = profile["providerId"].as_str().filter(|s| !s.is_empty()) {
+            input["providerId"] = json!(pid);
+        }
+        if let Some(model) = profile["model"].as_str().filter(|s| !s.is_empty()) {
+            input["model"] = json!(model);
+        }
+    }
     match start_run(app, &input).await {
         Ok(res) => Ok(res),
         Err(e) => {
@@ -2682,10 +2753,17 @@ fn parse_goal_plan(content: &str) -> Vec<Value> {
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
+        let agent = item
+            .get("agent")
+            .or_else(|| item.get("agentId"))
+            .or_else(|| item.get("profile"))
+            .cloned()
+            .unwrap_or(Value::Null);
         out.push(json!({
             "title": crate::sandbox::truncate_chars(title, 140),
             "prompt": crate::sandbox::truncate_chars(prompt, 4000),
-            "dependsOn": deps
+            "dependsOn": deps,
+            "agent": agent
         }));
     }
     out
@@ -2728,6 +2806,9 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     let goal = run["goal"].as_str().unwrap_or("").to_string();
     let session = store.session_get(&session_id).unwrap_or(Value::Null);
     let employee_id = session["employeeId"].as_str().map(|s| s.to_string());
+    let agent_profile = run["agentId"]
+        .as_str()
+        .and_then(|id| store.agent_profile_get(id));
     let mut provider_id = run["providerId"].as_str().map(|s| s.to_string());
     let mut model = run["model"].as_str().map(|s| s.to_string());
     let mut reasoning_effort = run["reasoningEffort"].as_str().map(|s| s.to_string());
@@ -2762,9 +2843,21 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     if !computer_enabled {
         defs.retain(|d| !d["name"].as_str().unwrap_or("").starts_with("computer_"));
     }
+    let profile_restricted = agent_profile
+        .as_ref()
+        .and_then(|p| p["tools"].as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if let Some(profile) = &agent_profile {
+        if let Some(arr) = profile["tools"].as_array().filter(|a| !a.is_empty()) {
+            let allow: std::collections::HashSet<&str> =
+                arr.iter().filter_map(|x| x.as_str()).collect();
+            defs.retain(|d| allow.contains(d["name"].as_str().unwrap_or("")));
+        }
+    }
     // Réduit les schémas d'outils envoyés au modèle quand l'objectif est simple (les outils
     // essentiels restent toujours là ; un objectif long ou repris d'un checkpoint garde tout).
-    if resume_checkpoint.is_none() {
+    if resume_checkpoint.is_none() && !profile_restricted {
         defs = crate::agent_tools::select_tools_for_goal(&defs, &goal);
     }
     let tool_specs: Vec<Value> = defs.iter().map(crate::agent_llm::tool_to_openai).collect();
@@ -2790,13 +2883,21 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
     if !resumed_from_checkpoint {
         let all_rows = store.messages_list(&session_id, None).unwrap_or_default();
         llm_messages = to_llm_history(&all_rows, &run_id);
-        let system = build_system_prompt(
+        let mut system = build_system_prompt(
             &paths,
             &store,
             employee_id.as_deref(),
             computer_enabled,
             &defs,
         );
+        if let Some(profile) = &agent_profile {
+            system.push_str(&format!(
+                "\nProfil d'agent assigné : {} — {}\nInstructions spécifiques du profil (à respecter dans le cadre de cette tâche) :\n{}\n",
+                profile["name"].as_str().unwrap_or("Agent"),
+                profile["role"].as_str().unwrap_or(""),
+                crate::sandbox::truncate_chars(profile["instructions"].as_str().unwrap_or(""), 6000)
+            ));
+        }
         let proc_ids: Vec<String> = procedure_skills_for_prompt(&store)
             .iter()
             .filter_map(|p| p["id"].as_str().map(String::from))
@@ -2958,7 +3059,11 @@ pub async fn execute_run(app: AppHandle, run_id: String) {
         }
     }
 
-    let max_steps = kv_i64(&store, "maxSteps", 30).clamp(1, 100);
+    let max_steps = agent_profile
+        .as_ref()
+        .and_then(|p| p["maxSteps"].as_i64())
+        .map(|n| n.clamp(1, 60))
+        .unwrap_or_else(|| kv_i64(&store, "maxSteps", 30).clamp(1, 100));
     let mut steps_done: i64 = if resumed_from_checkpoint {
         resume_checkpoint
             .as_ref()
@@ -5071,6 +5176,15 @@ pub async fn recover_interrupted_runs(app: &AppHandle) -> Value {
             if let Some(r) = run["reasoningEffort"].as_str().filter(|s| !s.is_empty()) {
                 next["reasoningEffort"] = json!(r);
             }
+            if let Some(aid) = run["agentId"].as_str().filter(|s| !s.is_empty()) {
+                if store
+                    .agent_profile_get(aid)
+                    .map(|p| p["enabled"].as_bool() != Some(false))
+                    .unwrap_or(false)
+                {
+                    next["agentId"] = json!(aid);
+                }
+            }
             if let Some(tid) = &linked_task_id {
                 next["goalTaskResumeId"] = json!(tid);
             }
@@ -6894,6 +7008,12 @@ fn mission_run_view(store: &AgentStore, run: &Value, pricing: &str) -> Value {
         o.insert("lastTool".into(), last["tool"].clone());
         o.insert("lastKind".into(), last["kind"].clone());
         o.insert("lastStatus".into(), last["status"].clone());
+        if let Some(aid) = run["agentId"].as_str() {
+            if let Some(profile) = store.agent_profile_get(aid) {
+                o.insert("agentName".into(), profile["name"].clone());
+                o.insert("agentColor".into(), profile["color"].clone());
+            }
+        }
     }
     v
 }
@@ -8427,6 +8547,14 @@ pub async fn handle_command(
                         .clamp(5, 1440);
                     store.kv_set(key, &n.to_string())?;
                 }
+                "goalMaxParallel" => {
+                    let n = value
+                        .as_i64()
+                        .or_else(|| sval.parse().ok())
+                        .unwrap_or(2)
+                        .clamp(1, 4);
+                    store.kv_set(key, &n.to_string())?;
+                }
                 "heartbeatQuietStart" | "heartbeatQuietEnd" => {
                     if parse_hhmm(&sval).is_none() {
                         return Err("Heure invalide (format HH:MM).".into());
@@ -8973,9 +9101,30 @@ pub async fn handle_command(
                 let goal_title = goal["title"].as_str().unwrap_or("");
                 let goal_desc = goal["description"].as_str().unwrap_or("");
                 let goal_milestones = goal["milestones"].to_string();
+                let profiles: Vec<Value> = store2
+                    .agent_profiles_list()
+                    .into_iter()
+                    .filter(|p| p["enabled"].as_bool() != Some(false))
+                    .collect();
+                let profiles_hint = if profiles.is_empty() {
+                    "Aucun profil d'agent n'est défini : n'inclus pas le champ agent.".to_string()
+                } else {
+                    format!(
+                        "Profils d'agent disponibles (assigne chaque tâche au plus pertinent avec \"agent\" = nom exact du profil, ou omets-le) : {}",
+                        profiles
+                            .iter()
+                            .map(|p| format!(
+                                "{} ({})",
+                                p["name"].as_str().unwrap_or(""),
+                                p["role"].as_str().unwrap_or("")
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(" ; ")
+                    )
+                };
                 let msgs = vec![
-                    json!({"role": "system", "content": r#"Tu es un planificateur d'objectifs. Décompose l'objectif en un plan de tâches exécutables en DAG. Réponds uniquement en JSON valide de la forme {"tasks":[{"title":"…","prompt":"…","dependsOn":[0]}]}. Règles : 3 à 8 tâches maximum, titres courts et concrets, prompts détaillés et autosuffisants en français, dependsOn contient uniquement des index (0-based) de tâches préalables, aucune dépendance cyclique, aucune tâche inutile, la dernière tâche produit le résultat ou la vérification finale."#}),
-                    json!({"role": "user", "content": format!("Objectif : {goal_title}\nDescription : {goal_desc}\nJalons éventuels : {goal_milestones}\nGénère le plan de tâches en JSON strict.")}),
+                    json!({"role": "system", "content": r#"Tu es un planificateur d'objectifs. Décompose l'objectif en un plan de tâches exécutables en DAG. Réponds uniquement en JSON valide de la forme {"tasks":[{"title":"…","prompt":"…","dependsOn":[0],"agent":"Nom du profil"}]}. Règles : 3 à 8 tâches maximum, titres courts et concrets, prompts détaillés et autosuffisants en français, dependsOn contient uniquement des index (0-based) de tâches préalables, aucune dépendance cyclique, aucune tâche inutile, la dernière tâche produit le résultat ou la vérification finale. Le champ agent est optionnel : utilise uniquement un des profils fournis."#}),
+                    json!({"role": "user", "content": format!("Objectif : {goal_title}\nDescription : {goal_desc}\nJalons éventuels : {goal_milestones}\n{profiles_hint}\nGénère le plan de tâches en JSON strict.")}),
                 ];
                 let (reply, _, _) = crate::agent_llm::chat_with_tools(
                     &providers,
@@ -8987,9 +9136,41 @@ pub async fn handle_command(
                 )
                 .await
                 .map_err(|e| format!("Planification impossible : {e}"))?;
-                let planned = parse_goal_plan(&reply.content);
+                let mut planned = parse_goal_plan(&reply.content);
                 if planned.is_empty() {
                     return Err("Le modèle n'a pas produit de plan exploitable. Réessayez ou composez le plan manuellement.".into());
+                }
+                for task in planned.iter_mut() {
+                    let raw = task.get("agent").cloned().unwrap_or(Value::Null);
+                    if let Some(obj) = task.as_object_mut() {
+                        obj.remove("agent");
+                    }
+                    if profiles.is_empty() {
+                        continue;
+                    }
+                    let resolved = match &raw {
+                        Value::String(s) => {
+                            let key = s.trim().to_lowercase();
+                            profiles
+                                .iter()
+                                .find(|p| {
+                                    let name = p["name"].as_str().unwrap_or("");
+                                    name.eq_ignore_ascii_case(s.trim())
+                                        || name.to_lowercase() == key
+                                        || p["id"].as_str() == Some(s.as_str())
+                                })
+                                .cloned()
+                        }
+                        Value::Number(n) => n
+                            .as_u64()
+                            .and_then(|i| profiles.get(i as usize).cloned()),
+                        _ => None,
+                    };
+                    if let Some(profile) = resolved {
+                        if let Some(obj) = task.as_object_mut() {
+                            obj.insert("agentId".into(), profile["id"].clone());
+                        }
+                    }
                 }
                 let saved = store2.goal_tasks_replace(&id, &planned)?;
                 let current_status = store2
@@ -9050,13 +9231,6 @@ pub async fn handle_command(
                 let goal = store2.goal_get(&gid).ok_or("Objectif introuvable.")?;
                 if goal["status"].as_str() != Some("active") {
                     return Err("Cet objectif n'est pas actif.".into());
-                }
-                if store2
-                    .goal_tasks_list(&gid)
-                    .iter()
-                    .any(|t| t["status"].as_str() == Some("running"))
-                {
-                    return Err("Une tâche est déjà en cours pour cet objectif.".into());
                 }
                 let mut task = task;
                 if matches!(
@@ -9630,6 +9804,92 @@ pub async fn handle_command(
             })
             .await))
         }
+        "agentProfile.list" => Some(ok(Ok(json!({"items": store.agent_profiles_list()})))),
+        "agentProfile.get" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            store
+                .agent_profile_get(id)
+                .map(|profile| json!({"profile": profile}))
+                .ok_or_else(|| "Profil d'agent introuvable.".into())
+        })())),
+        "agentProfile.save" => Some(ok((|| {
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let name = input.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let role = input.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let instructions = input
+                .get("instructions")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let provider_id = input.get("providerId").and_then(|v| v.as_str());
+            let model = input.get("model").and_then(|v| v.as_str());
+            let tools: Vec<String> = input
+                .get("tools")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let max_steps = input
+                .get("maxSteps")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(12);
+            let color = input.get("color").and_then(|v| v.as_str()).unwrap_or("#7c6cff");
+            let enabled = input
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let pid = store.agent_profile_save(
+                id,
+                name,
+                role,
+                instructions,
+                provider_id,
+                model,
+                &tools,
+                max_steps,
+                color,
+                enabled,
+            )?;
+            let profile = store.agent_profile_get(&pid);
+            emit_agent(
+                &app,
+                "agentProfile",
+                json!({"action": "saved", "profile": profile}),
+            );
+            Ok(json!({"id": pid, "profile": profile, "items": store.agent_profiles_list()}))
+        })())),
+        "agentProfile.toggle" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let enabled = input
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if !store.agent_profile_set_enabled(id, enabled)? {
+                return Err("Profil d'agent introuvable.".into());
+            }
+            let profile = store.agent_profile_get(id);
+            emit_agent(
+                &app,
+                "agentProfile",
+                json!({"action": "toggled", "profile": profile}),
+            );
+            Ok(json!({"id": id, "enabled": enabled, "profile": profile}))
+        })())),
+        "agentProfile.delete" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let deleted = store.agent_profile_delete(id)?;
+            emit_agent(
+                &app,
+                "agentProfile",
+                json!({"action": "deleted", "id": id}),
+            );
+            Ok(json!({"deleted": deleted}))
+        })())),
         "skill.list" => Some(ok(Ok(json!({"items": store.skills_list()})))),
         "skill.get" => Some(ok((|| {
             let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -10080,6 +10340,11 @@ mod tests {
         assert_eq!(tasks[0]["prompt"], "Rassembler les informations");
         assert_eq!(tasks[1]["title"], "Rédiger la légende");
         assert_eq!(tasks[1]["dependsOn"], json!([0]));
+        let with_agent = parse_goal_plan(
+            r#"{"tasks":[{"title":"Rechercher","agent":"Chercheur"},{"title":"Rédiger","agentId":"prof_2"}]}"#,
+        );
+        assert_eq!(with_agent[0]["agent"], "Chercheur");
+        assert_eq!(with_agent[1]["agent"], "prof_2");
         assert!(parse_goal_plan("Je ne peux pas produire de JSON.").is_empty());
         assert!(parse_goal_plan("{\"tasks\":[]}").is_empty());
     }
@@ -10102,6 +10367,40 @@ mod tests {
             json!({"id": "t2", "title": "Rédiger", "dependsOn": ["t1"], "status": "todo"}),
         ];
         assert!(!goal_task_is_ready(&waiting[1], &waiting));
+    }
+
+    #[test]
+    fn parallel_goal_scheduler_selects_independent_ready_tasks() {
+        let tasks = vec![
+            json!({"id": "a", "status": "todo", "dependsOn": []}),
+            json!({"id": "b", "status": "todo", "dependsOn": []}),
+            json!({"id": "c", "status": "todo", "dependsOn": ["a"]}),
+            json!({"id": "d", "status": "running", "dependsOn": []}),
+        ];
+        // 1 tâche en cours sur 2 slots → un seul lancement ; c dépend de a encore à faire.
+        let picked: Vec<&str> = select_ready_goal_tasks(&tasks, 2)
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert_eq!(picked, vec!["a"]);
+        let picked: Vec<&str> = select_ready_goal_tasks(&tasks, 3)
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert_eq!(picked, vec!["a", "b"]);
+        // Une fois a terminée, c devient prête en parallèle de b.
+        let mut done = tasks.clone();
+        done[0]["status"] = json!("done");
+        done[3]["status"] = json!("done");
+        let picked: Vec<&str> = select_ready_goal_tasks(&done, 2)
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert_eq!(picked, vec!["b", "c"]);
+        // Un échec bloque l'enchaînement automatique.
+        let mut failed = done.clone();
+        failed[1]["status"] = json!("failed");
+        assert!(select_ready_goal_tasks(&failed, 2).is_empty());
     }
 
     #[test]

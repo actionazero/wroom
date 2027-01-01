@@ -28,6 +28,7 @@ export interface MockOptions {
   goals?: Record<string, unknown>[];
   sentinelCapabilities?: Record<string, unknown>[];
   skills?: Record<string, unknown>[];
+  agentProfiles?: Record<string, unknown>[];
 }
 
 const SETTINGS = {
@@ -241,6 +242,7 @@ function buildOptions(opts: MockOptions) {
     ideas: opts.ideas ?? [],
     goals: opts.goals ?? [],
     sentinelCaps: opts.sentinelCapabilities ?? [],
+    agentProfiles: opts.agentProfiles ?? [],
     jobs: [] as Record<string, unknown>[],
     tools: [
       { name: "web_fetch", description: "Lire une page web", policy: "allow" },
@@ -621,9 +623,9 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           if (!goal) return fail("Objectif introuvable.");
           const ids = [0, 1, 2].map(() => `gt_e2e_${seq++}`);
           goal.tasks = [
-            { id: ids[0], goalId: goal.id, title: "Rechercher les visuels existants", prompt: "Lister les visuels Aube dans la Bibliothèque", dependsOn: [], status: "todo", runId: null, sessionId: null, result: null, error: null, position: 0, createdAt: Date.now(), updatedAt: Date.now() },
-            { id: ids[1], goalId: goal.id, title: "Générer le packshot Aube", prompt: "Créer un packshot doré et le retoucher au format Instagram", dependsOn: [ids[0]], status: "todo", runId: null, sessionId: null, result: null, error: null, position: 1, createdAt: Date.now(), updatedAt: Date.now() },
-            { id: ids[2], goalId: goal.id, title: "Préparer la publication", prompt: "Rédiger la légende et demander accord avant publication", dependsOn: [ids[1]], status: "todo", runId: null, sessionId: null, result: null, error: null, position: 2, createdAt: Date.now(), updatedAt: Date.now() },
+            { id: ids[0], goalId: goal.id, title: "Rechercher les visuels existants", prompt: "Lister les visuels Aube dans la Bibliothèque", dependsOn: [], status: "todo", agentId: null, runId: null, sessionId: null, result: null, error: null, position: 0, createdAt: Date.now(), updatedAt: Date.now() },
+            { id: ids[1], goalId: goal.id, title: "Générer le packshot Aube", prompt: "Créer un packshot doré et le retoucher au format Instagram", dependsOn: [ids[0]], status: "todo", agentId: null, runId: null, sessionId: null, result: null, error: null, position: 1, createdAt: Date.now(), updatedAt: Date.now() },
+            { id: ids[2], goalId: goal.id, title: "Préparer la publication", prompt: "Rédiger la légende et demander accord avant publication", dependsOn: [ids[1]], status: "todo", agentId: null, runId: null, sessionId: null, result: null, error: null, position: 2, createdAt: Date.now(), updatedAt: Date.now() },
           ];
           goal.progress = 0;
           emit("goal.task", { goalId: goal.id, action: "planned" });
@@ -638,6 +640,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           goal.tasks = raw.map((t, i) => ({
             id: ids[i], goalId: goal.id, title: String(t.title ?? ""), prompt: String(t.prompt || t.title || ""),
             dependsOn: (t.dependsOn ?? []).map((n: Any) => ids[Number(n)]).filter(Boolean),
+            agentId: t.agentId ?? null,
             status: "todo", runId: null, sessionId: null, result: null, error: null, position: i, createdAt: Date.now(), updatedAt: Date.now(),
           }));
           goal.progress = 0;
@@ -926,6 +929,45 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         case "mcpServer.toggle":
         case "mcpServer.refresh":
           return ok({});
+        case "agentProfile.list":
+          return ok({ items: clone(state.agentProfiles) });
+        case "agentProfile.get": {
+          const profile = (state.agentProfiles as Any[]).find((p) => p.id === inp.id);
+          return profile ? ok({ profile: clone(profile) }) : fail("Profil d'agent introuvable.");
+        }
+        case "agentProfile.save": {
+          const now = Date.now();
+          let profile = inp.id ? (state.agentProfiles as Any[]).find((p) => p.id === inp.id) : null;
+          if ((state.agentProfiles as Any[]).some((p) => p.name === inp.name && p.id !== inp.id)) return fail("Un profil d'agent porte déjà ce nom.");
+          if (!profile) {
+            profile = { id: `prof_e2e_${seq++}`, createdAt: now };
+            state.agentProfiles.push(profile);
+          }
+          Object.assign(profile, {
+            name: inp.name, role: inp.role ?? "", instructions: inp.instructions ?? "",
+            providerId: inp.providerId ?? null, model: inp.model ?? null,
+            tools: Array.isArray(inp.tools) ? [...inp.tools] : [], maxSteps: Number(inp.maxSteps ?? 12),
+            color: String(inp.color ?? "#7c6cff"), enabled: inp.enabled !== false, updatedAt: now,
+          });
+          emit("agentProfile", { action: "saved", profile: clone(profile) });
+          return ok({ id: profile.id, profile: clone(profile), items: clone(state.agentProfiles) });
+        }
+        case "agentProfile.toggle": {
+          const profile = (state.agentProfiles as Any[]).find((p) => p.id === inp.id);
+          if (!profile) return fail("Profil d'agent introuvable.");
+          profile.enabled = !!inp.enabled;
+          profile.updatedAt = Date.now();
+          emit("agentProfile", { action: "toggled", profile: clone(profile) });
+          return ok({ id: profile.id, enabled: profile.enabled, profile: clone(profile) });
+        }
+        case "agentProfile.delete": {
+          state.agentProfiles = (state.agentProfiles as Any[]).filter((p) => p.id !== inp.id);
+          for (const g of state.goals as Any[]) {
+            for (const t of g.tasks ?? []) if (t.agentId === inp.id) t.agentId = null;
+          }
+          emit("agentProfile", { action: "deleted", id: inp.id });
+          return ok({ deleted: true });
+        }
         case "skill.list":
           return ok({ items: clone(state.skills) });
         case "skill.get": {
@@ -1340,8 +1382,10 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           }
           const enrich = (r: Any) => {
             const ses = sessionOf(r.sessionId);
+            const prof = (state.agentProfiles as Any[]).find((p) => p.id === r.agentId);
             return {
               ...r, sessionTitle: ses?.title ?? null, project: ses?.project ?? "", tags: ses?.tags ?? "", sessionKind: ses?.kind ?? "main",
+              agentName: prof?.name ?? null, agentColor: prof?.color ?? null,
               costUsd: r.costUsd ?? 0.0021, stepsPreview: Array.isArray(r.stepsPreview) ? r.stepsPreview : [], lastTool: r.lastTool ?? "generate_image", lastStatus: r.lastStatus ?? "ok",
             };
           };

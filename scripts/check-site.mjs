@@ -168,13 +168,13 @@ function checkLink(href, file, relFile, line) {
 // Vérifications de cohérence documentaire
 const frDocs = pages.get(join(docsDir, "documentation", "index.html"));
 const enDocs = pages.get(join(docsDir, "en", "documentation", "index.html"));
-const frRequired = ["installation", "fournisseurs", "studio", "studio-mission", "studio-objectifs", "studio-competences", "bibliotheque", "connecteurs-meta", "memoire", "sante-performance", "mises-a-jour", "depannage", "faq"];
-const enRequired = ["installation", "providers", "studio", "studio-mission", "studio-goals", "studio-skills", "library", "meta-connectors", "memory", "health-performance", "updates", "troubleshooting", "faq"];
+const frRequired = ["installation", "fournisseurs", "studio", "studio-mission", "studio-objectifs", "studio-competences", "studio-equipe", "bibliotheque", "connecteurs-meta", "memoire", "sante-performance", "mises-a-jour", "depannage", "faq"];
+const enRequired = ["installation", "providers", "studio", "studio-mission", "studio-goals", "studio-skills", "studio-team", "library", "meta-connectors", "memory", "health-performance", "updates", "troubleshooting", "faq"];
 for (const id of frRequired) if (frDocs && !frDocs.ids.has(id)) errors.push(`docs/documentation/index.html : section requise manquante #${id}`);
 for (const id of enRequired) if (enDocs && !enDocs.ids.has(id)) errors.push(`docs/en/documentation/index.html : section requise manquante #${id}`);
 
 // Vérifie les fichiers de thème et captures référencées
-for (const shot of ["studio", "library", "agent", "mission", "goals", "skills", "connectors", "publish", "diagnostics", "providers", "memory", "automations"]) {
+for (const shot of ["studio", "library", "agent", "mission", "goals", "skills", "team", "connectors", "publish", "diagnostics", "providers", "memory", "automations"]) {
   const p = join(docsDir, "assets", "screens", `${shot}.webp`);
   if (!existsSync(p)) errors.push(`Capture manquante : docs/assets/screens/${shot}.webp`);
 }

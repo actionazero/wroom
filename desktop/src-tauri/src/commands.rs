@@ -35,6 +35,7 @@ async fn dispatch_inner(
         return crate::update::handle_command(app.clone(), state, command, &input).await;
     }
     if command.starts_with("agent.")
+        || command.starts_with("agentProfile.")
         || command.starts_with("goal.")
         || command.starts_with("sentinel.")
         || command.starts_with("workflow.")
