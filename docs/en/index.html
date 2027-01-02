@@ -40,7 +40,7 @@
         "name": "Wroom",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Linux",
-        "softwareVersion": "0.55.0",
+        "softwareVersion": "0.56.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://actionazero.github.io/wroom/en/",
         "downloadUrl": "https://github.com/actionazero/wroom/releases",
@@ -94,7 +94,7 @@
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Wroom — home">
         <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.55.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.56.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-link" href="#features">Features</a>
@@ -259,6 +259,15 @@
             </div>
           </article>
 
+          <article class="feature-card span-12 reveal" style="--d: 40ms">
+            <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg></span>
+            <h3>Wroom Toon Studio — an identity of our own</h3>
+            <p>Since 0.56, Wroom speaks toon: the <strong>Wroomy</strong> studio-van mascot, new logo and app icons, eight expressive avatars (Researcher, Writer, Creative, Analyst, Developer, Explorer, Organizer) and a complete <strong>Atelier papier</strong> / <strong>Garage nocturne</strong> theme — rounded ink-outlined cards, satin buttons and a cream, indigo, violet, coral, mustard and mint palette.</p>
+            <div class="chips">
+              <span class="chip">Wroomy mascot</span><span class="chip">8 toon avatars</span><span class="chip">Atelier papier</span><span class="chip">Garage nocturne</span><span class="chip">Accessible contrast</span>
+            </div>
+          </article>
+
           <article class="feature-card span-6 reveal">
             <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
             <h3>Local-first &amp; security</h3>
@@ -327,12 +336,15 @@
             <button class="tour-tab" type="button" role="tab" id="tab-vault" aria-controls="panel-vault" aria-selected="false" tabindex="-1">
               <span class="tour-tab-num">12</span><span><strong>Vault</strong><span>Encrypted secrets &amp; passphrase</span></span>
             </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-toon" aria-controls="panel-toon" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">13</span><span><strong>Toon Studio</strong><span>Light &amp; dark theme, Wroomy mascot</span></span>
+            </button>
           </div>
 
           <div class="tour-view">
             <div class="tour-panel is-active" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Studio with Auto mode selected, an Aube campaign prompt and image generation results in the timeline." data-caption="Wroom Studio — Auto mode, prompt composer and generation timeline.">
               </figure>
               <div class="tour-caption">
@@ -351,7 +363,7 @@
 
             <div class="tour-panel" id="panel-library" role="tabpanel" aria-labelledby="tab-library" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Library</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Library</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Library with fifteen creations in a grid, filters by type, collections, tags, favourites, sorting and saved views." data-caption="Wroom Library — fifteen creations, filters, collections, tags and saved views.">
               </figure>
               <div class="tour-caption">
@@ -370,7 +382,7 @@
 
             <div class="tour-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/agent.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Agent mode: checked plan, Meta Ads and Facebook Page tool calls, written answer and conversation sessions." data-caption="Wroom Agent — plan, tool calls, answer and session management.">
               </figure>
               <div class="tour-caption">
@@ -389,7 +401,7 @@
 
             <div class="tour-panel" id="panel-mission" role="tabpanel" aria-labelledby="tab-mission" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/mission.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Mission Control: active Aube campaign mission with checked plan, latest tool calls, Inbox with an Instagram publishing approval, a suggestion and a result." data-caption="Wroom Mission Control — live mission, plan, tool calls and actionable Inbox.">
               </figure>
               <div class="tour-caption">
@@ -408,7 +420,7 @@
 
             <div class="tour-panel" id="panel-connectors" role="tabpanel" aria-labelledby="tab-connectors" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connectors</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connectors</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors screen with Instagram, Facebook Page, Meta Ads, WhatsApp Business, Calendar and GitHub configured and tested." data-caption="Wroom Connectors — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendar and GitHub.">
               </figure>
               <div class="tour-caption">
@@ -427,7 +439,7 @@
 
             <div class="tour-panel" id="panel-publishing" role="tabpanel" aria-labelledby="tab-publishing" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publish media</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publish media</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom publish dialog: edited Instagram caption with counter, temporary public URL and Instagram or Facebook Page choice." data-caption="Publishing from the Library — Instagram caption, temporary public URL and network choice.">
               </figure>
               <div class="tour-caption">
@@ -446,7 +458,7 @@
 
             <div class="tour-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Diagnostics screen with a 98 out of 100 health score, nine OK checks, performance metrics, storage breakdown and latest benchmark." data-caption="Wroom Diagnostics — 98/100 health, nine checks, metrics and benchmark.">
               </figure>
               <div class="tour-caption">
@@ -465,7 +477,7 @@
 
             <div class="tour-panel" id="panel-goals" role="tabpanel" aria-labelledby="tab-goals" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Orchestrated goals</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Orchestrated goals</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/goals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Goals screen: Aube campaign and perfume market watch goals broken into tasks with dependencies, automatic orchestration enabled and bounded Sentinel capabilities (Instagram publishing, image generation)." data-caption="Wroom Goals — DAG plan, automatic orchestration and Sentinel capabilities.">
               </figure>
               <div class="tour-caption">
@@ -484,7 +496,7 @@
 
             <div class="tour-panel" id="panel-skills" role="tabpanel" aria-labelledby="tab-skills" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Learned skills</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Learned skills</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/skills.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors › Tools &amp; skills screen: automatic procedure learning enabled, learned skills with Auto or Learned source, version, success rate, toggle and instruction details." data-caption="Wroom Skills — learned procedures, versions, statistics and automatic learning.">
               </figure>
               <div class="tour-caption">
@@ -503,7 +515,7 @@
 
             <div class="tour-panel" id="panel-team" role="tabpanel" aria-labelledby="tab-team" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent team</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent team</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/team.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Goals screen: team of specialised agent profiles (Researcher, Creative, Writer, Analyst) with roles, instructions, model, allowed tool count and toggle." data-caption="Wroom agent team — specialist profiles, dedicated tools and toggle.">
               </figure>
               <div class="tour-caption">
@@ -522,7 +534,7 @@
 
             <div class="tour-panel" id="panel-evaluations" role="tabpanel" aria-labelledby="tab-evaluations" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Evaluations &amp; replay</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Evaluations &amp; replay</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/evals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Activity › Evaluations screen: three test scenarios with expected and forbidden tools, pass rate, cost and duration KPIs, passed and failed results with detailed checks and Replay buttons." data-caption="Wroom Evaluations — scenarios, KPIs, per-check verification and run replay.">
               </figure>
               <div class="tour-caption">
@@ -541,7 +553,7 @@
 
             <div class="tour-panel" id="panel-vault" role="tabpanel" aria-labelledby="tab-vault" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connections vault</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connections vault</span><span class="shot-tag">Real screenshot · v0.56.0</span></div>
                 <img data-zoom src="../assets/screens/vault.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors › Vault screen: passphrase protection, encrypted export and import, list of connection secrets (WhatsApp, Telegram, GitHub, MCP, provider) with metadata, Update and Delete buttons." data-caption="Wroom connections vault — AES-256-GCM encryption, Argon2id passphrase, secret rotation and revocation.">
               </figure>
               <div class="tour-caption">
@@ -554,6 +566,25 @@
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Per-secret AES-256-GCM encryption, master key protected with Argon2id</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Passphrase mode: manual and automatic lock, explicit unlock</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Encrypted export/import, verifiable integrity, scope-limited worker access</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-toon" role="tabpanel" aria-labelledby="tab-toon" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Wroom Toon Studio (light &amp; dark)</span><span class="shot-tag">Concept board · v0.56.0</span></div>
+                <img data-zoom src="../assets/screens/toon-ui.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Wroom Toon Studio theme preview: Studio screen in the light Atelier papier theme and dark Garage nocturne theme, Wroomy mascot, toon avatars, rounded ink-outlined cards and offset shadows." data-caption="Wroom Toon Studio — light Atelier papier and dark Garage nocturne themes.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>A warm toon identity that is truly Wroom</h3>
+                  <p>The Wroomy mascot, toon avatars and Atelier créatif palette dress the whole application: dotted-paper light theme and night-garage dark theme, ink-outlined cards, satin buttons and sticker pills.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Wroomy mascot, logo and app icons</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>8 toon avatars for accounts, employees and profiles</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Complete light/dark theme with accessible contrast and motion</li>
                 </ul>
               </div>
             </div>
@@ -772,6 +803,12 @@
               <summary>Can I publish directly to Instagram and Facebook?</summary>
               <div class="faq-body">
                 <p>Yes, from the Library with <strong>Meta connectors</strong>: Instagram (Business or Creator account, photo or Reels), Facebook Page (photo or video uploaded directly in multipart) and Meta Ads for performance insights. For Instagram, Wroom serves the media through a temporary public URL (1 h) using the local API and the <code>cloudflared</code> tunnel.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>What is Wroom’s new design?</summary>
+              <div class="faq-body">
+                <p>0.56 introduces <strong>Wroom Toon Studio</strong>: the <strong>Wroomy</strong> studio-van mascot (logo, icons and expressive agent), eight consistent toon avatars for accounts, employees and profiles, and a complete light “Atelier papier” / dark “Garage nocturne” theme with rounded ink-outlined cards, offset shadows and a cream, indigo, violet, coral, mustard and mint palette. Contrast, high-contrast mode and reduced motion remain supported.</p>
               </div>
             </details>
             <details class="faq-item">

@@ -7,10 +7,10 @@ import { HelpButton } from "./HelpButton";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "quiet";
 const VARIANT: Record<Variant, string> = {
-  primary: "bg-ink text-on-ink shadow-[0_8px_22px_-12px_rgb(0_0_0/0.55)] hover:bg-ink/90 active:bg-ink/80",
-  secondary: "glass-card text-ink hover:bg-surface",
+  primary: "bg-accent text-on-accent hover:bg-accent/90 active:bg-accent/80",
+  secondary: "bg-surface text-ink hover:bg-surface/90",
   ghost: "text-ink hover:bg-ink/5 active:bg-ink/10",
-  danger: "bg-danger text-on-ink hover:bg-danger/90",
+  danger: "bg-danger text-white hover:bg-danger/90",
   quiet: "text-ink-2 hover:text-ink hover:bg-ink/5",
 };
 
@@ -32,6 +32,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         "inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-full font-medium transition-[background,color,box-shadow,transform] duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-45",
         size === "sm" ? "h-8 px-3 text-sm" : size === "lg" ? "h-12 px-6 text-md" : "h-10 px-4 text-base",
         VARIANT[variant],
+        variant !== "ghost" && variant !== "quiet" && "toon-button",
         className,
       )}
       {...rest}
@@ -58,6 +59,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
         "inline-flex shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40",
         size === "sm" ? "size-8" : size === "lg" ? "size-12" : "size-10",
         VARIANT[variant],
+        variant !== "ghost" && variant !== "quiet" && "toon-button",
         className,
       )}
       {...rest}
@@ -69,7 +71,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
 
 export function Pill({ tone, children, className, icon }: { tone: StatusTone; children: ReactNode; className?: string; icon?: ReactNode }) {
   return (
-    <span className={cx("inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium", TONE_CLASS[tone].pill, className)}>
+    <span className={cx("toon-pill inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-semibold", TONE_CLASS[tone].pill, className)}>
       {icon ?? <span className={cx("size-1.5 rounded-full", TONE_CLASS[tone].dot)} aria-hidden />}
       {children}
     </span>
@@ -89,9 +91,9 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={cx("relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40", checked ? "bg-ink" : "bg-ink/15")}
+      className={cx("toon-pill relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 disabled:opacity-40", checked ? "bg-accent" : "bg-ink/15")}
     >
-      <span className={cx("inline-block size-5 rounded-full bg-surface shadow transition-transform duration-150", checked ? "translate-x-5.5" : "translate-x-0.5")} />
+      <span className={cx("inline-block size-[18px] rounded-full bg-white shadow-sm transition-transform duration-150", checked ? "translate-x-[22px]" : "translate-x-[2px]")} />
     </button>
   );
 }
@@ -111,7 +113,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, s
     e.currentTarget.querySelector<HTMLElement>(`[data-value="${CSS.escape(next.value)}"]`)?.focus();
   };
   return (
-    <div role="radiogroup" aria-label={label} onKeyDown={onKeyDown} className={cx("inline-flex items-center rounded-full bg-ink/5 p-1", size === "sm" ? "h-9" : "h-10")}>
+    <div role="radiogroup" aria-label={label} onKeyDown={onKeyDown} className={cx("inline-flex items-center rounded-full border-2 border-line-strong bg-surface/70 p-1", size === "sm" ? "h-9" : "h-10")}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -129,7 +131,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, s
           className={cx(
             "inline-flex h-full items-center gap-1.5 whitespace-nowrap rounded-full text-sm font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40",
             dense ? "px-2" : "px-3",
-            value === o.value ? "bg-surface text-ink shadow-sm" : "text-ink-2 hover:text-ink",
+            value === o.value ? "bg-accent font-semibold text-on-accent shadow-[2px_2px_0_var(--toon-shadow)]" : "text-ink-2 hover:text-ink",
           )}
         >
           {o.icon}

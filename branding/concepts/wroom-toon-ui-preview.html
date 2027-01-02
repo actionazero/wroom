@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Wroom Toon Studio — Aperçu UI clair / sombre</title>
+<style>
+@font-face{font-family:"Be Vietnam Pro";font-weight:400;src:url("../../desktop/node_modules/@fontsource/be-vietnam-pro/files/be-vietnam-pro-latin-400-normal.woff2") format("woff2")}
+@font-face{font-family:"Be Vietnam Pro";font-weight:500;src:url("../../desktop/node_modules/@fontsource/be-vietnam-pro/files/be-vietnam-pro-latin-500-normal.woff2") format("woff2")}
+@font-face{font-family:"Be Vietnam Pro";font-weight:600;src:url("../../desktop/node_modules/@fontsource/be-vietnam-pro/files/be-vietnam-pro-latin-600-normal.woff2") format("woff2")}
+@font-face{font-family:"Be Vietnam Pro";font-weight:700;src:url("../../desktop/node_modules/@fontsource/be-vietnam-pro/files/be-vietnam-pro-latin-700-normal.woff2") format("woff2")}
+@font-face{font-family:"Be Vietnam Pro";font-weight:800;src:url("../../desktop/node_modules/@fontsource/be-vietnam-pro/files/be-vietnam-pro-latin-800-normal.woff2") format("woff2")}
+:root{--ink:#1B1630;--cream:#F8F3E8;--violet:#6C5CE7}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1920px;height:1080px;overflow:hidden}
+body{font-family:"Be Vietnam Pro",sans-serif;color:var(--ink);background:var(--cream);position:relative}
+body:before{content:"";position:absolute;inset:0;background-image:radial-gradient(rgba(27,22,48,.12) 1.5px,transparent 1.6px);background-size:22px 22px;opacity:.5}
+body:after{content:"";position:absolute;right:-160px;top:-180px;width:620px;height:620px;border-radius:50%;background:radial-gradient(circle,rgba(155,140,255,.32),rgba(155,140,255,0) 68%);pointer-events:none}
+.page{position:relative;z-index:1;padding:26px 36px 18px;display:flex;flex-direction:column;gap:12px;height:100%}
+header{display:flex;align-items:center;justify-content:space-between;gap:20px;height:64px;flex-shrink:0}
+.kicker{display:inline-flex;align-items:center;gap:8px;background:var(--ink);color:var(--cream);border-radius:999px;padding:4px 11px;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.kicker i{width:7px;height:7px;border-radius:50%;background:#2EC4B6;display:block}
+h1{font-size:29px;font-weight:800;letter-spacing:-.04em;line-height:1.05;margin-top:5px}
+h1 span{color:var(--violet)}
+header p{font-size:12.5px;color:#4A4363;margin-top:2px}
+.stamp{border:2px solid var(--ink);background:#FFFBF2;box-shadow:3px 3px 0 var(--ink);border-radius:14px;padding:7px 13px;text-align:right;font-size:11px;font-weight:600;line-height:1.3;transform:rotate(1deg);white-space:nowrap}
+.stamp b{display:block;font-size:13px;font-weight:800}
+.wins{display:grid;grid-template-columns:1fr 1fr;gap:20px;flex:1;min-height:0}
+.win{height:100%}
+footer{display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:#5C5573;font-weight:500;padding:0 4px;flex-shrink:0}
+footer b{color:var(--ink)}
+
+/* App window */
+.app{border:2px solid var(--border);border-radius:28px;box-shadow:7px 7px 0 var(--shadow);background:var(--bg);color:var(--text);overflow:hidden;display:flex;height:100%;position:relative}
+.app.light{--bg:#F8F3E8;--side:#FFFBF2;--surface:#FFFBF2;--text:#1B1630;--muted:#5F5875;--border:#1B1630;--line:rgba(27,22,48,.14);--shadow:#1B1630;--violet:#6C5CE7;--violet-soft:#E9E2FF;--violet-ink:#4B3DD0;--coral:#FF7A59;--coral-soft:#FFE0D6;--mint:#2EC4B6;--mint-soft:#D5F4EF;--mustard:#FFC857;--mustard-soft:#FFF0C4;--card:rgb(255 251 242 / .9);--chip:rgba(27,22,48,.06);--dot:rgba(27,22,48,.09);--bubble:#FFF6E1}
+.app.dark{--bg:#0F0E18;--side:#151322;--surface:#1B1930;--text:#F7F3FF;--muted:#B9B1D6;--border:#6F63D9;--line:rgba(255,255,255,.13);--shadow:#05040A;--violet:#8F86FF;--violet-soft:rgba(143,134,255,.2);--violet-ink:#D6D0FF;--coral:#FF8D70;--coral-soft:rgba(255,141,112,.18);--mint:#4FD8C9;--mint-soft:rgba(79,216,201,.16);--mustard:#FFD166;--mustard-soft:rgba(255,209,102,.16);--card:rgba(27,25,48,.88);--chip:rgba(255,255,255,.08);--dot:rgba(255,255,255,.06);--bubble:#262244}
+.app.dark:after{content:"";position:absolute;right:-140px;top:-170px;width:520px;height:520px;border-radius:50%;background:radial-gradient(circle,rgba(143,134,255,.25),rgba(143,134,255,0) 68%);pointer-events:none}
+.side{width:166px;flex-shrink:0;background:var(--side);border-right:2px solid var(--border);padding:14px 11px 12px;display:flex;flex-direction:column;gap:12px;position:relative;z-index:2}
+.brand{display:flex;align-items:center;gap:8px;padding:0 4px}
+.brand .ic{width:34px;height:34px;flex-shrink:0}
+.brand .ic svg{width:34px;height:34px;display:block}
+.brand b{font-size:21px;font-weight:800;letter-spacing:-.05em}
+.brand small{display:block;font-size:7.5px;font-weight:700;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);margin-top:-2px}
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav a{display:flex;align-items:center;gap:8px;text-decoration:none;color:var(--muted);font-size:11.5px;font-weight:600;padding:7px 9px;border-radius:11px}
+.nav a svg{width:14px;height:14px;flex-shrink:0}
+.nav a.active{background:var(--violet);color:#fff;font-weight:700;border:2px solid var(--border);box-shadow:2px 2px 0 var(--shadow);padding:5px 7px}
+.side-foot{margin-top:auto;border:2px solid var(--border);border-radius:15px;background:var(--card);padding:7px 8px;display:flex;align-items:center;gap:7px;box-shadow:2px 2px 0 var(--shadow)}
+.side-foot .mini{width:32px;height:32px;border-radius:10px;background:var(--violet-soft);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0}
+.side-foot .mini svg{width:38px;height:38px;margin-top:4px}
+.side-foot b{font-size:10.5px;display:block;line-height:1.1}
+.side-foot span{font-size:8.5px;color:var(--muted);display:flex;align-items:center;gap:3px;margin-top:2px}
+.side-foot span i{width:6px;height:6px;border-radius:50%;background:var(--mint);display:block}
+.main{flex:1;min-width:0;padding:14px 16px 12px;display:flex;flex-direction:column;gap:10px;position:relative;z-index:1;background-image:radial-gradient(var(--dot) 1.3px,transparent 1.4px);background-size:18px 18px}
+.main-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.overline{font-size:9px;font-weight:800;letter-spacing:.11em;text-transform:uppercase;color:var(--violet)}
+.main-head h2{font-size:22px;font-weight:800;letter-spacing:-.03em;line-height:1.08;margin-top:1px}
+.theme-pill{display:inline-flex;align-items:center;gap:5px;font-size:9px;font-weight:700;border:2px solid var(--border);border-radius:999px;padding:4px 9px;background:var(--card);box-shadow:2px 2px 0 var(--shadow);white-space:nowrap}
+.theme-pill i{width:7px;height:7px;border-radius:50%;background:var(--mustard)}
+.app.dark .theme-pill i{background:var(--violet)}
+.composer{border:2px solid var(--border);border-radius:19px;background:var(--card);box-shadow:3px 3px 0 var(--shadow);padding:10px 11px 9px;display:flex;flex-direction:column;gap:8px}
+.composer .prompt{font-size:12.5px;font-weight:600;line-height:1.35;color:var(--text)}
+.composer .prompt span{color:var(--muted);font-weight:500}
+.composer-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.modes{display:flex;gap:4px;flex-wrap:wrap}
+.modes span{font-size:8.5px;font-weight:700;padding:4px 8px;border-radius:999px;background:var(--chip);color:var(--muted);border:1.5px solid transparent}
+.modes span.on{background:var(--violet-soft);color:var(--violet-ink);border-color:var(--border)}
+.send{width:28px;height:28px;border-radius:50%;background:var(--violet);color:#fff;display:flex;align-items:center;justify-content:center;border:2px solid var(--border);box-shadow:2px 2px 0 var(--shadow);flex-shrink:0}
+.send svg{width:13px;height:13px}
+.cols{display:grid;grid-template-columns:1.18fr 1fr;gap:10px;flex:1;min-height:0}
+.panel{border:2px solid var(--border);border-radius:18px;background:var(--card);box-shadow:3px 3px 0 var(--shadow);padding:10px 11px;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:hidden}
+.panel-title{display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:800;letter-spacing:.02em}
+.panel-title span{font-size:8px;font-weight:600;color:var(--muted);letter-spacing:0}
+.media{display:grid;grid-template-columns:1fr 1fr;gap:8px;height:346px;flex-shrink:0}
+.media-card{border:1.8px solid var(--border);border-radius:14px;overflow:hidden;background:var(--surface);display:flex;flex-direction:column;min-height:0}
+.media-art{flex:1;min-height:0;position:relative;overflow:hidden;min-height:220px}
+.art-aube{background:radial-gradient(circle at 72% 24%,#FFE7A8 0 12%,rgba(255,231,168,0) 13%),linear-gradient(155deg,#F7D9A7 0%,#E9A86B 55%,#B8603E 100%)}
+.art-aube:before{content:"";position:absolute;left:50%;top:48%;width:56px;height:90px;transform:translate(-50%,-50%);border-radius:14px 14px 22px 22px;background:linear-gradient(120deg,#FFE3A6,#F0A94B 55%,#B65D28);box-shadow:inset -8px -6px 0 rgba(90,38,10,.18),0 14px 18px rgba(90,38,10,.25);border:2px solid rgba(27,22,48,.35)}
+.art-aube:after{content:"";position:absolute;left:50%;top:calc(48% - 58px);width:26px;height:20px;transform:translateX(-50%);border-radius:6px 6px 3px 3px;background:#2C2547;border:2px solid rgba(27,22,48,.4)}
+.art-soleil{background:radial-gradient(circle at 30% 32%,#FFF3C4 0 14%,rgba(255,243,196,0) 15%),linear-gradient(160deg,#FFD7A8 0%,#FF9E7A 48%,#7B5AE6 100%)}
+.art-soleil:before{content:"";position:absolute;left:-10%;right:-10%;bottom:-24%;height:62%;border-radius:50% 50% 0 0;background:linear-gradient(180deg,#3B2C67,#1D1736);transform:rotate(-7deg)}
+.art-soleil:after{content:"";position:absolute;left:16%;top:16%;width:40px;height:40px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#FFFDF2,#FFC857 70%);border:2px solid rgba(27,22,48,.4)}
+.media-meta{padding:6px 7px;display:flex;align-items:center;justify-content:space-between;gap:4px;background:var(--surface)}
+.media-meta b{font-size:9px;font-weight:700;line-height:1.1}
+.media-meta span{font-size:7.5px;color:var(--muted)}
+.media-meta em{font-style:normal;font-size:7px;font-weight:700;padding:2px 5px;border-radius:999px;background:var(--coral-soft);color:var(--text);white-space:nowrap}
+.mission{display:flex;flex-direction:column;gap:7px}
+.hero-mini{display:flex;align-items:center;gap:6px}
+.hero-mini .v{width:62px;height:58px;flex-shrink:0}
+.hero-mini .v svg{width:100%;height:100%}
+.bubble{flex:1;background:var(--bubble);border:1.8px solid var(--border);border-radius:12px 12px 12px 4px;padding:6px 8px;font-size:8.8px;font-weight:600;line-height:1.35;box-shadow:2px 2px 0 var(--shadow)}
+.activity{display:flex;flex-direction:column;gap:6px;flex-shrink:0}
+.act{display:flex;align-items:center;gap:7px;border:1.5px solid var(--line);border-radius:11px;padding:4px 6px;background:var(--surface)}
+.act .av{width:27px;height:27px;border-radius:9px;display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;border:1.5px solid var(--border)}
+.act .av svg{width:34px;height:34px;margin-top:3px}
+.act .txt{min-width:0;flex:1}
+.act b{display:block;font-size:8.5px;font-weight:700;line-height:1.15}
+.act span{display:block;font-size:7.3px;color:var(--muted);line-height:1.2}
+.act .st{width:7px;height:7px;border-radius:50%;background:var(--mint);flex-shrink:0}
+.act .st.wait{background:var(--mustard)}
+.goal{border:2px solid var(--border);border-radius:16px;background:var(--card);box-shadow:3px 3px 0 var(--shadow);padding:8px 10px;display:flex;align-items:center;gap:10px;flex-shrink:0}
+.prompts{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.prompt-row{display:flex;align-items:center;gap:7px;border:1.5px solid var(--line);border-radius:11px;padding:6px 8px;background:var(--surface)}
+.prompt-row i{width:20px;height:20px;border-radius:7px;background:var(--violet-soft);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-style:normal;color:var(--violet-ink);font-size:9px;font-weight:800}
+.prompt-row b{font-size:8.6px;font-weight:700;display:block;line-height:1.2}
+.prompt-row span{font-size:7.4px;color:var(--muted);display:block;line-height:1.2}
+.prompt-row em{margin-left:auto;font-style:normal;font-size:7px;font-weight:700;color:var(--muted);white-space:nowrap}
+.sub-title{font-size:8.5px;font-weight:800;display:flex;justify-content:space-between;align-items:center;margin-top:2px}
+.sub-title span{font-size:7.5px;color:var(--muted);font-weight:600}
+.approval{border:1.8px solid var(--border);border-radius:13px;background:var(--mustard-soft);padding:7px 8px;display:flex;flex-direction:column;gap:5px;box-shadow:2px 2px 0 var(--shadow)}
+.approval .ah{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.approval b{font-size:8.6px;font-weight:800}
+.approval small{font-size:7.4px;color:var(--muted);display:block;margin-top:1px}
+.approval .btns{display:flex;gap:5px}
+.approval .btns span{font-size:7.5px;font-weight:700;border:1.6px solid var(--border);border-radius:999px;padding:3px 8px;background:var(--surface)}
+.approval .btns span.ok{background:var(--violet);color:#fff}
+.suggestion{border:1.6px dashed var(--border);border-radius:13px;padding:7px 8px;background:var(--violet-soft);display:flex;gap:7px;align-items:center}
+.suggestion .sp{width:24px;height:24px;border-radius:8px;background:var(--surface);border:1.6px solid var(--border);display:flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--violet-ink);font-size:11px;font-weight:800}
+.suggestion b{display:block;font-size:8.4px;font-weight:800;line-height:1.2}
+.suggestion span{display:block;font-size:7.4px;color:var(--muted);line-height:1.2;margin-top:1px}
+.goal .txt{min-width:0;flex:1}
+.goal b{font-size:9.5px;font-weight:800;display:block}
+.goal small{font-size:8px;color:var(--muted);display:block;margin-top:1px}
+.bar{height:7px;border-radius:999px;background:var(--chip);border:1.5px solid var(--line);margin-top:4px;overflow:hidden}
+.bar i{display:block;height:100%;width:68%;border-radius:999px;background:linear-gradient(90deg,var(--violet),var(--coral))}
+.goal .crew{display:flex;flex-shrink:0}
+.goal .crew .av{width:25px;height:25px;border-radius:8px;border:1.5px solid var(--border);overflow:hidden;display:flex;align-items:center;justify-content:center;margin-left:-5px;background:var(--violet-soft)}
+.goal .crew .av:first-child{margin-left:0}
+.goal .crew svg{width:32px;height:32px;margin-top:3px}
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <span class="kicker"><i></i>Wroom · Direction artistique 0.56</span>
+      <h1>Le thème Wroom Toon Studio — <span>clair &amp; sombre</span></h1>
+      <p>Atelier papier chaleureux le jour, garage nocturne lumineux la nuit : mêmes composants, mêmes accents, même mascotte.</p>
+    </div>
+    <div class="stamp"><b>Planche 03</b>Aperçu UI — Studio<br>Préfiguration vectorielle</div>
+  </header>
+  <div class="wins" id="wins"></div>
+  <footer><span><b>Wroom 0.56</b> · Maquette de préfiguration — cartes arrondies, contours encre 2 px, ombres décalées, boutons satinés, mascotte et avatars toon.</span><span>Palette : encre · crème · violet · corail · moutarde · menthe · bleu ciel</span></footer>
+</div>
+<script src="vehicles.js"></script>
+<script>
+const { ROLES, renderVehicle, renderAppIcon } = window.WROOM_TOON;
+const icons = {
+  studio: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>`,
+  mission: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-7 5 14L17 12h4"/></svg>`,
+  library: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 15l-5-5-9 10"/></svg>`,
+  agent: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg>`,
+  connectors: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg>`,
+  goals: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg>`,
+  diag: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 14l4-5"/><circle cx="12" cy="15" r="1.4"/></svg>`,
+};
+const nav = [["Studio","studio",true],["Mission","mission",false],["Bibliothèque","library",false],["Agent","agent",false],["Connecteurs","connectors",false],["Objectifs","goals",false],["Diagnostics","diag",false]];
+const acts = [
+  ["chercheur","Chercheur","Veille Aube terminée",false,"#D5F4EF"],
+  ["creatif","Créatif","3 visuels générés",false,"#FFF0C4"],
+  ["redacteur","Rédacteur","Légende prête à valider",true,"#FFE0D6"],
+];
+function win(theme) {
+  const dark = theme === "dark";
+  return `<div class="win"><div class="app ${theme}">
+    <aside class="side">
+      <div class="brand"><div class="ic">${renderAppIcon(34)}</div><div><b>Wroom</b><small>Toon studio</small></div></div>
+      <nav class="nav">${nav.map(([l,i,a]) => `<a class="${a ? "active" : ""}">${icons[i]}${l}</a>`).join("")}</nav>
+      <div class="side-foot"><div class="mini">${renderVehicle("wroomy", {uid: "side-" + theme})}</div><div><b>Wroomy</b><span><i></i>prêt · Ollama local</span></div></div>
+    </aside>
+    <main class="main">
+      <div class="main-head">
+        <div><div class="overline">Studio créatif</div><h2>Qu'aimeriez-vous créer ?</h2></div>
+        <span class="theme-pill"><i></i>${dark ? "Garage nocturne" : "Atelier papier"}</span>
+      </div>
+      <div class="composer">
+        <div class="prompt">Un visuel de campagne pour Aube : flacon ambré, pierre claire, lumière dorée. <span>Ajoute deux variantes Instagram.</span></div>
+        <div class="composer-row">
+          <div class="modes"><span class="on">Auto</span><span>Images</span><span>Vidéo</span><span>Discuter</span><span>Agent</span></div>
+          <div class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div>
+        </div>
+      </div>
+      <div class="cols">
+        <section class="panel">
+          <div class="panel-title">Créations récentes <span>Aube · 2 images</span></div>
+          <div class="media">
+            <div class="media-card"><div class="media-art art-aube"></div><div class="media-meta"><div><b>Packshot Aube</b><span>4:5 · 1024 px</span></div><em>Image</em></div></div>
+            <div class="media-card"><div class="media-art art-soleil"></div><div class="media-meta"><div><b>Lumière dorée</b><span>4:5 · 1024 px</span></div><em>Variante</em></div></div>
+          </div>
+          <div class="sub-title">Promptothèque Aube <span>3 styles réutilisables</span></div>
+          <div class="prompts">
+            <div class="prompt-row"><i>01</i><div><b>Packshot studio minimal</b><span>flacon ambré · pierre claire · lumière douce</span></div><em>Image</em></div>
+            <div class="prompt-row"><i>02</i><div><b>Lumière dorée cinématique</b><span>contre-jour chaud · ombres longues · grain fin</span></div><em>Image</em></div>
+            <div class="prompt-row"><i>03</i><div><b>Rituel du soir</b><span>bougie · pierre · fond crème · 9:16</span></div><em>Vidéo</em></div>
+          </div>
+        </section>
+        <section class="panel mission">
+          <div class="panel-title">Mission Control <span>en direct</span></div>
+          <div class="hero-mini"><div class="v">${renderVehicle("wroomy", {uid: "bubble-" + theme})}</div><div class="bubble">J'ai préparé 3 variantes et 2 brouillons de publication pour Aube. Je te montre les checks ?</div></div>
+          <div class="activity">${acts.map(([k,n,t,wait,bg]) => `<div class="act"><div class="av" style="background:${bg}">${renderVehicle(k, {uid: "act-" + k + theme})}</div><div class="txt"><b>${n}</b><span>${t}</span></div><i class="st ${wait ? "wait" : ""}"></i></div>`).join("")}</div>
+          <div class="sub-title">Prochaine étape <span>1 approbation</span></div>
+          <div class="approval">
+            <div class="ah"><div><b>Publier sur Instagram</b><small>Carrousel Aube · aujourd'hui 18:00</small></div><span class="theme-pill" style="box-shadow:none;padding:3px 7px;font-size:7px">En attente</span></div>
+            <div class="btns"><span class="ok">Autoriser</span><span>Refuser</span></div>
+          </div>
+          <div class="suggestion"><div class="sp">✦</div><div><b>Idée de Wroomy</b><span>Ajouter une story « coulisses » derrière le produit ?</span></div></div>
+        </section>
+      </div>
+      <div class="goal">
+        <div class="txt"><b>Objectif · Campagne Aube</b><small>3 tâches sur 4 · orchestration auto</small><div class="bar"><i></i></div></div>
+        <div class="crew">
+          <div class="av">${renderVehicle("chercheur", {uid: "crew1-" + theme})}</div>
+          <div class="av">${renderVehicle("creatif", {uid: "crew2-" + theme})}</div>
+          <div class="av">${renderVehicle("organisateur", {uid: "crew3-" + theme})}</div>
+        </div>
+      </div>
+    </main>
+  </div></div>`;
+}
+document.getElementById("wins").innerHTML = win("light") + win("dark");
+</script>
+</body>
+</html>

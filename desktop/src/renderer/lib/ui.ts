@@ -14,11 +14,11 @@ import type { Account, JobState } from "@shared/types";
 import { getLocale, t } from "@shared/i18n";
 
 export const AVATARS = [a0, a1, a2, a3, a4, a5, a6, a7];
-export const AVATAR_NAMES = ["Mây", "Sương", "Gió", "Nắng", "Mưa", "Sao", "Trăng", "Hoa"];
+export const AVATAR_NAMES = ["Wroomy", "Chercheur", "Rédacteur", "Créatif", "Analyste", "Développeur", "Explorateur", "Organisateur"];
 /** The avatars' names in English. Kept out of the translation catalog: they double as suggested account names, and a
  * catalog entry would also rewrite an account called “Mây” inside stored messages (R121 keeps names verbatim). */
-const AVATAR_NAMES_EN = ["Cloud", "Mist", "Breeze", "Sunny", "Rain", "Star", "Moon", "Blossom"];
-const AVATAR_NAMES_FR = ["Nuage", "Brume", "Brise", "Soleil", "Pluie", "Étoile", "Lune", "Fleur"];
+const AVATAR_NAMES_EN = ["Wroomy", "Researcher", "Writer", "Creative", "Analyst", "Developer", "Explorer", "Organizer"];
+const AVATAR_NAMES_FR = ["Wroomy", "Chercheur", "Rédacteur", "Créatif", "Analyste", "Développeur", "Explorateur", "Organisateur"];
 /** Avatar names (labels and suggested account names) in the current UI language. */
 export const avatarNames = (): string[] => (getLocale() === "fr" ? AVATAR_NAMES_FR : AVATAR_NAMES_EN);
 

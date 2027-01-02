@@ -248,11 +248,11 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   return (
     <nav aria-label={t("Điều hướng chính")} className={cx("glass relative z-20 m-3 mr-0 flex shrink-0 flex-col overflow-hidden rounded-[22px] pt-3 transition-[width] duration-200", collapsed ? "w-[72px] items-center" : "w-[264px]")}>
       <div className={cx("drag flex h-12 items-center gap-2.5", collapsed ? "justify-center" : "px-5")}>
-        <img src={logo} alt="" width={30} height={30} className="size-[30px] rounded-[10px] shadow-sm ring-1 ring-line" />
+        <img src={logo} alt="" width={34} height={34} className="size-[34px] rounded-[11px] shadow-[2px_2px_0_var(--toon-shadow)]" />
         {!collapsed && (
           <span className="flex flex-col leading-none">
-            <span className="text-md font-semibold tracking-tight text-ink">Wroom</span>
-            <span className="mt-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-ink-3">Studio local</span>
+            <span className="text-[17px] font-extrabold tracking-[-0.04em] text-ink">Wroom</span>
+            <span className="mt-0.5 text-[9.5px] font-bold uppercase tracking-[0.15em] text-accent-ink">Studio local</span>
           </span>
         )}
       </div>
@@ -269,7 +269,7 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
           {!collapsed && <span className="font-mono text-[10px] text-ink-3">Ctrl+K</span>}
         </button>
       </div>
-      <ul className={cx("mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto", collapsed ? "items-center px-2" : "px-3")}>
+      <ul className={cx("mt-3 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", collapsed ? "items-center px-2" : "px-3")}>
         {NAV.map((n) => {
           const Icon = NAV_ICON[n.route];
           const on = active(n.route);
@@ -285,18 +285,17 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
                 aria-keyshortcuts={n.key ? `Control+${n.key}` : undefined}
                 title={collapsed ? `${tc("nav", n.label)}${n.key ? ` (Ctrl+${n.key})` : ""}` : n.key ? `Ctrl+${n.key}` : undefined}
                 className={cx(
-                  "relative flex h-11 items-center gap-3 rounded-[14px] text-base transition-all duration-150",
+                  "relative flex h-10 items-center gap-3 rounded-[13px] text-base transition-all duration-150",
                   collapsed ? "w-11 justify-center" : "w-full px-3.5",
                   on
-                    ? "bg-gradient-to-r from-accent/15 via-surface to-surface font-semibold text-ink shadow-sm ring-1 ring-line"
-                    : "text-ink-2 hover:bg-surface/60 hover:text-ink",
+                    ? "toon-button bg-accent font-semibold text-on-accent"
+                    : "text-ink-2 hover:bg-surface hover:text-ink",
                 )}
               >
-                {on && !collapsed && <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-accent" aria-hidden />}
-                <Icon className={cx("size-[19px] shrink-0", on && "text-accent-ink")} aria-hidden />
+                <Icon className={cx("size-[19px] shrink-0", on && "text-on-accent")} aria-hidden />
                 {!collapsed && <span className="flex-1 text-left">{tc("nav", n.label)}</span>}
                 {badge > 0 && !collapsed && (
-                  <span className="min-w-6 rounded-full bg-ink/8 px-2 py-0.5 text-center text-xs font-semibold text-ink" aria-label={t("{badge} lượt chưa xong", { badge })}>
+                  <span className={cx("min-w-6 rounded-full px-2 py-0.5 text-center text-xs font-semibold", on ? "bg-white/25 text-on-accent" : "bg-ink/8 text-ink")} aria-label={t("{badge} lượt chưa xong", { badge })}>
                     {badge > 999 ? "999+" : formatNumber(badge)}
                   </span>
                 )}

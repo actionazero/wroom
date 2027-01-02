@@ -57,27 +57,25 @@ jobs:
       - name: Build structured release notes
         run: |
           cat <<'NOTES' > release-notes.md
-          # Wroom v0.55.0
+          # Wroom v0.56.0
 
-          **Studio IA local-first — coffre de connexions chiffré, verrouillage par phrase secrète et accès aux secrets par portée.**
+          **Wroom Toon Studio — identité visuelle complète : mascotte Wroomy, avatars toon et thèmes clair/sombre.**
 
           ## Points forts
 
-          ### Coffre de connexions
-          - **Stockage centralisé chiffré** : les secrets de connexion (connecteurs, jetons OAuth, en-têtes et variables MCP, clés API des fournisseurs, webhooks) vivent dans `~/.config/wroom/connections-vault.json` (600), hors du dossier de données. Chaque valeur est chiffrée en **AES-256-GCM** et authentifiée avec son identifiant et sa portée.
-          - **Deux modes de protection** : déverrouillage automatique par le trousseau système (compatible service 24/7) ou **phrase secrète** (clé maîtresse chiffrée avec **Argon2id**, coffre verrouillé au démarrage, verrouillage manuel et automatique après inactivité). Les clés SQLCipher et le secret d'audit restent dans une zone système déverrouillée au démarrage.
-          - **Écran Connecteurs › Coffre** : état du coffre, mode, backend, vérification d'intégrité, activation/modification/désactivation de la phrase secrète, durée de verrouillage automatique, liste des secrets (jamais affichés en clair) avec création, mise à jour/rotation, révocation, recherche et métadonnées (créé, mis à jour, dernière utilisation, nombre d'utilisations).
-          - **Export / import chiffré** : sauvegarde complète du coffre et des clés système dans un fichier JSON chiffré AES-256-GCM avec Argon2id, fusion à l'import (les valeurs les plus récentes gagnent).
-          - **Moindre privilège & audit** : le worker isolé n'accède qu'aux secrets de la portée du connecteur (`connector:<id>`) ou du serveur MCP (`mcp:<id>`), refuse les accès croisés et les coffres verrouillés. Chaque déverrouillage, verrouillage, mise à jour, révocation, export ou import est inscrit dans le journal d'audit signé.
-          - **Migration transparente** : les entrées existantes du trousseau système et l'ancien `secrets.json` sont importées automatiquement dans le coffre, puis l'ancien fichier en clair est supprimé.
-          - **Diagnostics & auto-test** : nouveau contrôle « Coffre de connexions » dans le score de santé et l'auto-test.
+          ### Identité & design Wroom Toon Studio
+          - **Mascotte Wroomy** : van-studio rétro toon indigo/crème, visage expressif, accessoires créatifs et volute d'encre historique en emblème. Nouveau logo, icônes d'application Tauri/PWA, favicons et image OG.
+          - **8 avatars toon** : Wroomy, Chercheur, Rédacteur, Créatif, Analyste, Développeur, Explorateur et Organisateur, sur tuiles studio pastel cohérentes. Ils remplacent les anciens nuages pour les comptes, employés, profils et l'agent.
+          - **Thème clair « Atelier papier »** : fond crème pointillé, encres indigo, violet Wroom, accents corail/moutarde/menthe, cartes et boutons à contour encre 2 px avec ombres décalées et enfoncement au clic.
+          - **Thème sombre « Garage nocturne »** : indigo profond, halos violet/corail discrets, bordures violettes et mêmes composants toon, avec contraste vérifié.
+          - **Composants harmonisés** : barre latérale (logo Wroomy, élément actif en pastille violette, navigation compacte), boutons, pilules, interrupteurs, sélecteurs segmentés, champs, cartes, avatars et états Agent expressifs. Accessibilité, contraste élevé et réduction des mouvements conservés.
+          - **Planches de concept** dans `branding/concepts/` : marque & mascotte, équipage d'avatars, aperçu UI clair/sombre, avec sources HTML/SVG et générateur vectoriel `vehicles.js`.
 
-          ### Rappel des nouveautés 0.54.0
-          - **Évaluations & rejeu** : scénarios de test, exécution réelle avec vérifications par critère, KPI, rejeu d'exécutions.
-          - **Briefing audio & notes vocales** : synthèse parlée depuis Mission Control ; transcription locale des notes vocales Telegram/WhatsApp.
+          ### Rappel des nouveautés 0.55.0
+          - **Coffre de connexions chiffré** : AES-256-GCM par secret, déverrouillage automatique ou phrase secrète Argon2id, verrouillage automatique, rotation/révocation, export/import chiffré, accès worker limité par portée.
 
-          ### Rappel des nouveautés 0.53.0 / 0.52.0 / 0.51.0 / 0.50.0
-          - Équipe d'agents spécialisés et orchestration parallèle ; compétences auto-apprises ; objectifs DAG & Sentinel ; agent multimédia, vision et Mission Control.
+          ### Rappel des nouveautés 0.54.0 / 0.53.0 / 0.52.0 / 0.51.0 / 0.50.0
+          - Évaluations & rejeu, briefing audio, notes vocales ; équipe d'agents spécialisés et orchestration parallèle ; compétences auto-apprises ; objectifs DAG & Sentinel ; agent multimédia, vision et Mission Control.
 
           ## Vérification
 
@@ -96,11 +94,11 @@ jobs:
 
           ## Installation
 
-          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.55.0_amd64.deb`
-          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.55.0-1.x86_64.rpm`
-          - **Portable** : `chmod +x Wroom_0.55.0_amd64.AppImage && ./Wroom_0.55.0_amd64.AppImage`
-          - **Archive** : `tar -xzf wroom-v0.55.0-linux-x86_64.tar.gz && ./wroom`
-          - **Arch Linux / Mainstream OS** : paquet `wroom-0.55.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
+          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.56.0_amd64.deb`
+          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.56.0-1.x86_64.rpm`
+          - **Portable** : `chmod +x Wroom_0.56.0_amd64.AppImage && ./Wroom_0.56.0_amd64.AppImage`
+          - **Archive** : `tar -xzf wroom-v0.56.0-linux-x86_64.tar.gz && ./wroom`
+          - **Arch Linux / Mainstream OS** : paquet `wroom-0.56.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
 
           ## Prérequis
 

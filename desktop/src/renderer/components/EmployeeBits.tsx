@@ -7,7 +7,7 @@ import { AVATARS, cx } from "../lib/ui";
 
 export function EmployeeAvatar({ avatar, size = 40, className }: { avatar: number; size?: number; className?: string }) {
   return (
-    <span className={cx("inline-block shrink-0 overflow-hidden rounded-full bg-surface shadow-sm ring-1 ring-line", className)} style={{ width: size, height: size }} aria-hidden>
+    <span className={cx("inline-block shrink-0 overflow-hidden rounded-full bg-surface shadow-[2px_2px_0_var(--toon-shadow)] ring-2 ring-line-strong", className)} style={{ width: size, height: size }} aria-hidden>
       <img src={AVATARS[avatar % AVATARS.length]} alt="" width={size} height={size} draggable={false} className="size-full object-cover" />
     </span>
   );

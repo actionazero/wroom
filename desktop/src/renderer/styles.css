@@ -3,6 +3,7 @@
 @import "@fontsource/be-vietnam-pro/500.css";
 @import "@fontsource/be-vietnam-pro/600.css";
 @import "@fontsource/be-vietnam-pro/700.css";
+@import "@fontsource/be-vietnam-pro/800.css";
 @import "@fontsource/jetbrains-mono/400.css";
 @import "@fontsource/jetbrains-mono/500.css";
 
@@ -12,30 +13,32 @@
   --font-sans: "Be Vietnam Pro", "Segoe UI", var(--font-cjk, system-ui), system-ui, sans-serif;
   --font-mono: "JetBrains Mono", Consolas, monospace;
 
-  --color-canvas: #f7f4ee;
-  --color-canvas-deep: #efe9df;
-  --color-surface: #fbf9f5;
-  --color-ink: #1a1814;
-  --color-ink-2: #5f5a52;
-  --color-ink-3: #6e695f; /* ≥ 4.5:1 on canvas-deep (AC-A11Y-02, measured) */
-  --color-line: rgb(26 24 20 / 0.08);
-  --color-line-strong: rgb(26 24 20 / 0.14);
-  --color-accent: #2e63e6;
-  --color-accent-soft: rgb(46 99 230 / 0.12);
-  --color-accent-ink: #1a50d7;
-  --color-ok: #3f8f6b;
-  --color-ok-soft: rgb(63 143 107 / 0.14);
-  --color-ok-ink: #2d664d;
-  --color-attention: #c98a1b;
-  --color-attention-soft: rgb(201 138 27 / 0.15);
-  --color-attention-ink: #7a5310;
-  --color-danger: #c34037;
-  --color-danger-soft: rgb(200 70 61 / 0.13);
+  /* Wroom Toon Studio 0.56 — « Atelier papier » */
+  --color-canvas: #f8f3e8;
+  --color-canvas-deep: #efe7d8;
+  --color-surface: #fffbf2;
+  --color-ink: #1b1630;
+  --color-ink-2: #5b5475;
+  --color-ink-3: #675f80; /* ≥ 4.5:1 on canvas-deep (AC-A11Y-02, measured) */
+  --color-line: rgb(27 22 48 / 0.12);
+  --color-line-strong: rgb(27 22 48 / 0.22);
+  --color-accent: #6c5ce7;
+  --color-accent-soft: rgb(108 92 231 / 0.14);
+  --color-accent-ink: #4b3dd0;
+  --color-on-accent: #ffffff;
+  --color-ok: #2ea98f;
+  --color-ok-soft: rgb(46 169 143 / 0.16);
+  --color-ok-ink: #14766a;
+  --color-attention: #e5a62b;
+  --color-attention-soft: rgb(229 166 43 / 0.18);
+  --color-attention-ink: #7a4e08;
+  --color-danger: #e25e52;
+  --color-danger-soft: rgb(226 94 82 / 0.14);
   --color-danger-ink: #a2352e;
-  --color-neutral: #9a948a;
-  --color-neutral-soft: rgb(154 148 138 / 0.16);
-  --color-on-ink: #f7f4ee;
-  --color-scrim: rgb(26 24 20 / 0.28);
+  --color-neutral: #8d86a3;
+  --color-neutral-soft: rgb(141 134 163 / 0.15);
+  --color-on-ink: #fffbf2;
+  --color-scrim: rgb(27 22 48 / 0.32);
   /* Maker brand (Action Azero logo): dark slate + fresh green, used only by the credit line and Settings › About. */
   --color-brand: #1c2024;
   --color-brand-gold: #8fc93a;
@@ -44,8 +47,8 @@
   --radius-md: 16px;
   --radius-sm: 10px;
 
-  --shadow-float: 0 12px 40px -12px rgb(26 24 20 / 0.12);
-  --shadow-pop: 0 24px 64px -16px rgb(26 24 20 / 0.22);
+  --shadow-float: 0 12px 40px -12px rgb(27 22 48 / 0.14);
+  --shadow-pop: 0 24px 64px -16px rgb(27 22 48 / 0.22);
 
   --text-xs: 12px;
   --text-sm: 13px;
@@ -81,13 +84,18 @@
 }
 
 :root {
-  --glass-bg: rgb(255 255 255 / 0.64);
-  --glass-strong-bg: rgb(255 255 255 / 0.84);
-  --glass-blur: blur(28px) saturate(140%);
-  --glass-border: rgb(255 255 255 / 0.85);
-  --glass-outline: rgb(26 24 20 / 0.06);
-  --focus-halo: rgb(255 255 255 / 0.9);
-  --card-sheen: linear-gradient(160deg, rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.08));
+  --glass-bg: rgb(255 251 242 / 0.78);
+  --glass-strong-bg: rgb(255 251 242 / 0.94);
+  --glass-blur: blur(26px) saturate(140%);
+  --glass-border: rgb(27 22 48 / 0.18);
+  --glass-outline: rgb(27 22 48 / 0.08);
+  --focus-halo: rgb(255 251 242 / 0.92);
+  --card-sheen: linear-gradient(160deg, rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.12));
+  --toon-border: #1b1630;
+  --toon-shadow: #1b1630;
+  --toon-card-shadow: 4px 4px 0 rgb(27 22 48 / 0.92);
+  --toon-dot: rgb(27 22 48 / 0.085);
+  --toon-sidebar: #fffbf2;
   color-scheme: light;
 }
 
@@ -104,54 +112,64 @@ html[data-glass="solid"] {
 /* Dark theme tokens — every Tailwind color utility reads these variables, so the whole app
    (cards, pills, borders, buttons, inputs) switches coherently without per-screen overrides. */
 html[data-theme="dark"] {
+  /* Wroom Toon Studio 0.56 — « Garage nocturne » */
   color-scheme: dark;
-  --color-canvas: #0c0d12;
-  --color-canvas-deep: #14151e;
-  --color-surface: #1b1d29;
-  --color-ink: #f4f2fb;
-  --color-ink-2: #bbb8cf;
-  --color-ink-3: #9793ae;
-  --color-line: rgb(255 255 255 / 0.08);
-  --color-line-strong: rgb(255 255 255 / 0.17);
-  --color-accent: #8f8dff;
-  --color-accent-soft: rgb(143 141 255 / 0.18);
-  --color-accent-ink: #bebcff;
-  --color-ok: #58c08f;
-  --color-ok-soft: rgb(88 192 143 / 0.16);
-  --color-ok-ink: #86dab2;
-  --color-attention: #e2a94a;
-  --color-attention-soft: rgb(226 169 74 / 0.16);
-  --color-attention-ink: #f0c477;
-  --color-danger: #e5675e;
-  --color-danger-soft: rgb(229 103 94 / 0.16);
-  --color-danger-ink: #ff9d95;
-  --color-neutral: #8d89a0;
-  --color-neutral-soft: rgb(141 137 160 / 0.18);
-  --color-on-ink: #101118;
-  --color-scrim: rgb(0 0 0 / 0.55);
-  --color-brand: #f4f2fb;
-  --color-brand-gold: #a6db4b;
+  --color-canvas: #0f0e18;
+  --color-canvas-deep: #151322;
+  --color-surface: #1b1930;
+  --color-ink: #f7f3ff;
+  --color-ink-2: #b9b1d6;
+  --color-ink-3: #9790b5;
+  --color-line: rgb(255 255 255 / 0.12);
+  --color-line-strong: rgb(255 255 255 / 0.21);
+  --color-accent: #8f86ff;
+  --color-accent-soft: rgb(143 134 255 / 0.2);
+  --color-accent-ink: #d6d0ff;
+  --color-on-accent: #141221;
+  --color-ok: #4fd8c9;
+  --color-ok-soft: rgb(79 216 201 / 0.16);
+  --color-ok-ink: #8fe7dc;
+  --color-attention: #ffd166;
+  --color-attention-soft: rgb(255 209 102 / 0.16);
+  --color-attention-ink: #ffe2a6;
+  --color-danger: #ff8d70;
+  --color-danger-soft: rgb(255 141 112 / 0.17);
+  --color-danger-ink: #ffb7a7;
+  --color-neutral: #9891b5;
+  --color-neutral-soft: rgb(152 145 181 / 0.18);
+  --color-on-ink: #141221;
+  --color-scrim: rgb(4 3 10 / 0.62);
+  --color-brand: #f7f3ff;
+  --color-brand-gold: #ffc857;
   --shadow-float: 0 16px 44px -16px rgb(0 0 0 / 0.65);
   --shadow-pop: 0 28px 80px -20px rgb(0 0 0 / 0.75);
-  --glass-bg: rgb(23 24 34 / 0.68);
-  --glass-strong-bg: rgb(26 28 40 / 0.9);
-  --glass-border: rgb(255 255 255 / 0.09);
-  --glass-outline: rgb(0 0 0 / 0.35);
-  --focus-halo: rgb(12 13 18 / 0.92);
-  --card-sheen: linear-gradient(160deg, rgb(255 255 255 / 0.065), rgb(255 255 255 / 0.012));
+  --glass-bg: rgb(21 19 34 / 0.8);
+  --glass-strong-bg: rgb(27 25 48 / 0.94);
+  --glass-border: rgb(143 134 255 / 0.28);
+  --glass-outline: rgb(0 0 0 / 0.4);
+  --focus-halo: rgb(15 14 24 / 0.92);
+  --card-sheen: linear-gradient(160deg, rgb(255 255 255 / 0.055), rgb(255 255 255 / 0.012));
+  --toon-border: #6f63d9;
+  --toon-shadow: #05040a;
+  --toon-card-shadow: 4px 4px 0 rgb(5 4 10 / 0.9);
+  --toon-dot: rgb(255 255 255 / 0.06);
+  --toon-sidebar: #151322;
 }
 html[data-theme="dark"][data-glass="solid"] {
-  --glass-bg: #14151e;
-  --glass-strong-bg: #181a25;
+  --glass-bg: #151322;
+  --glass-strong-bg: #1a1830;
 }
 html[data-theme="dark"] .canvas-glow {
-  background:
-    radial-gradient(42% 52% at 14% 4%, rgb(116 112 255 / 0.2), transparent 72%),
-    radial-gradient(40% 50% at 88% 12%, rgb(86 160 255 / 0.13), transparent 70%),
-    radial-gradient(52% 60% at 68% 96%, rgb(180 92 255 / 0.14), transparent 72%);
+  background-image:
+    radial-gradient(var(--toon-dot) 1.35px, transparent 1.55px),
+    radial-gradient(42% 52% at 12% 4%, rgb(143 134 255 / 0.22), transparent 72%),
+    radial-gradient(40% 50% at 88% 12%, rgb(255 141 112 / 0.12), transparent 70%),
+    radial-gradient(52% 60% at 68% 96%, rgb(79 216 201 / 0.11), transparent 72%);
+  background-size: 22px 22px, auto, auto, auto;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
 }
 html[data-theme="dark"] .shimmer-bg {
-  background: linear-gradient(100deg, rgb(255 255 255 / 0) 20%, rgb(255 255 255 / 0.08) 50%, rgb(255 255 255 / 0) 80%), linear-gradient(135deg, #1a1c27, #232238 50%, #1c2230);
+  background: linear-gradient(100deg, rgb(255 255 255 / 0) 20%, rgb(255 255 255 / 0.08) 50%, rgb(255 255 255 / 0) 80%), linear-gradient(135deg, #1b1930, #2a2447 50%, #1e2d3d);
   background-size: 200% 100%, 100% 100%;
   animation: var(--animate-shimmer);
 }
@@ -191,10 +209,13 @@ textarea,
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  background:
-    radial-gradient(40% 50% at 12% 8%, rgb(255 255 255 / 0.9), transparent 70%),
-    radial-gradient(45% 55% at 88% 18%, rgb(231 238 247 / 0.75), transparent 70%),
-    radial-gradient(50% 60% at 70% 95%, rgb(239 230 216 / 0.8), transparent 70%);
+  background-image:
+    radial-gradient(var(--toon-dot) 1.35px, transparent 1.55px),
+    radial-gradient(40% 50% at 10% 6%, rgb(155 140 255 / 0.22), transparent 72%),
+    radial-gradient(42% 52% at 88% 12%, rgb(255 200 87 / 0.18), transparent 70%),
+    radial-gradient(50% 60% at 72% 96%, rgb(46 196 182 / 0.13), transparent 72%);
+  background-size: 22px 22px, auto, auto, auto;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
 }
 html[data-glass="solid"] .canvas-glow {
   display: none;
@@ -203,24 +224,24 @@ html[data-glass="solid"] .canvas-glow {
 @utility glass {
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 0 0 1px var(--glass-outline), var(--shadow-float);
+  border: 2px solid var(--toon-border);
+  box-shadow: var(--toon-card-shadow), var(--shadow-float);
 }
 @utility glass-strong {
   background: var(--glass-strong-bg);
   backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 0 0 1px var(--glass-outline), var(--shadow-pop);
+  border: 2px solid var(--toon-border);
+  box-shadow: var(--toon-card-shadow), var(--shadow-pop);
 }
 /* Cards/lists never blur in light mode (R21 — many blurred items drop to 7 FPS on the reference VPS). */
 @utility glass-card {
   background: var(--glass-bg);
   background-image: var(--card-sheen);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 0 0 1px var(--glass-outline), 0 10px 30px -18px rgb(26 24 20 / 0.22);
+  border: 2px solid var(--toon-border);
+  box-shadow: var(--toon-card-shadow);
 }
 html[data-glass="light"]:not([data-theme="dark"]) .glass-card {
-  background: rgb(255 255 255 / 0.82);
+  background: #fffbf2;
 }
 /* Settings › About maker panel: warm ivory with a faint gold glow behind the logo. */
 @utility brand-panel {
@@ -235,7 +256,7 @@ html[data-glass="light"]:not([data-theme="dark"]) .glass-card {
   -webkit-app-region: no-drag;
 }
 @utility shimmer-bg {
-  background: linear-gradient(100deg, rgb(255 255 255 / 0) 20%, rgb(255 255 255 / 0.75) 50%, rgb(255 255 255 / 0) 80%), linear-gradient(135deg, #f3eee5, #ebe6f0 50%, #e9eef5);
+  background: linear-gradient(100deg, rgb(255 255 255 / 0) 20%, rgb(255 255 255 / 0.75) 50%, rgb(255 255 255 / 0) 80%), linear-gradient(135deg, #f3eee5, #e9e2ff 50%, #ffe9d6);
   background-size: 200% 100%, 100% 100%;
   animation: var(--animate-shimmer);
 }
@@ -309,26 +330,34 @@ html:lang(ja) {
 html[data-contrast="high"] {
   --glass-bg: #ffffff;
   --glass-strong-bg: #ffffff;
-  --glass-border: #1a1814;
-  --glass-outline: #1a1814;
-  --color-ink-2: #231f1a;
-  --color-ink-3: #2b2620;
-  --color-line: rgb(26 24 20 / 0.38);
-  --color-line-strong: rgb(26 24 20 / 0.65);
-  --color-accent: #123fbf;
-  --color-accent-ink: #0d2f91;
+  --glass-border: #1b1630;
+  --glass-outline: #1b1630;
+  --toon-border: #1b1630;
+  --toon-shadow: #1b1630;
+  --toon-card-shadow: 3px 3px 0 #1b1630;
+  --color-ink-2: #231d3a;
+  --color-ink-3: #2b2542;
+  --color-line: rgb(27 22 48 / 0.42);
+  --color-line-strong: rgb(27 22 48 / 0.7);
+  --color-accent: #4b3dd0;
+  --color-accent-ink: #3226a8;
+  --color-on-accent: #ffffff;
 }
 html[data-theme="dark"][data-contrast="high"] {
-  --glass-bg: #111219;
-  --glass-strong-bg: #151722;
-  --glass-border: #f4f2fb;
-  --glass-outline: #f4f2fb;
-  --color-ink-2: #e7e4f5;
-  --color-ink-3: #d4d0e6;
-  --color-line: rgb(244 242 251 / 0.42);
-  --color-line-strong: rgb(244 242 251 / 0.72);
-  --color-accent: #a9a7ff;
-  --color-accent-ink: #d4d2ff;
+  --glass-bg: #111019;
+  --glass-strong-bg: #171528;
+  --glass-border: #f7f3ff;
+  --glass-outline: #f7f3ff;
+  --toon-border: #f7f3ff;
+  --toon-shadow: #000000;
+  --toon-card-shadow: 3px 3px 0 #000000;
+  --color-ink-2: #ebe6fa;
+  --color-ink-3: #d8d2eb;
+  --color-line: rgb(247 243 255 / 0.46);
+  --color-line-strong: rgb(247 243 255 / 0.76);
+  --color-accent: #b3aaff;
+  --color-accent-ink: #e0dcff;
+  --color-on-accent: #0f0e18;
 }
 
 /* Dark-mode refinements for native controls, scrollbars and surfaces that hardcode light tints. */
@@ -359,6 +388,24 @@ html[data-theme="dark"] .premium-panel {
   background:
     radial-gradient(70% 90% at 50% 0%, rgb(143 141 255 / 0.16), transparent 65%),
     linear-gradient(180deg, rgb(255 255 255 / 0.04), transparent);
+}
+
+/* Wroom Toon Studio 0.56 — contrôles « jouets » : contour encre, ombre décalée, enfoncement au clic. */
+.toon-button {
+  border: 2px solid var(--toon-border);
+  box-shadow: 3px 3px 0 var(--toon-shadow);
+  transition: transform 0.14s var(--ease-out), box-shadow 0.14s var(--ease-out), background-color 0.15s ease, color 0.15s ease;
+}
+.toon-button:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 var(--toon-shadow);
+}
+.toon-button:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 var(--toon-shadow);
+}
+.toon-pill {
+  border: 1.5px solid var(--toon-border);
 }
 
 /* Premium micro-interactions (disabled by the existing motion prefs above). */

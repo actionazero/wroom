@@ -26,7 +26,7 @@ export function Avatar({ account, size = 40, showStatus = true, className }: { a
           aria-hidden
         />
       )}
-      <span className={cx("relative block size-full overflow-hidden rounded-full bg-surface shadow-sm ring-1 ring-line", (account.state === "paused" || account.state === "new") && "opacity-60 grayscale-[40%]")}>
+      <span className={cx("relative block size-full overflow-hidden rounded-full bg-surface shadow-[2px_2px_0_var(--toon-shadow)] ring-2 ring-line-strong", (account.state === "paused" || account.state === "new") && "opacity-60 grayscale-[40%]")}>
         <img src={AVATARS[account.avatar % AVATARS.length]} alt="" width={size} height={size} draggable={false} className={cx("size-full object-cover", working && "animate-breathe")} />
       </span>
       {badge && account.state !== "busy" && (

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Documentation — Wroom 0.55.0</title>
-  <meta name="description" content="Complete Wroom 0.55.0 guide: installation, providers, Studio (Images, Video, Auto, Chat, Agent), Library, Meta connectors (Instagram, Facebook, Ads, WhatsApp), memory, reminders, health, updates and troubleshooting.">
+  <title>Documentation — Wroom 0.56.0</title>
+  <meta name="description" content="Complete Wroom 0.56.0 guide: installation, providers, Studio (Images, Video, Auto, Chat, Agent), Library, Meta connectors (Instagram, Facebook, Ads, WhatsApp), memory, reminders, health, updates and troubleshooting.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08070f">
   <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
@@ -19,12 +19,12 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Wroom">
   <meta property="og:locale" content="en_US">
-  <meta property="og:title" content="Wroom 0.55.0 Documentation">
+  <meta property="og:title" content="Wroom 0.56.0 Documentation">
   <meta property="og:description" content="Installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
   <meta property="og:url" content="https://actionazero.github.io/wroom/en/documentation/">
   <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Wroom 0.55.0 Documentation">
+  <meta name="twitter:title" content="Wroom 0.56.0 Documentation">
   <meta name="twitter:description" content="The complete Wroom guide: installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
   <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
 </head>
@@ -36,7 +36,7 @@
     <div class="container header-inner">
       <a class="brand" href="../" aria-label="Wroom — home">
         <img src="../../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.55.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.56.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-link" href="../#features">Features</a>
@@ -82,7 +82,7 @@
       </nav>
       <div class="docs-hero-row">
         <div>
-          <h1>Wroom Documentation <span class="version-pill">v0.55.0</span></h1>
+          <h1>Wroom Documentation <span class="version-pill">v0.56.0</span></h1>
           <p>Everything you need to install Wroom, connect your providers, create in the Studio, publish to Instagram and Facebook, delegate to the agent and keep your system healthy.</p>
         </div>
         <div class="docs-hero-actions">
@@ -141,7 +141,7 @@
       </button>
 
       <div class="doc-intro">
-        <p><strong>Welcome to the Wroom documentation.</strong> This guide covers version <strong>0.55.0</strong> (dark or light theme, French or English interface). The screenshots are real; the data shown is sample data.</p>
+        <p><strong>Welcome to the Wroom documentation.</strong> This guide covers version <strong>0.56.0</strong> (dark or light theme, French or English interface). The screenshots are real; the data shown is sample data.</p>
         <p>Wroom is a <strong>local-first Linux desktop app</strong> (Tauri 2 + Rust + React): no sign-up, no Wroom servers. You choose your providers and connectors, and your keys stay in the system keychain.</p>
         <div class="quick-links">
           <a class="chip accent" href="#installation">Install Wroom</a>
@@ -192,7 +192,7 @@
       <section class="doc-section" id="installation">
         <span class="doc-kicker">02 · Discover</span>
         <h2>Installation &amp; first run <a class="anchor" href="#installation" aria-label="Link to Installation"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
-        <p class="doc-lead">Wroom 0.55.0 is distributed for <strong>Linux x86_64</strong>. GitHub packages are built by the <em>Release</em> workflow on every <code>v*</code> tag; you can also build everything locally without GitHub.</p>
+        <p class="doc-lead">Wroom 0.56.0 is distributed for <strong>Linux x86_64</strong>. GitHub packages are built by the <em>Release</em> workflow on every <code>v*</code> tag; you can also build everything locally without GitHub.</p>
 
         <h3>Package formats</h3>
         <div class="doc-table-wrap">
@@ -200,10 +200,10 @@
             <thead><tr><th>Format</th><th>Distributions</th><th>Installation</th></tr></thead>
             <tbody>
               <tr><td><strong>Arch</strong> <code>.pkg.tar.zst</code></td><td>Arch Linux, Mainstream OS</td><td><code>./packaging/arch/build-pkg.sh --install</code> (builds then installs via <code>pkexec pacman -U</code>)</td></tr>
-              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.55.0_amd64.deb</code></td></tr>
-              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.55.0-1.x86_64.rpm</code></td></tr>
-              <tr><td><strong>AppImage</strong></td><td>Any x86_64 distribution</td><td><code>chmod +x Wroom_0.55.0_amd64.AppImage &amp;&amp; ./Wroom_0.55.0_amd64.AppImage</code></td></tr>
-              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Any x86_64 distribution</td><td><code>tar -xzf wroom-v0.55.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
+              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.56.0_amd64.deb</code></td></tr>
+              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.56.0-1.x86_64.rpm</code></td></tr>
+              <tr><td><strong>AppImage</strong></td><td>Any x86_64 distribution</td><td><code>chmod +x Wroom_0.56.0_amd64.AppImage &amp;&amp; ./Wroom_0.56.0_amd64.AppImage</code></td></tr>
+              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Any x86_64 distribution</td><td><code>tar -xzf wroom-v0.56.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -219,10 +219,10 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <div class="doc-code">
           <div class="code-head"><span>bash — full local build</span></div>
           <pre><code>./packaging/local/build-all.sh
-# → dist/local-release/wroom-0.55.0/
-#    wroom-0.55.0-1-x86_64.pkg.tar.zst
-#    Wroom_0.55.0_amd64.deb · Wroom-0.55.0-1.x86_64.rpm
-#    Wroom_0.55.0_amd64.AppImage · wroom-v0.55.0-linux-x86_64.tar.gz
+# → dist/local-release/wroom-0.56.0/
+#    wroom-0.56.0-1-x86_64.pkg.tar.zst
+#    Wroom_0.56.0_amd64.deb · Wroom-0.56.0-1.x86_64.rpm
+#    Wroom_0.56.0_amd64.AppImage · wroom-v0.56.0-linux-x86_64.tar.gz
 #    SHA256SUMS.txt · update-manifest.json · UPDATE_PUBLIC_KEY.txt</code></pre>
         </div>
 
@@ -821,6 +821,29 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
           <li><strong>IPC &amp; diagnostics</strong>: <code>vaultConnections.status/list/unlock/lock/enablePassphrase/disablePassphrase/setAutoLock/verify/setSecret/deleteSecret/export/import</code>; “Connections vault” check in the health score and self-test. Existing <code>vault.*</code> commands (SQLCipher, recovery) are unchanged.</li>
         </ul>
 
+        <h3 id="studio-identity"><span class="h3-tag">0.56</span> Wroom Toon Studio identity</h3>
+        <p>Since 0.56.0, Wroom adopts a warm, complete toon identity: studio-van mascot, expressive avatars, logo and harmonised light/dark themes.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/toon.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Wroom Toon Studio brand board: Wroomy mascot (retro indigo and cream van), Wroom wordmark with headlight o's, app icon, Atelier créatif palette and eight toon avatars." data-caption="Wroom Toon Studio — Wroomy mascot, wordmark, icon, palette and avatar crew.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Brand board — Wroomy, wordmark, icons, Atelier créatif palette and the 8 toon avatars.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Mascot &amp; logo</strong>: <strong>Wroomy</strong>, an indigo/cream retro toon studio van with an expressive face, creative roof props and the historic ink swirl as its emblem. The “Wroom” wordmark turns both “o” into round headlights; the app icon is a violet squircle with Wroomy’s face. Variants: 512 px logo, Tauri/PWA icons, favicons, OG image and transparent mascot.</li>
+          <li><strong>Avatars</strong>: eight characters on pastel studio tiles — <em>Wroomy</em> (assistant, studio), <em>Researcher</em>, <em>Writer</em>, <em>Creative</em>, <em>Analyst</em>, <em>Developer</em>, <em>Explorer</em> and <em>Organizer</em>. They replace the old clouds for accounts, employees, profiles and the agent; suggested names follow the roles.</li>
+          <li><strong>Light theme “Atelier papier”</strong>: dotted cream canvas, indigo ink, Wroom violet, coral/mustard/mint/sky accents, rounded cards with a 2 px ink outline and offset shadow, satin buttons with press effect, sticker pills.</li>
+          <li><strong>Dark theme “Garage nocturne”</strong>: deep indigo, violet surface, violet borders, subtle violet/coral/mint glows and the same toon components; contrast verified.</li>
+          <li><strong>Components &amp; accessibility</strong>: sidebar (Wroomy logo, violet sticker active item, navigation fitting a 960 px screen), buttons, pills, switches, segmented controls, inputs and cards follow CSS tokens; high-contrast mode and reduced motion are preserved. The agent uses Wroomy in its expressive avatar (idle, listening, thinking, speaking).</li>
+          <li><strong>Sources &amp; boards</strong>: `branding/concepts/` holds the three boards (brand, avatars, light/dark UI preview), their HTML/CSS sources and the vector generator <code>vehicles.js</code>; <code>branding/README.md</code> documents the variants.</li>
+        </ul>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/toon-avatars.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Wroom toon avatar sheet: Wroomy, Researcher, Writer, Creative, Analyst, Developer, Explorer and Organizer, each with role, tags and colour on a pastel studio tile." data-caption="The eight Wroom avatars — one toon family, one role and colour per character.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>The 8 avatars — Wroomy, Researcher, Writer, Creative, Analyst, Developer, Explorer, Organizer.</figcaption>
+        </figure>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/toon-ui.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Wroom Toon Studio theme preview: Studio screen in light Atelier papier and dark Garage nocturne themes, Wroomy mascot, toon avatars, rounded ink-outlined cards and offset shadows." data-caption="Wroom Toon Studio — light Atelier papier and dark Garage nocturne themes.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>UI preview — the same Studio screen in light (Atelier papier) and dark (Garage nocturne).</figcaption>
+        </figure>
+
         <h3>24/7 service (window closed)</h3>
         <p>Enable the systemd user service from <strong>Connectors › Browser, voice &amp; agent</strong> or from the command line. The unit <code>~/.config/systemd/user/wroom.service</code> starts <code>wroom --background</code> after the graphical session, with automatic restart on failure.</p>
         <div class="doc-code">
@@ -1029,8 +1052,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
           <div class="code-head"><span>bash — local release + signed manifest</span></div>
           <pre><code>./packaging/local/build-all.sh
 # Also generates:
-#   dist/local-release/wroom-0.55.0/update-manifest.json
-#   dist/local-release/wroom-0.55.0/UPDATE_PUBLIC_KEY.txt
+#   dist/local-release/wroom-0.56.0/update-manifest.json
+#   dist/local-release/wroom-0.56.0/UPDATE_PUBLIC_KEY.txt
 #
 # Ed25519 private key: ~/.config/wroom/update-signing-key.pem (mode 600)
 # → back it up: without it you cannot sign a manifest accepted by
@@ -1040,12 +1063,12 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         <div class="doc-code">
           <div class="code-head"><span>json — sample manifest</span></div>
           <pre><code>{
-  "version": "0.55.0",
-  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.55.0/wroom-0.55.0-1-x86_64.pkg.tar.zst",
+  "version": "0.56.0",
+  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.56.0/wroom-0.56.0-1-x86_64.pkg.tar.zst",
   "sha256": "&lt;package sha256 digest&gt;",
   "bytes": 14283270,
   "signature": "&lt;Ed25519 signature hex (128 chars)&gt;",
-  "notes": "Signed local update Wroom 0.55.0",
+  "notes": "Signed local update Wroom 0.56.0",
   "page": null
 }</code></pre>
         </div>
@@ -1137,6 +1160,10 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
           <details class="faq-item">
             <summary>Does Wroom run on Windows or macOS?</summary>
             <div class="faq-body"><p>Official packages and documentation target <strong>Linux x86_64</strong>. The Tauri 2 + Rust + React stack is cross-platform in principle, but Windows and macOS are neither packaged nor tested in this repository. For mobile access, use the PWA served by the local API.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>What is Wroom’s new design?</summary>
+            <div class="faq-body"><p>0.56 introduces Wroom Toon Studio: the Wroomy studio-van mascot (logo, icons, expressive agent), eight toon avatars (Wroomy, Researcher, Writer, Creative, Analyst, Developer, Explorer, Organizer) and a complete light “Atelier papier” / dark “Garage nocturne” theme with rounded ink-outlined cards, offset shadows and a cream/indigo/violet/coral/mustard/mint palette. Contrast, high-contrast mode and reduced motion remain supported. Concept boards and sources live in branding/concepts/.</p></div>
           </details>
           <details class="faq-item">
             <summary>Where are my secrets stored and how do I protect them?</summary>
@@ -1232,7 +1259,7 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
         <div class="footer-legal">
           <a href="../">Home</a>
           <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
-          <span>Documentation v0.55.0.</span>
+          <span>Documentation v0.56.0.</span>
         </div>
       </div>
     </div>
