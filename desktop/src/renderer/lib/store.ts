@@ -121,7 +121,7 @@ export function useUi<T>(sel: (s: UiState) => T): T {
 // ---------------------------------------------------------------- entity event bus (job/asset lists live in screens)
 type EntityListener = (type: string, payload: unknown) => void;
 /** Events the screens' own paged lists and detail panels follow (the snapshot does not hold these records). */
-const ENTITY_EVENTS: ReadonlySet<string> = new Set(["job", "job.deleted", "asset", "chain", "space.updated", "employee", "employee.deleted", "employee.swap", "task", "task.deleted", "task.event", "agent.run", "agent.message", "agent.tool", "agent.tool_result", "agent.status", "agent.plan", "agent.rag", "agent.runInterrupted", "agent.providerFallback", "agent.compaction", "agent.sentinel", "goal.task", "capability", "skill", "agentProfile"]);
+const ENTITY_EVENTS: ReadonlySet<string> = new Set(["job", "job.deleted", "asset", "chain", "space.updated", "employee", "employee.deleted", "employee.swap", "task", "task.deleted", "task.event", "agent.run", "agent.message", "agent.tool", "agent.tool_result", "agent.status", "agent.plan", "agent.rag", "agent.runInterrupted", "agent.providerFallback", "agent.compaction", "agent.sentinel", "goal.task", "capability", "skill", "agentProfile", "eval"]);
 const entitySubs = new Set<EntityListener>();
 export function onEntity(cb: EntityListener): () => void {
   entitySubs.add(cb);

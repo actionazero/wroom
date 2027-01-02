@@ -4463,6 +4463,176 @@ pub fn parse_whatsapp_webhook(body: &Value) -> Vec<(String, String, String)> {
     out
 }
 
+/// Extrait les notes vocales (audio) d'un webhook WhatsApp Cloud : (phoneNumberId, from, mediaId, mime).
+pub fn parse_whatsapp_audio_webhook(body: &Value) -> Vec<(String, String, String, String)> {
+    let mut out = Vec::new();
+    if let Some(entries) = body.get("entry").and_then(|e| e.as_array()) {
+        for entry in entries {
+            if let Some(changes) = entry.get("changes").and_then(|c| c.as_array()) {
+                for change in changes {
+                    let value = change.get("value").cloned().unwrap_or(Value::Null);
+                    let phone_id = value
+                        .pointer("/metadata/phone_number_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if phone_id.is_empty() {
+                        continue;
+                    }
+                    if let Some(msgs) = value.get("messages").and_then(|m| m.as_array()) {
+                        for m in msgs {
+                            let kind = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                            let from = m
+                                .get("from")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if from.is_empty() {
+                                continue;
+                            }
+                            let audio = if kind == "audio" {
+                                m.get("audio")
+                            } else if kind == "voice" {
+                                m.get("voice")
+                            } else {
+                                None
+                            };
+                            if let Some(a) = audio {
+                                let media_id = a
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let mime = a
+                                    .get("mime_type")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("audio/ogg")
+                                    .to_string();
+                                if !media_id.is_empty() {
+                                    out.push((phone_id.clone(), from.clone(), media_id, mime));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Télécharge un média audio (chemin ou URL) et le transcrit localement avec whisper.cpp.
+pub(crate) async fn transcribe_audio_bytes_local(
+    store: &AgentStore,
+    bytes: &[u8],
+    ext: &str,
+) -> Option<String> {
+    let data_dir = store.path.parent()?;
+    let dir = data_dir.join("voice");
+    let _ = std::fs::create_dir_all(&dir);
+    let token = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    let clean_ext: String = ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let ext = if clean_ext.is_empty() {
+        "ogg".to_string()
+    } else {
+        clean_ext
+    };
+    let raw = dir.join(format!("remote-{token}.{ext}"));
+    let wav = dir.join(format!("remote-{token}.wav"));
+    if std::fs::write(&raw, bytes).is_err() {
+        return None;
+    }
+    let converted = tokio::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-i"])
+        .arg(&raw)
+        .args(["-ar", "16000", "-ac", "1"])
+        .arg(&wav)
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+        && wav.is_file();
+    let target = if converted { &wav } else { &raw };
+    let model = store.kv_get("voiceModelPath");
+    let text = crate::voice::transcribe_file(target, data_dir, model.as_deref())
+        .await
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let _ = std::fs::remove_file(&raw);
+    let _ = std::fs::remove_file(&wav);
+    text
+}
+
+/// Télécharge une note vocale WhatsApp via l'API Graph (worker isolé) et la transcrit localement.
+pub async fn whatsapp_audio_transcribe_local(
+    store: &AgentStore,
+    connector_id: &str,
+    media_id: &str,
+) -> Result<String, String> {
+    if !crate::worker::is_worker_context() {
+        return Err("Transcription audio réservée au worker isolé.".into());
+    }
+    let token = secret_value_local(connector_id, "token")
+        .filter(|s| !s.is_empty())
+        .ok_or("Jeton WhatsApp manquant.")?;
+    let http = client(60);
+    let meta: Value = http
+        .get(format!("https://graph.facebook.com/v20.0/{media_id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("WhatsApp média : {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("WhatsApp média JSON : {e}"))?;
+    let url = meta
+        .get("url")
+        .and_then(|v| v.as_str())
+        .ok_or("URL du média WhatsApp absente.")?;
+    let resp = http
+        .get(url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("Téléchargement audio WhatsApp : {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Téléchargement audio WhatsApp HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+    let mime = meta
+        .get("mime_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("audio/ogg");
+    let ext = if mime.contains("mpeg") || mime.contains("mp3") {
+        "mp3"
+    } else if mime.contains("mp4") || mime.contains("m4a") {
+        "m4a"
+    } else if mime.contains("wav") {
+        "wav"
+    } else {
+        "ogg"
+    };
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Lecture audio WhatsApp : {e}"))?;
+    if bytes.len() > 20_000_000 {
+        return Err("Note vocale trop volumineuse.".into());
+    }
+    transcribe_audio_bytes_local(store, &bytes, ext)
+        .await
+        .ok_or_else(|| {
+            "Transcription de la note vocale impossible (whisper/ffmpeg ou modèle manquant).".into()
+        })
+}
+
 /// Builds a multipart/form-data body with text fields and one binary file part.
 pub(crate) fn build_multipart_body(
     fields: &[(&str, &str)],
@@ -5183,16 +5353,62 @@ pub(crate) async fn telegram_poll_local(store: &AgentStore) -> Vec<(String, Stri
                     .as_i64()
                     .map(|n| n.to_string())
                     .unwrap_or_default();
-                let text = msg
+                let mut text = msg
                     .get("text")
                     .and_then(|t| t.as_str())
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                if text.is_empty() || chat.is_empty() {
+                if chat.is_empty() {
                     continue;
                 }
                 if !allowed.is_empty() && !allowed.iter().any(|a| a == &chat || a == "*") {
+                    continue;
+                }
+                if text.is_empty() {
+                    let audio = msg.get("voice").or_else(|| msg.get("audio")).cloned();
+                    if let Some(a) = audio {
+                        if let Some(file_id) = a.get("file_id").and_then(|v| v.as_str()) {
+                            let get_file = format!("https://api.telegram.org/bot{token}/getFile");
+                            if let Ok(fr) = http
+                                .get(&get_file)
+                                .query(&[("file_id", file_id)])
+                                .send()
+                                .await
+                            {
+                                if let Ok(fv) = fr.json::<Value>().await {
+                                    if let Some(fp) =
+                                        fv.pointer("/result/file_path").and_then(|v| v.as_str())
+                                    {
+                                        let file_url = format!(
+                                            "https://api.telegram.org/file/bot{token}/{fp}"
+                                        );
+                                        if let Ok(ar) = http.get(&file_url).send().await {
+                                            let status_ok = ar.status().is_success();
+                                            if status_ok {
+                                                if let Ok(bytes) = ar.bytes().await {
+                                                    if bytes.len() <= 20_000_000 {
+                                                        let ext =
+                                                            fp.rsplit('.').next().unwrap_or("ogg");
+                                                        if let Some(tr) =
+                                                            transcribe_audio_bytes_local(
+                                                                store, &bytes, ext,
+                                                            )
+                                                            .await
+                                                        {
+                                                            text = tr;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if text.is_empty() {
                     continue;
                 }
                 out.push((id.clone(), chat, text));
@@ -5266,6 +5482,28 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Champ requis manquant"), "{err}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_whatsapp_audio_webhook() {
+        let body = json!({
+            "entry": [{"changes": [{"value": {
+                "metadata": {"phone_number_id": "123"},
+                "messages": [
+                    {"from": "33600", "type": "audio", "audio": {"id": "m1", "mime_type": "audio/ogg; codecs=opus"}},
+                    {"from": "33601", "type": "text", "text": {"body": "bonjour"}}
+                ]
+            }}]}]
+        });
+        let audio = parse_whatsapp_audio_webhook(&body);
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].0, "123");
+        assert_eq!(audio[0].1, "33600");
+        assert_eq!(audio[0].2, "m1");
+        assert!(audio[0].3.contains("ogg"));
+        let texts = parse_whatsapp_webhook(&body);
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].2, "bonjour");
     }
 
     #[test]

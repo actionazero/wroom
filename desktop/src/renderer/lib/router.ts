@@ -23,7 +23,7 @@ export type RouteMatch =
   | { name: "ideas" }
   | { name: "automations" }
   | { name: "connectors"; tab?: string }
-  | { name: "activity" }
+  | { name: "activity"; tab?: string }
   | { name: "diagnostics" };
 
 export const NAV = [
@@ -83,7 +83,7 @@ export function match(route: string): RouteMatch {
     case "connectors":
       return { name: "connectors", tab: b };
     case "activity":
-      return { name: "activity" };
+      return { name: "activity", tab: b };
     case "diagnostics":
       return { name: "diagnostics" };
     case "employees":

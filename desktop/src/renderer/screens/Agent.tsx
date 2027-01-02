@@ -192,6 +192,7 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
   const [compareRunId, setCompareRunId] = useState("");
   const [ragSources, setRagSources] = useState<{ runId?: string; items: RagSourceHit[]; embedded?: boolean } | null>(null);
   const [learning, setLearning] = useState(false);
+  const [replaying, setReplaying] = useState(false);
   const togglePlanMode = () => {
     setPlanModeState((v) => {
       const next = !v;
@@ -241,6 +242,24 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
       /* toast */
     } finally {
       setLearning(false);
+    }
+  };
+
+  const replayRun = async () => {
+    const runId = stepsData?.run.id;
+    if (!runId || replaying) return;
+    setReplaying(true);
+    try {
+      const r = await call<{ runId: string; sessionId: string }>("eval.replayRun", { runId });
+      setStepsOpen(false);
+      setSessionId(r.sessionId);
+      void refreshSessions();
+      void loadSession(r.sessionId);
+      pushToast({ tone: "ok", title: t("Exécution rejouée") }, 3000);
+    } catch {
+      /* toast */
+    } finally {
+      setReplaying(false);
     }
   };
 
@@ -1070,7 +1089,12 @@ export function Agent({ embedded = false }: { embedded?: boolean } = {}) {
           onClose={() => setStepsOpen(false)}
           title={t("Étapes de l'exécution")}
           width={820}
-          footer={<Button onClick={() => setStepsOpen(false)}>{t("Fermer")}</Button>}
+          footer={
+            <>
+              <Button variant="secondary" icon={<RefreshCw className="size-4" />} loading={replaying} disabled={!stepsData?.run.id} onClick={() => void replayRun()}>{t("Rejouer cette exécution")}</Button>
+              <Button onClick={() => setStepsOpen(false)}>{t("Fermer")}</Button>
+            </>
+          }
         >
           {stepsLoading ? (
             <div className="flex justify-center py-8"><Spinner label={t("Chargement des étapes…")} /></div>

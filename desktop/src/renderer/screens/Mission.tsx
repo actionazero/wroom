@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowRight, BookOpen, Bot, CheckCircle2, CircleStop, Clock3, ExternalLink, Film, Image as ImageIcon, LayoutDashboard, ListChecks, Play, RefreshCw, ShieldAlert, Sparkles, Timer, Wrench, XCircle } from "lucide-react";
+import { Activity, ArrowRight, BookOpen, Bot, CheckCircle2, CircleStop, Clock3, ExternalLink, Film, Headphones, Image as ImageIcon, LayoutDashboard, ListChecks, Play, RefreshCw, ShieldAlert, Sparkles, Timer, Wrench, XCircle } from "lucide-react";
 import { t } from "@shared/i18n";
 import { formatDateTime, formatElapsed, formatNumber, formatTime } from "@shared/format";
 import { call } from "../lib/api";
@@ -10,6 +10,7 @@ import { navigate } from "../lib/router";
 import { onEntity, pushToast, setState, useUi } from "../lib/store";
 import { thumbUrl } from "../lib/ui";
 import { Button, Pill, SectionTitle, Spinner } from "../components/ui";
+import { Dialog } from "../components/Overlay";
 
 export interface MissionStep {
   ts: number;
@@ -216,6 +217,10 @@ export function Mission() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [audioBusy, setAudioBusy] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioResult, setAudioResult] = useState<{ title: string; script: string; path: string; audioBase64: string; mime: string; durationMs?: number; engine?: string; usedModel?: boolean } | null>(null);
   const liveApproval = useUi((s) => s.approval);
   const now = useNow(1000);
   const alive = useRef(true);
@@ -279,10 +284,11 @@ export function Mission() {
 
   const quickActions = useMemo(
     () => [
-      { title: t("Créer une campagne visuelle"), prompt: t("Crée un visuel de campagne pour ma marque : packshot produit sur fond clair, lumière dorée. Inspecte le rendu, retouche-le au format Instagram, prépare une légende et un post Facebook, puis demande mon accord avant de publier.") },
-      { title: t("Analyser mes performances Meta Ads"), prompt: t("Analyse mes performances Meta Ads des 7 derniers jours et propose un plan d'action concret pour la semaine prochaine.") },
-      { title: t("Trier ma Bibliothèque"), prompt: t("Recherche mes médias récents dans la Bibliothèque et propose les trois meilleurs candidats pour une publication Instagram, avec un format adapté pour chacun.") },
-      { title: t("Brief du matin"), prompt: t("Fais le point sur mes objectifs actifs, mes rappels et mes derniers e-mails non lus, puis propose la prochaine action utile.") },
+      { title: t("Créer une campagne visuelle"), prompt: t("Crée un visuel de campagne pour ma marque : packshot produit sur fond clair, lumière dorée. Inspecte le rendu, retouche-le au format Instagram, prépare une légende et un post Facebook, puis demande mon accord avant de publier."), audio: false },
+      { title: t("Analyser mes performances Meta Ads"), prompt: t("Analyse mes performances Meta Ads des 7 derniers jours et propose un plan d'action concret pour la semaine prochaine."), audio: false },
+      { title: t("Trier ma Bibliothèque"), prompt: t("Recherche mes médias récents dans la Bibliothèque et propose les trois meilleurs candidats pour une publication Instagram, avec un format adapté pour chacun."), audio: false },
+      { title: t("Brief du matin"), prompt: t("Fais le point sur mes objectifs actifs, mes rappels et mes derniers e-mails non lus, puis propose la prochaine action utile."), audio: false },
+      { title: t("Briefing audio"), prompt: "", audio: true },
     ],
     [],
   );
@@ -343,6 +349,26 @@ export function Mission() {
     const ids = (snap?.recentAssets ?? []).map((a) => a.id);
     setState({ lightbox: { assetId: asset.id, ids } });
     navigate("/library");
+  };
+
+  const generateBriefing = async () => {
+    setAudioBusy(true);
+    setAudioError(null);
+    try {
+      const r = await call<{ title: string; script: string; path: string; audioBase64: string; mime: string; durationMs?: number; engine?: string; usedModel?: boolean }>("audio.briefing", { topic: "" });
+      setAudioResult(r);
+    } catch (e) {
+      setAudioError((e as Error).message);
+    } finally {
+      setAudioBusy(false);
+    }
+  };
+
+  const openBriefing = () => {
+    setAudioOpen(true);
+    setAudioResult(null);
+    setAudioError(null);
+    void generateBriefing();
   };
 
   const browserRunning = snap?.browser?.running === true;
@@ -659,7 +685,7 @@ export function Mission() {
                     <button
                       key={q.title}
                       type="button"
-                      onClick={() => startMission(q.prompt)}
+                      onClick={() => (q.audio ? openBriefing() : startMission(q.prompt))}
                       className="group flex items-center gap-2 rounded-[11px] border border-line/70 bg-ink/[0.025] px-3 py-2 text-left text-xs font-medium text-ink-2 transition-colors hover:border-accent/40 hover:bg-accent/[0.06] hover:text-ink"
                     >
                       <Wrench className="size-3.5 shrink-0 text-ink-3 transition-colors group-hover:text-accent-ink" aria-hidden />
@@ -707,6 +733,48 @@ export function Mission() {
           </div>
         </>
       )}
+      <Dialog
+        open={audioOpen}
+        onClose={() => { if (!audioBusy) setAudioOpen(false); }}
+        dismissable={!audioBusy}
+        title={t("Briefing audio")}
+        width={620}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setAudioOpen(false)} disabled={audioBusy}>{t("Fermer")}</Button>
+            <Button variant="secondary" icon={<RefreshCw className="size-4" />} loading={audioBusy} onClick={() => void generateBriefing()}>{t("Régénérer")}</Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3" data-testid="audio-briefing-dialog">
+          <p className="text-sm text-ink-2">{t("Wroom résume vos objectifs actifs, vos dernières activités et vos suggestions, puis synthétise un briefing parlé avec la voix locale (Piper ou espeak-ng).")}</p>
+          {audioBusy && (
+            <div className="flex items-center gap-2 rounded-[12px] border border-line/70 bg-ink/[0.02] px-3 py-3 text-sm text-ink-2" role="status">
+              <Spinner className="size-4" label={t("Génération du briefing audio…")} />
+              {t("Génération du briefing audio…")}
+            </div>
+          )}
+          {audioError && <p className="rounded-[10px] bg-danger/10 px-3 py-2 text-sm text-danger-ink" role="alert">{audioError}</p>}
+          {audioResult && (
+            <>
+              <div className="rounded-[12px] border border-line/70 bg-ink/[0.02] p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Headphones className="size-4 text-accent-ink" aria-hidden />
+                  <h3 className="text-sm font-semibold text-ink">{audioResult.title}</h3>
+                  {audioResult.engine && <Pill tone="neutral">{audioResult.engine}</Pill>}
+                  {audioResult.durationMs ? <span className="font-mono text-[11px] text-ink-3">{formatElapsed(audioResult.durationMs)}</span> : null}
+                </div>
+                <audio controls autoPlay src={`data:${audioResult.mime || "audio/wav"};base64,${audioResult.audioBase64}`} className="mt-3 w-full" aria-label={t("Lecture du briefing audio")} />
+                <p className="mt-2 break-all font-mono text-[10px] text-ink-3">{audioResult.path}</p>
+              </div>
+              <div>
+                <div className="text-sm font-medium text-ink">{t("Transcription du briefing")}</div>
+                <p className="scroll-area mt-1.5 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-[12px] bg-ink/5 p-3 text-sm leading-relaxed text-ink-2">{audioResult.script}</p>
+              </div>
+            </>
+          )}
+        </div>
+      </Dialog>
     </div>
   );
 }

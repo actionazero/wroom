@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Documentation — Wroom 0.53.0</title>
-  <meta name="description" content="Complete Wroom 0.53.0 guide: installation, providers, Studio (Images, Video, Auto, Chat, Agent), Library, Meta connectors (Instagram, Facebook, Ads, WhatsApp), memory, reminders, health, updates and troubleshooting.">
+  <title>Documentation — Wroom 0.54.0</title>
+  <meta name="description" content="Complete Wroom 0.54.0 guide: installation, providers, Studio (Images, Video, Auto, Chat, Agent), Library, Meta connectors (Instagram, Facebook, Ads, WhatsApp), memory, reminders, health, updates and troubleshooting.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08070f">
   <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
@@ -19,12 +19,12 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Wroom">
   <meta property="og:locale" content="en_US">
-  <meta property="og:title" content="Wroom 0.53.0 Documentation">
+  <meta property="og:title" content="Wroom 0.54.0 Documentation">
   <meta property="og:description" content="Installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
   <meta property="og:url" content="https://actionazero.github.io/wroom/en/documentation/">
   <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Wroom 0.53.0 Documentation">
+  <meta name="twitter:title" content="Wroom 0.54.0 Documentation">
   <meta name="twitter:description" content="The complete Wroom guide: installation, providers, Studio, Library, Meta connectors, memory, reminders, health, updates and troubleshooting.">
   <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
 </head>
@@ -36,7 +36,7 @@
     <div class="container header-inner">
       <a class="brand" href="../" aria-label="Wroom — home">
         <img src="../../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.53.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.54.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-link" href="../#features">Features</a>
@@ -82,7 +82,7 @@
       </nav>
       <div class="docs-hero-row">
         <div>
-          <h1>Wroom Documentation <span class="version-pill">v0.53.0</span></h1>
+          <h1>Wroom Documentation <span class="version-pill">v0.54.0</span></h1>
           <p>Everything you need to install Wroom, connect your providers, create in the Studio, publish to Instagram and Facebook, delegate to the agent and keep your system healthy.</p>
         </div>
         <div class="docs-hero-actions">
@@ -141,7 +141,7 @@
       </button>
 
       <div class="doc-intro">
-        <p><strong>Welcome to the Wroom documentation.</strong> This guide covers version <strong>0.53.0</strong> (dark or light theme, French or English interface). The screenshots are real; the data shown is sample data.</p>
+        <p><strong>Welcome to the Wroom documentation.</strong> This guide covers version <strong>0.54.0</strong> (dark or light theme, French or English interface). The screenshots are real; the data shown is sample data.</p>
         <p>Wroom is a <strong>local-first Linux desktop app</strong> (Tauri 2 + Rust + React): no sign-up, no Wroom servers. You choose your providers and connectors, and your keys stay in the system keychain.</p>
         <div class="quick-links">
           <a class="chip accent" href="#installation">Install Wroom</a>
@@ -192,7 +192,7 @@
       <section class="doc-section" id="installation">
         <span class="doc-kicker">02 · Discover</span>
         <h2>Installation &amp; first run <a class="anchor" href="#installation" aria-label="Link to Installation"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
-        <p class="doc-lead">Wroom 0.53.0 is distributed for <strong>Linux x86_64</strong>. GitHub packages are built by the <em>Release</em> workflow on every <code>v*</code> tag; you can also build everything locally without GitHub.</p>
+        <p class="doc-lead">Wroom 0.54.0 is distributed for <strong>Linux x86_64</strong>. GitHub packages are built by the <em>Release</em> workflow on every <code>v*</code> tag; you can also build everything locally without GitHub.</p>
 
         <h3>Package formats</h3>
         <div class="doc-table-wrap">
@@ -200,10 +200,10 @@
             <thead><tr><th>Format</th><th>Distributions</th><th>Installation</th></tr></thead>
             <tbody>
               <tr><td><strong>Arch</strong> <code>.pkg.tar.zst</code></td><td>Arch Linux, Mainstream OS</td><td><code>./packaging/arch/build-pkg.sh --install</code> (builds then installs via <code>pkexec pacman -U</code>)</td></tr>
-              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.53.0_amd64.deb</code></td></tr>
-              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.53.0-1.x86_64.rpm</code></td></tr>
-              <tr><td><strong>AppImage</strong></td><td>Any x86_64 distribution</td><td><code>chmod +x Wroom_0.53.0_amd64.AppImage &amp;&amp; ./Wroom_0.53.0_amd64.AppImage</code></td></tr>
-              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Any x86_64 distribution</td><td><code>tar -xzf wroom-v0.53.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
+              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.54.0_amd64.deb</code></td></tr>
+              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.54.0-1.x86_64.rpm</code></td></tr>
+              <tr><td><strong>AppImage</strong></td><td>Any x86_64 distribution</td><td><code>chmod +x Wroom_0.54.0_amd64.AppImage &amp;&amp; ./Wroom_0.54.0_amd64.AppImage</code></td></tr>
+              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Any x86_64 distribution</td><td><code>tar -xzf wroom-v0.54.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -219,10 +219,10 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <div class="doc-code">
           <div class="code-head"><span>bash — full local build</span></div>
           <pre><code>./packaging/local/build-all.sh
-# → dist/local-release/wroom-0.53.0/
-#    wroom-0.53.0-1-x86_64.pkg.tar.zst
-#    Wroom_0.53.0_amd64.deb · Wroom-0.53.0-1.x86_64.rpm
-#    Wroom_0.53.0_amd64.AppImage · wroom-v0.53.0-linux-x86_64.tar.gz
+# → dist/local-release/wroom-0.54.0/
+#    wroom-0.54.0-1-x86_64.pkg.tar.zst
+#    Wroom_0.54.0_amd64.deb · Wroom-0.54.0-1.x86_64.rpm
+#    Wroom_0.54.0_amd64.AppImage · wroom-v0.54.0-linux-x86_64.tar.gz
 #    SHA256SUMS.txt · update-manifest.json · UPDATE_PUBLIC_KEY.txt</code></pre>
         </div>
 
@@ -791,6 +791,20 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
           <li><strong>IPC</strong>: <code>agentProfile.list</code>, <code>agentProfile.get</code>, <code>agentProfile.save</code>, <code>agentProfile.toggle</code>, <code>agentProfile.delete</code>; <code>agentProfile</code> event.</li>
         </ul>
 
+        <h3 id="studio-evals"><span class="h3-tag">0.54</span> Evaluations, replay &amp; audio briefing</h3>
+        <p>Since 0.54.0, Wroom measures agent reliability with evaluation scenarios, replays runs and produces a spoken audio briefing; Telegram/WhatsApp voice notes are transcribed locally.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../../assets/screens/evals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Activity › Evaluations screen: three test scenarios with expected and forbidden tools, pass rate, cost and duration KPIs, passed and failed results with detailed checks and Replay buttons." data-caption="Wroom Evaluations — scenarios, KPIs, per-check verification and run replay.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Real screenshot — scenarios, pass rate, total cost, per-check verification and run replay.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Scenarios</strong>: <strong>Activity › Evaluations</strong> tab (<code>/activity/evaluations</code>, SQLite migration v14: <code>eval_cases</code>, <code>eval_results</code>). Each scenario defines a prompt, expected tools, forbidden tools, expected text (case-insensitive), an optional agent profile and provider/model.</li>
+          <li><strong>Execution &amp; checks</strong>: “Run” or “Evaluate all” executes a real agent mission (same policies, approvals, Sentinel and profiles). The engine waits for completion (300 s max), checks status, every expected/forbidden tool and expected text, then records checks, tokens, estimated cost and duration. KPIs show active scenarios, pass rate, total cost and average duration.</li>
+          <li><strong>Replay</strong>: “Replay” on a result (<code>eval.replayRun</code>) or “Replay this run” in a run’s steps; relaunches in a new session with the same prompt, model, effort and profile. Commands: <code>eval.list</code>, <code>eval.caseSave</code>, <code>eval.caseDelete</code>, <code>eval.runCase</code>, <code>eval.runAll</code>, <code>eval.replayRun</code>, <code>eval</code> event.</li>
+          <li><strong>Audio briefing</strong>: from <strong>Mission Control › Audio briefing</strong> (<code>audio.briefing</code>), Wroom summarises active goals, latest runs and suggestions, writes a spoken script (utility model or local fallback), synthesises it with Piper or espeak-ng, saves it as WAV under <code>audio/</code> and plays it in a modal with transcript.</li>
+          <li><strong>Incoming voice notes</strong>: Telegram (polling) and WhatsApp (Cloud webhook, download through the isolated worker) voice messages are converted with <code>ffmpeg</code> and transcribed locally with <code>whisper.cpp</code> before being handled by the agent; replies are sent back as text on the channel.</li>
+        </ul>
+
         <h3>24/7 service (window closed)</h3>
         <p>Enable the systemd user service from <strong>Connectors › Browser, voice &amp; agent</strong> or from the command line. The unit <code>~/.config/systemd/user/wroom.service</code> starts <code>wroom --background</code> after the graphical session, with automatic restart on failure.</p>
         <div class="doc-code">
@@ -998,8 +1012,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
           <div class="code-head"><span>bash — local release + signed manifest</span></div>
           <pre><code>./packaging/local/build-all.sh
 # Also generates:
-#   dist/local-release/wroom-0.53.0/update-manifest.json
-#   dist/local-release/wroom-0.53.0/UPDATE_PUBLIC_KEY.txt
+#   dist/local-release/wroom-0.54.0/update-manifest.json
+#   dist/local-release/wroom-0.54.0/UPDATE_PUBLIC_KEY.txt
 #
 # Ed25519 private key: ~/.config/wroom/update-signing-key.pem (mode 600)
 # → back it up: without it you cannot sign a manifest accepted by
@@ -1009,12 +1023,12 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         <div class="doc-code">
           <div class="code-head"><span>json — sample manifest</span></div>
           <pre><code>{
-  "version": "0.53.0",
-  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.53.0/wroom-0.53.0-1-x86_64.pkg.tar.zst",
+  "version": "0.54.0",
+  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.54.0/wroom-0.54.0-1-x86_64.pkg.tar.zst",
   "sha256": "&lt;package sha256 digest&gt;",
   "bytes": 14283270,
   "signature": "&lt;Ed25519 signature hex (128 chars)&gt;",
-  "notes": "Signed local update Wroom 0.53.0",
+  "notes": "Signed local update Wroom 0.54.0",
   "page": null
 }</code></pre>
         </div>
@@ -1106,6 +1120,14 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
             <div class="faq-body"><p>Official packages and documentation target <strong>Linux x86_64</strong>. The Tauri 2 + Rust + React stack is cross-platform in principle, but Windows and macOS are neither packaged nor tested in this repository. For mobile access, use the PWA served by the local API.</p></div>
           </details>
           <details class="faq-item">
+            <summary>How do I check the reliability of my models and profiles?</summary>
+            <div class="faq-body"><p>In Activity › Evaluations, create scenarios (prompt, expected/forbidden tools, expected text, profile). Each launch runs a real mission, automatically checks each criterion and records result, cost, tokens and duration. You can evaluate all, rerun a scenario or replay a run. Scenarios are billed like normal missions.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>How do the audio briefing and voice notes work?</summary>
+            <div class="faq-body"><p>From Mission Control › Audio briefing, Wroom summarises your goals and activity, writes a spoken script, synthesises it with the local voice (Piper or espeak-ng), plays it with its transcript and saves it as WAV. Telegram and WhatsApp voice notes are downloaded, converted with ffmpeg and transcribed locally with whisper.cpp before the agent handles them (text reply).</p></div>
+          </details>
+          <details class="faq-item">
             <summary>How does the specialist agent team work?</summary>
             <div class="faq-body"><p>In Goals › Agent team, create profiles with role, instructions, provider/model, allowed tools and max steps, or start from the presets. Each DAG task can be assigned to a profile (suggested by the AI planner or chosen in the editor). At runtime the profile enforces its instructions, model, tools and step limit. Independent branches run in parallel (2 by default, up to 4) without changing approvals, Sentinel or crash resume.</p></div>
           </details>
@@ -1187,7 +1209,7 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
         <div class="footer-legal">
           <a href="../">Home</a>
           <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
-          <span>Documentation v0.53.0.</span>
+          <span>Documentation v0.54.0.</span>
         </div>
       </div>
     </div>

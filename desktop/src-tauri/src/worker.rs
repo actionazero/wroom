@@ -422,6 +422,27 @@ pub async fn telegram_poll(data_dir: &Path) -> Result<Vec<(String, String, Strin
     Ok(out)
 }
 
+pub async fn whatsapp_audio_transcribe(
+    data_dir: &Path,
+    connector_id: &str,
+    media_id: &str,
+) -> Result<String, String> {
+    let v = request(
+        "whatsapp_audio",
+        json!({
+            "dataDir": data_dir.to_string_lossy(),
+            "connectorId": connector_id,
+            "mediaId": media_id
+        }),
+        120,
+    )
+    .await?;
+    Ok(v.get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string())
+}
+
 pub async fn secret_set(id: &str, value: &str) -> Result<(), String> {
     request("secret_set", json!({"id": id, "value": value}), 15)
         .await
@@ -621,6 +642,16 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
                 .iter()
                 .map(|(a, b, c)| json!([a, b, c]))
                 .collect::<Vec<_>>()))
+        }
+        "whatsapp_audio" => {
+            let data_dir = req_str(&req, "dataDir")?;
+            let connector_id = req_str(&req, "connectorId")?;
+            let media_id = req_str(&req, "mediaId")?;
+            let store = AgentStore::new(Path::new(data_dir));
+            let text =
+                crate::connectors::whatsapp_audio_transcribe_local(&store, connector_id, media_id)
+                    .await?;
+            Ok(json!({"text": text}))
         }
         "secret_set" => {
             let id = req_str(&req, "id")?;

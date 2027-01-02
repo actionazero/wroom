@@ -29,6 +29,8 @@ export interface MockOptions {
   sentinelCapabilities?: Record<string, unknown>[];
   skills?: Record<string, unknown>[];
   agentProfiles?: Record<string, unknown>[];
+  evalCases?: Record<string, unknown>[];
+  evalResults?: Record<string, unknown>[];
 }
 
 const SETTINGS = {
@@ -243,6 +245,8 @@ function buildOptions(opts: MockOptions) {
     goals: opts.goals ?? [],
     sentinelCaps: opts.sentinelCapabilities ?? [],
     agentProfiles: opts.agentProfiles ?? [],
+    evalCases: opts.evalCases ?? [],
+    evalResults: opts.evalResults ?? [],
     jobs: [] as Record<string, unknown>[],
     tools: [
       { name: "web_fetch", description: "Lire une page web", policy: "allow" },
@@ -929,6 +933,99 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
         case "mcpServer.toggle":
         case "mcpServer.refresh":
           return ok({});
+        case "eval.list": {
+          const results: Any[] = clone(state.evalResults as Any[]);
+          const cases: Any[] = clone(state.evalCases as Any[]);
+          const finished = results.filter((r: Any) => r.status !== "running");
+          const passed = finished.filter((r: Any) => r.passed).length;
+          const totalCost = finished.reduce((n: number, r: Any) => n + Number(r.costUsd ?? 0), 0);
+          const totalDuration = finished.reduce((n: number, r: Any) => n + Number(r.durationMs ?? 0), 0);
+          return ok({
+            cases,
+            results,
+            summary: {
+              cases: cases.length,
+              enabledCases: cases.filter((c: Any) => c.enabled !== false).length,
+              results: finished.length,
+              passed,
+              failed: finished.length - passed,
+              running: results.filter((r: Any) => r.status === "running").length,
+              passRate: finished.length ? Math.round((passed * 100) / finished.length) : 0,
+              totalCostUsd: totalCost,
+              avgDurationMs: finished.length ? Math.round(totalDuration / finished.length) : 0,
+            },
+          });
+        }
+        case "eval.caseSave": {
+          const now = Date.now();
+          let c = inp.id ? (state.evalCases as Any[]).find((x) => x.id === inp.id) : null;
+          if (!c) {
+            c = { id: `eval_e2e_${seq++}`, createdAt: now };
+            state.evalCases.unshift(c);
+          }
+          Object.assign(c, {
+            name: inp.name, prompt: inp.prompt, expectTools: [...(inp.expectTools ?? [])],
+            forbidTools: [...(inp.forbidTools ?? [])], expectText: inp.expectText ?? "",
+            profileId: inp.profileId ?? null, providerId: inp.providerId ?? null, model: inp.model ?? null,
+            enabled: inp.enabled !== false, updatedAt: now,
+          });
+          emit("eval", { action: "case", case: clone(c) });
+          return ok({ id: c.id, case: clone(c), cases: clone(state.evalCases) });
+        }
+        case "eval.caseDelete":
+          state.evalCases = (state.evalCases as Any[]).filter((c) => c.id !== inp.id);
+          emit("eval", { action: "caseDeleted", id: inp.id });
+          return ok({ deleted: true });
+        case "eval.runCase": {
+          const c = (state.evalCases as Any[]).find((x) => x.id === inp.id);
+          if (!c) return fail("Scénario d'évaluation introuvable.");
+          const now = Date.now();
+          const rid = `run_eval_${seq++}`;
+          const sid = `ses_eval_${seq++}`;
+          const result = {
+            id: `evr_e2e_${seq++}`, caseId: c.id, caseName: c.name, runId: rid, sessionId: sid,
+            profileId: c.profileId ?? null, providerId: c.providerId ?? null, model: c.model ?? "modele-test",
+            status: "completed", passed: true,
+            checks: [{ name: "completed", ok: true, detail: "Exécution terminée" }, ...(c.expectTools ?? []).map((tool: string) => ({ name: `tool:${tool}`, ok: true, detail: `Outil « ${tool} » appelé` }))],
+            error: null, tokens: 640, costUsd: 0.0024, durationMs: 1800, createdAt: now, endedAt: now + 1800,
+          };
+          state.evalResults.unshift(result);
+          state.sessions.unshift({ id: sid, title: `Évaluation · ${c.name}`, kind: "main", createdAt: now, updatedAt: now });
+          emit("eval", { action: "finished", result: clone(result) });
+          return ok({ started: true, caseId: c.id });
+        }
+        case "eval.runAll": {
+          const enabled = (state.evalCases as Any[]).filter((c) => c.enabled !== false);
+          if (!enabled.length) return fail("Aucun scénario actif à évaluer.");
+          for (const c of enabled) {
+            const now = Date.now();
+            const rid = `run_eval_${seq++}`;
+            const sid = `ses_eval_${seq++}`;
+            state.evalResults.unshift({
+              id: `evr_e2e_${seq++}`, caseId: c.id, caseName: c.name, runId: rid, sessionId: sid,
+              profileId: c.profileId ?? null, providerId: null, model: "modele-test", status: "completed", passed: true,
+              checks: [{ name: "completed", ok: true, detail: "Exécution terminée" }],
+              error: null, tokens: 500, costUsd: 0.0015, durationMs: 1200, createdAt: now, endedAt: now + 1200,
+            });
+          }
+          emit("eval", { action: "batchDone" });
+          return ok({ started: true, count: enabled.length });
+        }
+        case "eval.replayRun": {
+          const now = Date.now();
+          const rid = `run_replay_${seq++}`;
+          const sid = `ses_replay_${seq++}`;
+          state.sessions.unshift({ id: sid, title: "Rejeu", kind: "main", createdAt: now, updatedAt: now });
+          return ok({ runId: rid, sessionId: sid, run: { id: rid, sessionId: sid, status: "running", createdAt: now } });
+        }
+        case "audio.briefing": {
+          return ok({
+            title: "Briefing audio", script: "Bonjour, voici votre briefing Wroom. Deux objectifs sont actifs : Campagne Aube et Veille marché. Priorité du jour : préparer le packshot et demander votre accord avant publication.",
+            path: "/home/test/.local/share/wroom/audio/briefing-e2e.wav", mime: "audio/wav",
+            audioBase64: "UklGRmQGAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            durationMs: 12000, engine: "espeak", usedModel: true, createdAt: Date.now(),
+          });
+        }
         case "agentProfile.list":
           return ok({ items: clone(state.agentProfiles) });
         case "agentProfile.get": {

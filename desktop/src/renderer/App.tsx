@@ -269,7 +269,7 @@ export function App() {
       view = <Connectors initialTab={r.tab} />;
       break;
     case "activity":
-      view = <Activity />;
+      view = <Activity initialTab={r.tab} />;
       break;
     case "diagnostics":
       view = <Diagnostics />;

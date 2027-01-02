@@ -7018,6 +7018,238 @@ fn mission_run_view(store: &AgentStore, run: &Value, pricing: &str) -> Value {
     v
 }
 
+/// Vérifie les critères d'un scénario (statut, outils attendus/interdits, texte attendu).
+fn eval_checks(
+    case: &Value,
+    status: &str,
+    result_text: &str,
+    run_error: Option<&str>,
+    tool_names: &std::collections::HashSet<String>,
+) -> (bool, Vec<Value>) {
+    let mut checks: Vec<Value> = Vec::new();
+    checks.push(json!({
+        "name": "completed",
+        "ok": status == "completed",
+        "detail": if status == "completed" { "Exécution terminée".to_string() } else { run_error.unwrap_or("Statut non terminé").to_string() }
+    }));
+    let expected: Vec<String> = case["expectTools"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    for tool in expected {
+        let ok = tool_names.contains(&tool);
+        checks.push(json!({
+            "name": format!("tool:{tool}"),
+            "ok": ok,
+            "detail": if ok { format!("Outil « {tool} » appelé") } else { format!("Outil « {tool} » attendu mais absent") }
+        }));
+    }
+    let forbidden: Vec<String> = case["forbidTools"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    for tool in forbidden {
+        let used = tool_names.contains(&tool);
+        checks.push(json!({
+            "name": format!("forbid:{tool}"),
+            "ok": !used,
+            "detail": if used { format!("Outil interdit « {tool} » appelé") } else { format!("Outil interdit « {tool} » non appelé") }
+        }));
+    }
+    let expect_text = case["expectText"].as_str().unwrap_or("").trim();
+    if !expect_text.is_empty() {
+        let ok = result_text
+            .to_lowercase()
+            .contains(&expect_text.to_lowercase());
+        checks.push(json!({
+            "name": "text",
+            "ok": ok,
+            "detail": if ok { format!("Texte attendu trouvé : « {expect_text} »") } else { format!("Texte attendu absent : « {expect_text} »") }
+        }));
+    }
+    let passed = status == "completed" && checks.iter().all(|c| c["ok"].as_bool() == Some(true));
+    (passed, checks)
+}
+
+/// Exécute un scénario d'évaluation : lance un run avec le prompt et le profil demandés, attend
+/// sa fin (max 5 min), vérifie les outils et le texte attendus, puis enregistre le résultat.
+async fn execute_eval_case(app: &AppHandle, case: &Value) -> Result<Value, String> {
+    let store = app.state::<AppState>().agent.clone();
+    let case_id = case["id"].as_str().unwrap_or("").to_string();
+    let case_name = case["name"].as_str().unwrap_or("Scénario").to_string();
+    let case_profile = case["profileId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .and_then(|id| store.agent_profile_get(id))
+        .filter(|p| p["enabled"].as_bool() != Some(false));
+    let profile_id = case_profile
+        .as_ref()
+        .and_then(|p| p["id"].as_str())
+        .map(String::from);
+    let provider_id = case["providerId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            case_profile
+                .as_ref()
+                .and_then(|p| p["providerId"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+    let model = case["model"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            case_profile
+                .as_ref()
+                .and_then(|p| p["model"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
+    let result_id = store.eval_result_create(
+        if case_id.is_empty() {
+            None
+        } else {
+            Some(&case_id)
+        },
+        &case_name,
+        profile_id.as_deref(),
+        provider_id.as_deref(),
+        model.as_deref(),
+    )?;
+    emit_agent(
+        app,
+        "eval",
+        json!({"action": "started", "resultId": result_id, "caseId": case_id}),
+    );
+    let mut input = json!({
+        "prompt": case["prompt"].as_str().unwrap_or(""),
+        "source": "eval",
+        "origin": format!("eval:{case_id}")
+    });
+    if let Some(pid) = &provider_id {
+        input["providerId"] = json!(pid);
+    }
+    if let Some(m) = &model {
+        input["model"] = json!(m);
+    }
+    if let Some(prof) = &profile_id {
+        input["agentId"] = json!(prof);
+    }
+    let start = match start_run(app, &input).await {
+        Ok(res) => res,
+        Err(e) => {
+            let checks = json!([{"name": "start", "ok": false, "detail": e}]);
+            let _ =
+                store.eval_result_finish(&result_id, "failed", false, &checks, Some(&e), 0, 0.0, 0);
+            emit_agent(
+                app,
+                "eval",
+                json!({"action": "finished", "result": store.eval_result_get(&result_id)}),
+            );
+            return Err(e);
+        }
+    };
+    let run_id = start["runId"].as_str().unwrap_or("").to_string();
+    let session_id = start["sessionId"].as_str().unwrap_or("").to_string();
+    if run_id.is_empty() {
+        let e = "Lancement de l'évaluation impossible (run vide).".to_string();
+        let _ =
+            store.eval_result_finish(&result_id, "failed", false, &json!([]), Some(&e), 0, 0.0, 0);
+        return Err(e);
+    }
+    let _ = store.eval_result_set_run(&result_id, &run_id, &session_id);
+    // Attente de la fin du run (5 min max).
+    let started_wait = std::time::Instant::now();
+    let mut run_json = Value::Null;
+    loop {
+        let Some(r) = store.run_get(&run_id) else {
+            break;
+        };
+        let st = r["status"].as_str().unwrap_or("").to_string();
+        run_json = r;
+        if st != "running" && st != "queued" {
+            break;
+        }
+        if started_wait.elapsed().as_secs() >= 300 {
+            let _ = store.run_cancel(&run_id);
+            if let Some(tx) = app
+                .state::<AppState>()
+                .run_cancels
+                .lock()
+                .await
+                .get(&run_id)
+            {
+                let _ = tx.send(true);
+            }
+            let e = "Délai d'évaluation dépassé (300 s).".to_string();
+            let _ = store.eval_result_finish(
+                &result_id,
+                "failed",
+                false,
+                &json!([]),
+                Some(&e),
+                0,
+                0.0,
+                300_000,
+            );
+            emit_agent(
+                app,
+                "eval",
+                json!({"action": "finished", "result": store.eval_result_get(&result_id)}),
+            );
+            return Ok(json!({"resultId": result_id, "status": "failed", "passed": false}));
+        }
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+    let status = run_json["status"].as_str().unwrap_or("failed").to_string();
+    let result_text = run_json["result"].as_str().unwrap_or("").to_string();
+    let run_error = run_json["error"].as_str().map(String::from);
+    let steps = store.audit_list_for_run(&run_id, 300).unwrap_or_default();
+    let tool_names: std::collections::HashSet<String> = steps
+        .iter()
+        .filter(|s| matches!(s["kind"].as_str(), Some("tool") | Some("subagent_tool")))
+        .filter_map(|s| s["tool"].as_str().map(String::from))
+        .collect();
+    let (passed, checks) = eval_checks(
+        case,
+        &status,
+        &result_text,
+        run_error.as_deref(),
+        &tool_names,
+    );
+    let tokens = run_json["tokens"].as_i64().unwrap_or(0);
+    let used_model = run_json["model"].as_str().unwrap_or("").to_string();
+    let pricing = kv_str(&store, "pricingOverrides", "");
+    let cost_usd = estimate_usage_cost_with_override(&used_model, tokens / 2, tokens / 2, &pricing);
+    let created_at = run_json["createdAt"].as_i64().unwrap_or(now_ms());
+    let ended_at = run_json["endedAt"].as_i64().unwrap_or_else(now_ms);
+    let duration_ms = (ended_at - created_at).max(0);
+    let _ = store.eval_result_finish(
+        &result_id,
+        &status,
+        passed,
+        &json!(checks),
+        run_error.as_deref(),
+        tokens,
+        cost_usd,
+        duration_ms,
+    );
+    let result = store.eval_result_get(&result_id).unwrap_or(Value::Null);
+    emit_agent(app, "eval", json!({"action": "finished", "result": result}));
+    Ok(result)
+}
+
 /// Construit le snapshot Mission Control à partir de données déjà collectées (testable sans AppHandle).
 fn build_mission_snapshot(
     store: &AgentStore,
@@ -9804,6 +10036,157 @@ pub async fn handle_command(
             })
             .await))
         }
+        "eval.list" => Some(ok((|| {
+            let cases = store.eval_cases_list();
+            let results = store.eval_results_list(120);
+            let finished: Vec<&Value> = results
+                .iter()
+                .filter(|r| r["status"].as_str() != Some("running"))
+                .collect();
+            let passed = finished.iter().filter(|r| r["passed"].as_bool() == Some(true)).count();
+            let total_cost: f64 = finished.iter().filter_map(|r| r["costUsd"].as_f64()).sum();
+            let total_duration: i64 = finished.iter().filter_map(|r| r["durationMs"].as_i64()).sum();
+            let pass_rate = if finished.is_empty() { 0.0 } else { (passed as f64 * 100.0 / finished.len() as f64).round() };
+            Ok(json!({
+                "cases": cases,
+                "results": results,
+                "summary": {
+                    "cases": cases.len(),
+                    "enabledCases": cases.iter().filter(|c| c["enabled"].as_bool() != Some(false)).count(),
+                    "results": finished.len(),
+                    "passed": passed,
+                    "failed": finished.len().saturating_sub(passed),
+                    "running": results.iter().filter(|r| r["status"].as_str() == Some("running")).count(),
+                    "passRate": pass_rate,
+                    "totalCostUsd": (total_cost * 1_000_000.0).round() / 1_000_000.0,
+                    "avgDurationMs": if finished.is_empty() { 0 } else { total_duration / finished.len() as i64 }
+                }
+            }))
+        })())),
+        "eval.caseSave" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            let name = input.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let prompt = input.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+            let list = |key: &str| -> Vec<String> {
+                input
+                    .get(key)
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default()
+            };
+            let expect_tools = list("expectTools");
+            let forbid_tools = list("forbidTools");
+            let expect_text = input.get("expectText").and_then(|v| v.as_str()).unwrap_or("");
+            let profile_id = input.get("profileId").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+            if let Some(pid) = profile_id {
+                if store.agent_profile_get(pid.trim()).is_none() {
+                    return Err("Profil d'agent introuvable.".into());
+                }
+            }
+            let provider_id = input.get("providerId").and_then(|v| v.as_str());
+            let model = input.get("model").and_then(|v| v.as_str());
+            let enabled = input.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let cid = store.eval_case_save(
+                id,
+                name,
+                prompt,
+                &expect_tools,
+                &forbid_tools,
+                expect_text,
+                profile_id,
+                provider_id,
+                model,
+                enabled,
+            )?;
+            let case = store.eval_case_get(&cid);
+            emit_agent(&app, "eval", json!({"action": "case", "case": case}));
+            Ok(json!({"id": cid, "case": case, "cases": store.eval_cases_list()}))
+        })())),
+        "eval.caseDelete" => Some(ok((|| {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let deleted = store.eval_case_delete(id)?;
+            emit_agent(&app, "eval", json!({"action": "caseDeleted", "id": id}));
+            Ok(json!({"deleted": deleted}))
+        })())),
+        "eval.runCase" => {
+            let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match store.eval_case_get(id) {
+                Some(case) => {
+                    let app2 = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = execute_eval_case(&app2, &case).await;
+                    });
+                    Some(ok(Ok(json!({"started": true, "caseId": id}))))
+                }
+                None => Some(ok(Err("Scénario d'évaluation introuvable.".into()))),
+            }
+        }
+        "eval.runAll" => Some(ok((|| {
+            let cases: Vec<Value> = store
+                .eval_cases_list()
+                .into_iter()
+                .filter(|c| c["enabled"].as_bool() != Some(false))
+                .collect();
+            if cases.is_empty() {
+                return Err("Aucun scénario actif à évaluer.".into());
+            }
+            let count = cases.len();
+            let app2 = app.clone();
+            tauri::async_runtime::spawn(async move {
+                for case in cases {
+                    let _ = execute_eval_case(&app2, &case).await;
+                }
+                emit_agent(&app2, "eval", json!({"action": "batchDone"}));
+            });
+            Ok(json!({"started": true, "count": count}))
+        })())),
+        "eval.replayRun" => {
+            let old_id = input
+                .get("runId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let provider_in = input
+                .get("providerId")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let model_in = input.get("model").and_then(|v| v.as_str()).map(String::from);
+            let store2 = store.clone();
+            Some(ok(async move {
+                let old = store2.run_get(&old_id).ok_or("Exécution introuvable.")?;
+                let prompt = old["goal"].as_str().unwrap_or("").to_string();
+                let mut replay = json!({
+                    "prompt": prompt,
+                    "source": "replay",
+                    "origin": format!("replay:{old_id}")
+                });
+                if let Some(pid) = provider_in
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| old["providerId"].as_str().map(String::from))
+                {
+                    replay["providerId"] = json!(pid);
+                }
+                if let Some(m) = model_in
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| old["model"].as_str().map(String::from))
+                {
+                    replay["model"] = json!(m);
+                }
+                if let Some(eff) = old["reasoningEffort"].as_str().filter(|s| !s.is_empty()) {
+                    replay["reasoningEffort"] = json!(eff);
+                }
+                if let Some(aid) = old["agentId"].as_str().filter(|s| !s.is_empty()) {
+                    if store2
+                        .agent_profile_get(aid)
+                        .map(|p| p["enabled"].as_bool() != Some(false))
+                        .unwrap_or(false)
+                    {
+                        replay["agentId"] = json!(aid);
+                    }
+                }
+                start_run(&app, &replay).await
+            }.await))
+        }
         "agentProfile.list" => Some(ok(Ok(json!({"items": store.agent_profiles_list()})))),
         "agentProfile.get" => Some(ok((|| {
             let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -10022,6 +10405,178 @@ pub async fn handle_command(
                 Ok(safe) => Some(ok(crate::browser::open(&data_dir, safe.as_str()).await)),
                 Err(e) => Some(ok(Err(e))),
             }
+        }
+        "audio.briefing" => {
+            let topic = input
+                .get("topic")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let store2 = store.clone();
+            let db = state.db.clone();
+            let dir = data_dir.clone();
+            Some(ok(async move {
+                let goals: Vec<Value> = store2
+                    .goals_list()
+                    .into_iter()
+                    .filter(|g| g["status"].as_str() == Some("active"))
+                    .take(5)
+                    .collect();
+                let runs: Vec<Value> = store2.runs_list(None, 6, false).unwrap_or_default();
+                let ideas: Vec<Value> = store2
+                    .ideas_list()
+                    .into_iter()
+                    .filter(|i| i["status"].as_str() == Some("new"))
+                    .take(3)
+                    .collect();
+                let mut ctx = String::new();
+                if !topic.is_empty() {
+                    ctx.push_str(&format!("Sujet demandé : {topic}\n"));
+                }
+                if !goals.is_empty() {
+                    ctx.push_str("Objectifs actifs :\n");
+                    for g in &goals {
+                        let tasks = g["tasks"].as_array().cloned().unwrap_or_default();
+                        let done = tasks.iter().filter(|t| t["status"].as_str() == Some("done")).count();
+                        ctx.push_str(&format!(
+                            "- {} ({} %, {}/{})\n",
+                            g["title"].as_str().unwrap_or(""),
+                            g["progress"].as_i64().unwrap_or(0),
+                            done,
+                            tasks.len()
+                        ));
+                    }
+                }
+                if !runs.is_empty() {
+                    ctx.push_str("Dernières exécutions :\n");
+                    for r in runs.iter().take(5) {
+                        let st = r["status"].as_str().unwrap_or("");
+                        let line = r["result"].as_str().or_else(|| r["error"].as_str()).unwrap_or("");
+                        ctx.push_str(&format!(
+                            "- [{}] {} : {}\n",
+                            st,
+                            crate::sandbox::truncate_chars(r["goal"].as_str().unwrap_or(""), 120),
+                            crate::sandbox::truncate_chars(line, 160)
+                        ));
+                    }
+                }
+                if !ideas.is_empty() {
+                    ctx.push_str("Suggestions en attente :\n");
+                    for i in ideas.iter() {
+                        ctx.push_str(&format!("- {}\n", i["title"].as_str().unwrap_or("")));
+                    }
+                }
+                if ctx.trim().is_empty() {
+                    ctx.push_str("Aucun objectif ni activité récente. Propose un point de situation simple et une action utile pour la journée.\n");
+                }
+                let providers = db.lock().await.providers.clone();
+                let (upid, umodel) = utility_target(&store2);
+                let msgs = vec![
+                    json!({"role": "system", "content": "Tu prépares un briefing audio matinal en français, ton naturel et chaleureux, 120 à 180 mots (900 à 1300 caractères maximum), sans listes, sans titres Markdown, sans emojis ni symboles, pensé pour être lu à voix haute. Termine par une action prioritaire concrète."}),
+                    json!({"role": "user", "content": format!("Voici le contexte Wroom :\n{}\nRédige uniquement le texte parlé du briefing.", ctx)}),
+                ];
+                let mut used_model = false;
+                let mut script = String::new();
+                if let Ok((reply, _, _)) = crate::agent_llm::chat_with_tools(
+                    &providers,
+                    upid.as_deref(),
+                    umodel.as_deref(),
+                    None,
+                    &msgs,
+                    &[],
+                )
+                .await
+                {
+                    let txt = reply.content.trim();
+                    if txt.chars().count() >= 80 {
+                        script = crate::sandbox::truncate_chars(txt, 1800);
+                        used_model = true;
+                    }
+                }
+                if script.is_empty() {
+                    let mut fallback = String::from("Bonjour, voici votre briefing Wroom. ");
+                    if !topic.is_empty() {
+                        fallback.push_str(&format!("Point sur {topic}. "));
+                    }
+                    if goals.is_empty() {
+                        fallback.push_str("Aucun objectif actif pour le moment. ");
+                    } else {
+                        let titles: Vec<String> = goals
+                            .iter()
+                            .filter_map(|g| g["title"].as_str().map(String::from))
+                            .collect();
+                        fallback.push_str(&format!(
+                            "Vos objectifs en cours sont : {}. ",
+                            titles.join(", ")
+                        ));
+                    }
+                    if let Some(last) = runs.first() {
+                        fallback.push_str(&format!(
+                            "Dernière activité : {} — {} ",
+                            crate::sandbox::truncate_chars(last["goal"].as_str().unwrap_or(""), 100),
+                            crate::sandbox::truncate_chars(
+                                last["result"].as_str().or_else(|| last["error"].as_str()).unwrap_or(""),
+                                140
+                            )
+                        ));
+                    }
+                    fallback.push_str("Prenez quelques minutes pour avancer sur l'objectif le plus important, puis demandez à Wroom de préparer la suite.");
+                    script = crate::sandbox::truncate_chars(&fallback, 1800);
+                }
+                let lang = kv_str(&store2, "voiceLang", "fr");
+                let rate = kv_str(&store2, "voiceRate", "1.0").parse::<f64>().unwrap_or(1.0);
+                let voice_name = store2.kv_get("voiceName");
+                let piper = store2.kv_get("voicePiperModel");
+                let out = dir
+                    .join("audio")
+                    .join(format!("briefing-{}.wav", now_ms()));
+                let synth = crate::voice::synthesize_wav_file(
+                    &script,
+                    &dir,
+                    &lang,
+                    rate,
+                    voice_name.as_deref(),
+                    piper.as_deref(),
+                    &out,
+                )
+                .await?;
+                let bytes = std::fs::read(&out).map_err(|e| format!("Lecture audio : {e}"))?;
+                if bytes.len() > 12_000_000 {
+                    let _ = std::fs::remove_file(&out);
+                    return Err("Briefing audio trop volumineux.".into());
+                }
+                use base64::Engine as _;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                let title = if topic.is_empty() {
+                    "Briefing audio".to_string()
+                } else {
+                    format!("Briefing audio — {topic}")
+                };
+                let _ = store2.audit_add(
+                    None,
+                    None,
+                    "audio",
+                    Some("briefing"),
+                    Some(&json!({"topic": topic, "title": title})),
+                    Some("generated"),
+                    "ok",
+                    Some(out.to_string_lossy().as_ref()),
+                    None,
+                );
+                Ok(json!({
+                    "title": title,
+                    "script": script,
+                    "path": out.to_string_lossy(),
+                    "audioBase64": b64,
+                    "mime": "audio/wav",
+                    "durationMs": synth["durationMs"],
+                    "bytes": bytes.len(),
+                    "engine": synth["engine"],
+                    "usedModel": used_model,
+                    "createdAt": now_ms()
+                }))
+            }.await))
         }
         "voice.status" => {
             let model = store.kv_get("voiceModelPath");
@@ -10559,6 +11114,48 @@ mod tests {
         assert!(shared.contains("Projet Aube"));
         assert!(shared.contains("## Manuel"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eval_checks_validate_tools_text_and_completion() {
+        let case = json!({
+            "expectTools": ["web_search", "read_file"],
+            "forbidTools": ["run_shell"],
+            "expectText": "packshot Aube"
+        });
+        let mut tools = std::collections::HashSet::new();
+        tools.insert("web_search".to_string());
+        tools.insert("read_file".to_string());
+        let (passed, checks) = eval_checks(
+            &case,
+            "completed",
+            "Voici le packshot aube prêt.",
+            None,
+            &tools,
+        );
+        assert!(passed);
+        assert_eq!(checks.len(), 5);
+        assert!(checks.iter().all(|c| c["ok"].as_bool() == Some(true)));
+
+        let mut missing = std::collections::HashSet::new();
+        missing.insert("web_search".to_string());
+        missing.insert("run_shell".to_string());
+        let (passed, checks) =
+            eval_checks(&case, "completed", "Texte sans le mot clé.", None, &missing);
+        assert!(!passed);
+        let failed: Vec<&str> = checks
+            .iter()
+            .filter(|c| c["ok"].as_bool() == Some(false))
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        assert!(failed.contains(&"tool:read_file"));
+        assert!(failed.contains(&"forbid:run_shell"));
+        assert!(failed.contains(&"text"));
+
+        let (passed, checks) =
+            eval_checks(&json!({}), "failed", "", Some("Erreur fournisseur"), &tools);
+        assert!(!passed);
+        assert_eq!(checks[0]["ok"], false);
     }
 
     #[test]

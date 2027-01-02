@@ -1768,6 +1768,67 @@ async fn whatsapp_webhook(
         });
         let _ = crate::agent::start_run(&ctx.app, &input).await;
     }
+    // Notes vocales WhatsApp : téléchargement + transcription locale via le worker isolé.
+    let audio_messages = crate::connectors::parse_whatsapp_audio_webhook(&body);
+    if !audio_messages.is_empty() {
+        let data_dir = ctx
+            .app
+            .state::<crate::store::AppState>()
+            .paths
+            .data_dir
+            .clone();
+        for (phone_id, from, media_id, _mime) in audio_messages {
+            let Some(conn) = connectors.iter().find(|c| {
+                c["kind"].as_str() == Some("whatsapp")
+                    && c["config"]["phoneNumberId"].as_str() == Some(phone_id.as_str())
+            }) else {
+                continue;
+            };
+            let id = conn["id"].as_str().unwrap_or("");
+            let secret_id = crate::connectors::secret_id(id, "appSecret");
+            let check = match crate::worker::secret_hmac_check(
+                &secret_id,
+                &body.to_string(),
+                sig_header.as_deref(),
+            )
+            .await
+            {
+                Ok(check) => check,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": "worker_unavailable", "message": e})),
+                    )
+                        .into_response();
+                }
+            };
+            if check.get("present").and_then(|v| v.as_bool()) == Some(true)
+                && check.get("valid").and_then(|v| v.as_bool()) != Some(true)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "forbidden",
+                        "message": "Signature X-Hub-Signature-256 invalide"
+                    })),
+                )
+                    .into_response();
+            }
+            if let Ok(text) =
+                crate::worker::whatsapp_audio_transcribe(&data_dir, id, &media_id).await
+            {
+                let text = text.trim();
+                if !text.is_empty() {
+                    let input = json!({
+                        "prompt": text,
+                        "source": "whatsapp",
+                        "replyTo": {"kind": "whatsapp", "connectorId": id, "to": from}
+                    });
+                    let _ = crate::agent::start_run(&ctx.app, &input).await;
+                }
+            }
+        }
+    }
     (StatusCode::OK, "EVENT_RECEIVED").into_response()
 }
 

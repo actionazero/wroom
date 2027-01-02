@@ -1,20 +1,45 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Anchor, Download, RefreshCw, ScrollText, Search, ShieldCheck, Trash2 } from "lucide-react";
+import { Anchor, Download, FlaskConical, RefreshCw, ScrollText, Search, ShieldCheck, Trash2 } from "lucide-react";
 import type { AuditEntry } from "@shared/agent";
 import { t } from "@shared/i18n";
 import { formatDateTime, formatNumber } from "@shared/format";
 import { call } from "../lib/api";
+import { navigate } from "../lib/router";
 import { onEntity, pushToast } from "../lib/store";
 import { Confirm } from "../components/Overlay";
 import { cx } from "../lib/ui";
 import { Button, IconButton, Pill, SectionTitle, Spinner, TextInput } from "../components/ui";
+import { Evaluations } from "./Evaluations";
 
 const STATUS_TONE: Record<string, "ok" | "danger" | "attention" | "neutral"> = { ok: "ok", error: "danger", denied: "danger", warning: "attention", completed: "ok", failed: "danger", cancelled: "neutral", running: "attention" };
 const DECISION_LABEL: Record<string, string> = { allowed: "Autorisé (politique)", approved: "Approuvé", denied_policy: "Refusé (politique)", denied_user: "Refusé (utilisateur)", flagged: "Signalé (sécurité)" };
 
 type DeleteTarget = { mode: "one"; entry: AuditEntry } | { mode: "filtered" } | { mode: "all" };
 
-export function Activity() {
+export function Activity({ initialTab }: { initialTab?: string }) {
+  const isEvalRoute = initialTab === "evaluations" || initialTab === "evals";
+  return isEvalRoute ? <ActivityEvaluations /> : <ActivityAudit />;
+}
+
+function ActivityEvaluations() {
+  return (
+    <div className="flex h-full min-h-0 flex-col px-8 pt-6">
+      <SectionTitle
+        actions={
+          <Button size="sm" variant="ghost" icon={<ScrollText className="size-4" />} onClick={() => navigate("/activity")}>{t("Journal d'audit")}</Button>
+        }
+      >
+        {t("Activité")}
+      </SectionTitle>
+      <p className="mt-1 text-sm text-ink-2">{t("Évaluations & rejeu : scénarios de test, vérification des outils et du texte attendus, comparaison des modèles et des profils, rejeu d'exécutions.")}</p>
+      <div className="scroll-area mt-4 min-h-0 flex-1 overflow-y-auto pb-5">
+        <Evaluations />
+      </div>
+    </div>
+  );
+}
+
+function ActivityAudit() {
   const [items, setItems] = useState<AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState("");
@@ -187,6 +212,7 @@ export function Activity() {
       <SectionTitle
         actions={
           <>
+            <Button size="sm" variant="ghost" icon={<FlaskConical className="size-4" />} onClick={() => navigate("/activity/evaluations")}>{t("Évaluations")}</Button>
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-4" />} onClick={() => void refresh()}>{t("Actualiser")}</Button>
             <Button size="sm" variant="ghost" icon={<ShieldCheck className="size-4" />} loading={verifying} onClick={() => void verifyAudit()}>{t("Vérifier l'intégrité")}</Button>
             <Button size="sm" variant="ghost" icon={<Anchor className="size-4" />} loading={busyExport === "checkpoint"} onClick={() => void createCheckpoint()}>{t("Point d'ancrage")}</Button>

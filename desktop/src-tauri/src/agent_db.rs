@@ -822,6 +822,28 @@ CREATE INDEX IF NOT EXISTS idx_agent_profiles_enabled ON agent_profiles(enabled)
             }
             let _ = conn.execute_batch("PRAGMA user_version = 13;");
         }
+        if version < 14 {
+            // 0.54 — évaluations de l'agent : scénarios, résultats, rejeu.
+            let _ = conn.execute_batch(
+                r#"
+CREATE TABLE IF NOT EXISTS eval_cases (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL,
+  expect_tools TEXT NOT NULL DEFAULT '[]', forbid_tools TEXT NOT NULL DEFAULT '[]',
+  expect_text TEXT NOT NULL DEFAULT '', profile_id TEXT, provider_id TEXT, model TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS eval_results (
+  id TEXT PRIMARY KEY, case_id TEXT, case_name TEXT NOT NULL DEFAULT '', run_id TEXT, session_id TEXT,
+  profile_id TEXT, provider_id TEXT, model TEXT, status TEXT NOT NULL DEFAULT 'running',
+  passed INTEGER NOT NULL DEFAULT 0, checks TEXT NOT NULL DEFAULT '[]', error TEXT,
+  tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_eval_results_created ON eval_results(created_at DESC);
+PRAGMA user_version = 14;
+"#,
+            );
+        }
         // One-time migration of the old default agent limits (12 steps / 60k tokens) to the new defaults.
         let limits_migrated: Option<String> = conn
             .query_row(
@@ -1910,6 +1932,184 @@ CREATE INDEX IF NOT EXISTS idx_agent_profiles_enabled ON agent_profiles(enabled)
             .ok();
         rows.map(|it| it.filter_map(|x| x.ok()).collect())
             .unwrap_or_default()
+    }
+
+    // ------------------------------------------------------------ évaluations & rejeu
+    fn eval_case_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+        Ok(json!({
+            "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "prompt": r.get::<_, String>(2)?,
+            "expectTools": parse(r.get::<_, String>(3)?), "forbidTools": parse(r.get::<_, String>(4)?),
+            "expectText": r.get::<_, String>(5)?,
+            "profileId": r.get::<_, Option<String>>(6)?, "providerId": r.get::<_, Option<String>>(7)?,
+            "model": r.get::<_, Option<String>>(8)?, "enabled": r.get::<_, i64>(9)? != 0,
+            "createdAt": r.get::<_, i64>(10)?, "updatedAt": r.get::<_, i64>(11)?
+        }))
+    }
+
+    pub fn eval_cases_list(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT id,name,prompt,expect_tools,forbid_tools,expect_text,profile_id,provider_id,model,enabled,created_at,updated_at FROM eval_cases ORDER BY created_at DESC") else { return Vec::new(); };
+        let rows = stmt.query_map([], Self::eval_case_row).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn eval_case_get(&self, id: &str) -> Option<Value> {
+        if id.trim().is_empty() {
+            return None;
+        }
+        let conn = self.conn().ok()?;
+        conn.query_row("SELECT id,name,prompt,expect_tools,forbid_tools,expect_text,profile_id,provider_id,model,enabled,created_at,updated_at FROM eval_cases WHERE id=?1", params![id], Self::eval_case_row).optional().ok().flatten()
+    }
+
+    pub fn eval_case_save(
+        &self,
+        id: Option<&str>,
+        name: &str,
+        prompt: &str,
+        expect_tools: &[String],
+        forbid_tools: &[String],
+        expect_text: &str,
+        profile_id: Option<&str>,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+        enabled: bool,
+    ) -> Result<String, String> {
+        let name = name.trim();
+        let prompt = prompt.trim();
+        if name.is_empty() || name.chars().count() > 120 {
+            return Err("Nom du scénario requis (120 caractères maximum).".into());
+        }
+        if prompt.is_empty() || prompt.chars().count() > 8000 {
+            return Err("Prompt du scénario requis (8000 caractères maximum).".into());
+        }
+        let clean_list = |list: &[String]| -> Value {
+            let mut out: Vec<String> = Vec::new();
+            for t in list {
+                let t = t.trim();
+                if !t.is_empty() && !out.iter().any(|x| x == t) && out.len() < 40 {
+                    out.push(t.chars().take(80).collect());
+                }
+            }
+            json!(out)
+        };
+        let clean_opt = |v: Option<&str>| -> Option<String> {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(160).collect())
+        };
+        let expect_text: String = expect_text.trim().chars().take(1000).collect();
+        let profile_id = clean_opt(profile_id);
+        let provider_id = clean_opt(provider_id);
+        let model = clean_opt(model);
+        let conn = self.conn()?;
+        let now = now_ms();
+        if let Some(existing) = id.filter(|s| !s.trim().is_empty()) {
+            let n = conn.execute(
+                "UPDATE eval_cases SET name=?2, prompt=?3, expect_tools=?4, forbid_tools=?5, expect_text=?6, profile_id=?7, provider_id=?8, model=?9, enabled=?10, updated_at=?11 WHERE id=?1",
+                params![existing, name, prompt, sv(&clean_list(expect_tools)), sv(&clean_list(forbid_tools)), expect_text, profile_id, provider_id, model, if enabled { 1 } else { 0 }, now],
+            ).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("Scénario d'évaluation introuvable.".into());
+            }
+            Ok(existing.to_string())
+        } else {
+            let new_id = format!("eval_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+            conn.execute(
+                "INSERT INTO eval_cases(id,name,prompt,expect_tools,forbid_tools,expect_text,profile_id,provider_id,model,enabled,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)",
+                params![new_id, name, prompt, sv(&clean_list(expect_tools)), sv(&clean_list(forbid_tools)), expect_text, profile_id, provider_id, model, if enabled { 1 } else { 0 }, now],
+            ).map_err(|e| e.to_string())?;
+            Ok(new_id)
+        }
+    }
+
+    pub fn eval_case_delete(&self, id: &str) -> Result<bool, String> {
+        let n = self
+            .conn()?
+            .execute("DELETE FROM eval_cases WHERE id=?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
+    pub fn eval_results_list(&self, limit: i64) -> Vec<Value> {
+        let Ok(conn) = self.conn() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT id,case_id,case_name,run_id,session_id,profile_id,provider_id,model,status,checks,passed,error,tokens,cost_usd,duration_ms,created_at,ended_at FROM eval_results ORDER BY created_at DESC LIMIT ?1") else { return Vec::new(); };
+        let rows = stmt.query_map(params![limit.clamp(1, 500)], |r| {
+            let passed = r.get::<_, i64>(10)? != 0;
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "caseId": r.get::<_, Option<String>>(1)?,
+                "caseName": r.get::<_, String>(2)?, "runId": r.get::<_, Option<String>>(3)?,
+                "sessionId": r.get::<_, Option<String>>(4)?, "profileId": r.get::<_, Option<String>>(5)?,
+                "providerId": r.get::<_, Option<String>>(6)?, "model": r.get::<_, Option<String>>(7)?,
+                "status": r.get::<_, String>(8)?, "checks": parse(r.get::<_, String>(9)?),
+                "passed": passed, "error": r.get::<_, Option<String>>(11)?,
+                "tokens": r.get::<_, i64>(12)?, "costUsd": r.get::<_, f64>(13)?,
+                "durationMs": r.get::<_, i64>(14)?, "createdAt": r.get::<_, i64>(15)?,
+                "endedAt": r.get::<_, Option<i64>>(16)?
+            }))
+        }).ok();
+        rows.map(|it| it.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn eval_result_get(&self, id: &str) -> Option<Value> {
+        self.eval_results_list(500)
+            .into_iter()
+            .find(|r| r["id"].as_str() == Some(id))
+    }
+
+    pub fn eval_result_create(
+        &self,
+        case_id: Option<&str>,
+        case_name: &str,
+        profile_id: Option<&str>,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<String, String> {
+        let id = format!("evr_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        self.conn()?.execute(
+            "INSERT INTO eval_results(id,case_id,case_name,profile_id,provider_id,model,status,created_at) VALUES(?1,?2,?3,?4,?5,?6,'running',?7)",
+            params![id, case_id, case_name, profile_id, provider_id, model, now_ms()],
+        ).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn eval_result_set_run(
+        &self,
+        id: &str,
+        run_id: &str,
+        session_id: &str,
+    ) -> Result<(), String> {
+        self.conn()?
+            .execute(
+                "UPDATE eval_results SET run_id=?2, session_id=?3 WHERE id=?1",
+                params![id, run_id, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn eval_result_finish(
+        &self,
+        id: &str,
+        status: &str,
+        passed: bool,
+        checks: &Value,
+        error: Option<&str>,
+        tokens: i64,
+        cost_usd: f64,
+        duration_ms: i64,
+    ) -> Result<(), String> {
+        self.conn()?.execute(
+            "UPDATE eval_results SET status=?2, passed=?3, checks=?4, error=?5, tokens=?6, cost_usd=?7, duration_ms=?8, ended_at=?9 WHERE id=?1",
+            params![id, status, if passed { 1 } else { 0 }, sv(checks), error, tokens, cost_usd, duration_ms, now_ms()],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // ------------------------------------------------------------ profils d'agents spécialisés
@@ -3960,6 +4160,93 @@ mod tests {
         assert!(pruned["messages"].as_u64().unwrap_or(0) >= 3);
         store.session_delete(&sid).unwrap();
         assert!(store.session_get(&sid).is_none());
+    }
+
+    #[test]
+    fn eval_cases_and_results_roundtrip() {
+        let store = temp_store("evals");
+        let cid = store
+            .eval_case_save(
+                None,
+                "Recherche Aube",
+                "Cherche les visuels Aube",
+                &["web_search".to_string(), "web_search".to_string()],
+                &["run_shell".to_string()],
+                "packshot",
+                None,
+                Some("openrouter"),
+                Some("model-x"),
+                true,
+            )
+            .unwrap();
+        let c = store.eval_case_get(&cid).unwrap();
+        assert_eq!(c["expectTools"], json!(["web_search"]));
+        assert_eq!(c["forbidTools"], json!(["run_shell"]));
+        assert_eq!(c["providerId"], "openrouter");
+        assert_eq!(c["enabled"], true);
+        store
+            .eval_case_save(
+                Some(&cid),
+                "Recherche Aube v2",
+                "Cherche mieux",
+                &[],
+                &[],
+                "",
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            store.eval_case_get(&cid).unwrap()["name"],
+            "Recherche Aube v2"
+        );
+        assert_eq!(store.eval_case_get(&cid).unwrap()["enabled"], false);
+        assert_eq!(store.eval_cases_list().len(), 1);
+
+        let rid = store
+            .eval_result_create(
+                Some(&cid),
+                "Recherche Aube",
+                None,
+                Some("openrouter"),
+                Some("model-x"),
+            )
+            .unwrap();
+        let running = store.eval_result_get(&rid).unwrap();
+        assert_eq!(running["status"], "running");
+        assert_eq!(running["passed"], false);
+        assert_eq!(running["checks"], json!([]));
+        store
+            .eval_result_set_run(&rid, "run_123", "ses_123")
+            .unwrap();
+        store
+            .eval_result_finish(
+                &rid,
+                "completed",
+                true,
+                &json!([{"name": "completed", "ok": true}]),
+                None,
+                1200,
+                0.0042,
+                2300,
+            )
+            .unwrap();
+        let done = store.eval_result_get(&rid).unwrap();
+        assert_eq!(done["status"], "completed");
+        assert_eq!(done["passed"], true);
+        assert_eq!(done["runId"], "run_123");
+        assert_eq!(done["sessionId"], "ses_123");
+        assert_eq!(done["tokens"], 1200);
+        assert!((done["costUsd"].as_f64().unwrap() - 0.0042).abs() < 1e-9);
+        assert_eq!(done["durationMs"], 2300);
+        assert!(done["endedAt"].as_i64().unwrap_or(0) > 0);
+        assert_eq!(store.eval_results_list(10).len(), 1);
+        assert!(store.eval_case_delete(&cid).unwrap());
+        assert!(store.eval_case_get(&cid).is_none());
+        // Les résultats passés restent dans l'historique après suppression du scénario.
+        assert_eq!(store.eval_results_list(10).len(), 1);
     }
 
     #[test]
