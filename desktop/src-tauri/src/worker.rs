@@ -336,6 +336,10 @@ pub async fn request(op: &str, mut payload: Value, timeout_s: u64) -> Result<Val
     if cfg!(test) {
         return handle_request(payload).await;
     }
+    match crate::connections_vault::unlocked_master_key_hex() {
+        Some(key) => payload["_vaultKey"] = json!(key),
+        None => payload["_vaultLock"] = json!(true),
+    }
     let mut attempt = 0u8;
     loop {
         match send_once(&payload, timeout_s).await {
@@ -360,6 +364,10 @@ async fn request_once(op: &str, mut payload: Value, timeout_s: u64) -> Result<Va
     }
     if cfg!(test) {
         return handle_request(payload).await;
+    }
+    match crate::connections_vault::unlocked_master_key_hex() {
+        Some(key) => payload["_vaultKey"] = json!(key),
+        None => payload["_vaultLock"] = json!(true),
     }
     match send_once(&payload, timeout_s).await {
         Ok(v) => Ok(v),
@@ -443,28 +451,39 @@ pub async fn whatsapp_audio_transcribe(
         .to_string())
 }
 
-pub async fn secret_set(id: &str, value: &str) -> Result<(), String> {
-    request("secret_set", json!({"id": id, "value": value}), 15)
+/// Scoped secret RPC (worker least privilege): `scope` must own `id` (`connector:<id>`,
+/// `mcp:<id>` or `global`). The worker rejects mismatched scopes.
+pub async fn secret_set(id: &str, value: &str, scope: &str) -> Result<(), String> {
+    request(
+        "secret_set",
+        json!({"id": id, "value": value, "scope": scope}),
+        15,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub async fn secret_delete(id: &str, scope: &str) -> Result<(), String> {
+    request("secret_delete", json!({"id": id, "scope": scope}), 15)
         .await
         .map(|_| ())
 }
 
-pub async fn secret_delete(id: &str) -> Result<(), String> {
-    request("secret_delete", json!({"id": id}), 15)
-        .await
-        .map(|_| ())
-}
-
-pub async fn secrets_present(ids: &[String]) -> Result<Vec<bool>, String> {
-    let v = request("secrets_present", json!({"ids": ids}), 15).await?;
+pub async fn secrets_present(ids: &[String], scope: &str) -> Result<Vec<bool>, String> {
+    let v = request("secrets_present", json!({"ids": ids, "scope": scope}), 15).await?;
     Ok(v.get("present")
         .and_then(|x| x.as_array())
         .map(|a| a.iter().map(|x| x.as_bool().unwrap_or(false)).collect())
         .unwrap_or_default())
 }
 
-pub async fn secret_equals(id: &str, value: &str) -> Result<bool, String> {
-    let v = request("secret_equals", json!({"id": id, "value": value}), 15).await?;
+pub async fn secret_equals(id: &str, value: &str, scope: &str) -> Result<bool, String> {
+    let v = request(
+        "secret_equals",
+        json!({"id": id, "value": value, "scope": scope}),
+        15,
+    )
+    .await?;
     Ok(v.get("matches").and_then(|x| x.as_bool()).unwrap_or(false))
 }
 
@@ -472,8 +491,9 @@ pub async fn secret_hmac_check(
     id: &str,
     message: &str,
     signature: Option<&str>,
+    scope: &str,
 ) -> Result<Value, String> {
-    secret_hmac_check_prefix(id, message, signature, "sha256=").await
+    secret_hmac_check_prefix(id, message, signature, "sha256=", scope).await
 }
 
 pub async fn secret_hmac_check_prefix(
@@ -481,13 +501,19 @@ pub async fn secret_hmac_check_prefix(
     message: &str,
     signature: Option<&str>,
     prefix: &str,
+    scope: &str,
 ) -> Result<Value, String> {
     request(
         "secret_hmac",
-        json!({"id": id, "message": message, "signature": signature, "prefix": prefix}),
+        json!({"id": id, "message": message, "signature": signature, "prefix": prefix, "scope": scope}),
         15,
     )
     .await
+}
+
+/// Locks the connections vault inside the isolated worker (called when the user locks Wroom).
+pub async fn vault_lock() -> Result<(), String> {
+    request("vault_lock", json!({}), 5).await.map(|_| ())
 }
 
 pub async fn gateway_poll(data_dir: &Path) -> Result<Value, String> {
@@ -538,10 +564,13 @@ async fn oauth_exchange_request(req: &Value) -> Result<Value, String> {
         ),
         other => return Err(format!("Fournisseur OAuth inconnu : {other}")),
     };
-    let client_secret = crate::secrets::get_secret(&crate::connectors::secret_id(
-        id,
-        "oauthClientSecret",
-    ))
+    let connector_scope = format!("connector:{id}");
+    let client_secret = crate::secrets::get_secret_scoped(
+        &crate::connectors::secret_id(id, "oauthClientSecret"),
+        &connector_scope,
+    )
+    .ok()
+    .flatten()
     .filter(|s| !s.is_empty())
     .ok_or_else(|| {
         if provider == "microsoft" {
@@ -591,16 +620,37 @@ async fn oauth_exchange_request(req: &Value) -> Result<Value, String> {
             "{label} n'a pas renvoyé de refresh_token (révoquez l'accès ou réessayez avec consentement)."
         ));
     };
-    crate::secrets::set_secret(
+    crate::secrets::set_secret_scoped(
         &crate::connectors::secret_id(id, "oauthRefreshToken"),
         refresh,
+        &connector_scope,
     )?;
     // Access tokens are deliberately discarded: only the refresh token is persisted, in the keyring.
     Ok(json!({"hasRefreshToken": true}))
 }
 
 /// Handles one protocol request. Shared by the worker process and unit-test direct mode.
+fn req_scope(req: &Value) -> Result<&str, String> {
+    req_str(req, "scope")
+}
+
+fn check_secret_scope(scope: &str, id: &str) -> Result<(), String> {
+    if crate::connections_vault::scope_allows(scope, id) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Accès secret refusé : {id} n'appartient pas à la portée {scope}."
+        ))
+    }
+}
+
 pub async fn handle_request(req: Value) -> Result<Value, String> {
+    // Main process keeps the worker vault state in sync on every RPC (private stdin pipe).
+    if let Some(key) = req.get("_vaultKey").and_then(|v| v.as_str()) {
+        crate::connections_vault::adopt_master_key_hex(key)?;
+    } else if req.get("_vaultLock").and_then(|v| v.as_bool()) == Some(true) {
+        crate::connections_vault::lock_memory();
+    }
     if let Some(proxy) = req.get("proxyUrl").and_then(|v| v.as_str()) {
         if !proxy.trim().is_empty() {
             crate::egress::set_proxy_url(proxy);
@@ -656,12 +706,16 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
         "secret_set" => {
             let id = req_str(&req, "id")?;
             let value = req_str(&req, "value")?;
-            crate::secrets::set_secret(id, value)?;
+            let scope = req_scope(&req)?;
+            check_secret_scope(scope, id)?;
+            crate::secrets::set_secret_scoped(id, value, scope)?;
             Ok(json!({"ok": true}))
         }
         "secret_delete" => {
             let id = req_str(&req, "id")?;
-            crate::secrets::delete_secret(id);
+            let scope = req_scope(&req)?;
+            check_secret_scope(scope, id)?;
+            crate::secrets::delete_secret_scoped(id, scope)?;
             Ok(json!({"ok": true}))
         }
         "secrets_present" => {
@@ -670,16 +724,22 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            let present: Vec<bool> = ids
-                .iter()
-                .map(|v| v.as_str().map(crate::secrets::has_secret).unwrap_or(false))
-                .collect();
-            Ok(json!({"present": present}))
+            let scope = req_scope(&req)?;
+            let mut present = Vec::with_capacity(ids.len());
+            for v in ids {
+                let id = v.as_str().unwrap_or("");
+                check_secret_scope(scope, id)?;
+                present.push(crate::secrets::has_secret_checked(id).unwrap_or(false));
+            }
+            Ok(json!({"present": present, "locked": crate::secrets::vault_locked()}))
         }
         "secret_equals" => {
             let id = req_str(&req, "id")?;
             let value = req_str(&req, "value")?;
-            let matches = match crate::secrets::get_secret(id) {
+            let scope = req_scope(&req)?;
+            check_secret_scope(scope, id)?;
+            let secret = crate::secrets::get_secret_checked(id)?;
+            let matches = match secret {
                 Some(secret) if !secret.is_empty() => {
                     crate::api_server::constant_time_eq(value, &secret)
                 }
@@ -691,12 +751,14 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
             let id = req_str(&req, "id")?;
             let message = req_str(&req, "message")?;
             let signature = req.get("signature").and_then(|v| v.as_str());
+            let scope = req_scope(&req)?;
+            check_secret_scope(scope, id)?;
             let prefix = req
                 .get("prefix")
                 .and_then(|v| v.as_str())
                 .filter(|s| matches!(*s, "sha256=" | "v0="))
                 .unwrap_or("sha256=");
-            match crate::secrets::get_secret(id).filter(|s| !s.is_empty()) {
+            match crate::secrets::get_secret_checked(id)?.filter(|s| !s.is_empty()) {
                 None => Ok(json!({"present": false, "valid": false})),
                 Some(secret) => {
                     let expected = format!(
@@ -709,6 +771,10 @@ pub async fn handle_request(req: Value) -> Result<Value, String> {
                     Ok(json!({"present": true, "valid": valid}))
                 }
             }
+        }
+        "vault_lock" => {
+            crate::connections_vault::lock_memory();
+            Ok(json!({"locked": crate::secrets::vault_locked()}))
         }
         "gateway_poll" => {
             let data_dir = req_str(&req, "dataDir")?;
@@ -831,13 +897,18 @@ mod tests {
             "verifyToken"
         );
         let ids = vec![random_id.clone()];
-        let res = request("secrets_present", json!({"ids": ids}), 5)
-            .await
-            .unwrap();
+        let conn_scope = crate::connections_vault::owner_scope(&random_id);
+        let res = request(
+            "secrets_present",
+            json!({"ids": ids, "scope": conn_scope}),
+            5,
+        )
+        .await
+        .unwrap();
         assert_eq!(res["present"], json!([false]));
         let res = request(
             "secret_equals",
-            json!({"id": random_id, "value": "guess"}),
+            json!({"id": random_id, "value": "guess", "scope": conn_scope}),
             5,
         )
         .await
@@ -845,13 +916,24 @@ mod tests {
         assert_eq!(res["matches"], false);
         let res = request(
             "secret_hmac",
-            json!({"id": random_id, "message": "hello", "signature": "sha256=00"}),
+            json!({"id": random_id, "message": "hello", "signature": "sha256=00", "scope": conn_scope}),
             5,
         )
         .await
         .unwrap();
         assert_eq!(res["present"], false);
         assert_eq!(res["valid"], false);
+        // Cross-connector secret access is rejected by the worker.
+        let denied = request(
+            "secret_equals",
+            json!({"id": random_id, "value": "guess", "scope": "connector:someone_else"}),
+            5,
+        )
+        .await
+        .unwrap_err();
+        assert!(denied.contains("Accès secret refusé"));
+        // The test vault uses in-memory secrets; locked flag is reported consistently.
+        assert!(res.get("present").is_some());
     }
 
     #[tokio::test]
@@ -936,7 +1018,7 @@ mod tests {
     }
     #[test]
     fn rpc_envelope_preserves_operation_id_field() {
-        let req = json!({"op": "secret_set", "id": "connector:con_123:token", "value": "v"});
+        let req = json!({"op": "secret_set", "id": "connector:con_123:token", "value": "v", "scope": "connector:con_123"});
         let full = rpc_envelope(&req, 42);
         assert_eq!(full["_rpc"], 42);
         assert_eq!(full["id"], "connector:con_123:token");

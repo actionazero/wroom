@@ -68,6 +68,8 @@ function healthCheckLabel(id: string): string {
       return t("Workspace chiffré");
     case "worker":
       return t("Worker connecteurs");
+    case "connectionsVault":
+      return t("Coffre de connexions");
     case "maintenance":
       return t("Entretien de la base");
     case "memory":
@@ -100,6 +102,10 @@ function healthCheckDetail(c: HealthCheck): string {
       return t("{files} fichier(s) · {bytes} · {conflicts} conflit(s)", { files: c.files ?? 0, bytes: formatBytes(c.bytes ?? 0), conflicts: c.conflicts ?? 0 });
     case "worker":
       return c.running ? t("Worker connecteurs actif") : t("Worker connecteurs arrêté");
+    case "connectionsVault":
+      return c.locked
+        ? t("Chiffré · verrouillé ({count} secret(s))", { count: c.entries ?? 0 })
+        : t("Chiffré · {count} secret(s) · {mode}", { count: c.entries ?? 0, mode: c.mode === "passphrase" ? t("phrase secrète") : t("trousseau système") });
     case "maintenance":
       return c.lastOptimizeAt
         ? t("Dernière optimisation : {when} · fragments {ratio} %", { when: formatDateTime(c.lastOptimizeAt), ratio: Math.round((c.freeRatio ?? 0) * 100) })

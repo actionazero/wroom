@@ -7,6 +7,7 @@ mod api_server;
 mod browser;
 mod commands;
 mod computer;
+mod connections_vault;
 mod connectors;
 mod documents;
 mod egress;
@@ -382,6 +383,43 @@ pub fn run() {
                 boot_started.elapsed().as_millis() as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
+            {
+                // Migrate legacy OS keyring entries into the encrypted connections vault once.
+                let mut ids: Vec<String> = [
+                    "agentDbKey",
+                    "workspaceDbKey",
+                    "auditHmacKey",
+                    "browserProfileKey",
+                    "backupPassphrase",
+                    "atRestPassphrase",
+                    "update:token",
+                    "webPushVapidPrivate",
+                    "googlePlacesApiKey",
+                    "provenanceCertPem",
+                    "provenanceKeyPem",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+                if let Ok(db) = state.db.try_lock() {
+                    ids.extend(db.providers.iter().map(|p| p.id.clone()));
+                }
+                for row in state.agent.connectors_list(false).unwrap_or_default() {
+                    let cid = row["id"].as_str().unwrap_or("");
+                    let kind = row["kind"].as_str().unwrap_or("");
+                    for field in crate::connectors::secret_fields(kind) {
+                        ids.push(crate::connectors::secret_id(cid, field));
+                    }
+                }
+                for server in state.agent.mcp_list().unwrap_or_default() {
+                    let sid = server["id"].as_str().unwrap_or("");
+                    if !sid.is_empty() {
+                        ids.push(crate::mcp_client::headers_secret_id(sid));
+                        ids.push(crate::mcp_client::env_secret_id(sid));
+                    }
+                }
+                crate::secrets::migrate_legacy_ids(&ids);
+            }
             app.manage(state);
             let dd = app.state::<AppState>().paths.data_dir.clone();
             browser::cleanup_orphan(&dd);
@@ -441,6 +479,9 @@ pub fn run() {
                     loop {
                         tokio::time::sleep(Duration::from_secs(5)).await;
                         crate::worker::supervise_once().await;
+                        if crate::connections_vault::tick_auto_lock() {
+                            let _ = crate::worker::vault_lock().await;
+                        }
                     }
                 });
             }

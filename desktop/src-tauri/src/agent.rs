@@ -6823,7 +6823,20 @@ pub fn self_test_report(store: &AgentStore, data_dir: &std::path::Path) -> Value
         if keyring {
             "Trousseau système disponible"
         } else {
-            "Trousseau indisponible (repli secrets.json 600)"
+            "Trousseau indisponible (repli vault.key 600)"
+        },
+        false,
+    );
+    let vault_check = crate::connections_vault::verify_integrity()
+        .unwrap_or_else(|e| json!({"ok": false, "error": e}));
+    let vault_ok = vault_check["ok"].as_bool().unwrap_or(false);
+    push(
+        "coffre_connexions",
+        vault_ok,
+        if vault_ok {
+            "Coffre de connexions chiffré et intègre"
+        } else {
+            "Coffre de connexions à vérifier"
         },
         false,
     );
@@ -7498,6 +7511,132 @@ pub async fn mission_snapshot(state: &AppState) -> Result<Value, String> {
     ))
 }
 
+fn describe_vault_secret(
+    id: &str,
+    store: &AgentStore,
+    providers: &[Provider],
+) -> (String, String, String, String) {
+    if let Some(rest) = id.strip_prefix("connector:") {
+        if let Some((cid, field)) = rest.split_once(':') {
+            let row = store.connector_get(cid);
+            let owner = row
+                .as_ref()
+                .and_then(|r| r["label"].as_str())
+                .unwrap_or(cid)
+                .to_string();
+            let kind = row.as_ref().and_then(|r| r["kind"].as_str()).unwrap_or("");
+            let field_label = crate::connectors::secret_field_label(kind, field);
+            return (
+                "connector".into(),
+                cid.into(),
+                field.into(),
+                format!("{owner} · {field_label}"),
+            );
+        }
+    }
+    if let Some(rest) = id.strip_prefix("mcp:") {
+        if let Some((mid, field)) = rest.split_once(':') {
+            let owner = store
+                .mcp_get(mid)
+                .and_then(|s| s["label"].as_str().map(str::to_string))
+                .unwrap_or_else(|| mid.to_string());
+            let field_label = match field {
+                "headers" => "En-têtes HTTP",
+                "env" => "Variables sensibles",
+                other => other,
+            };
+            return (
+                "mcp".into(),
+                mid.into(),
+                field.into(),
+                format!("{owner} · {field_label}"),
+            );
+        }
+    }
+    if let Some(p) = providers.iter().find(|p| p.id == id) {
+        return (
+            "provider".into(),
+            p.id.clone(),
+            "apiKey".into(),
+            format!("{} · Clé API", p.label),
+        );
+    }
+    let kind = if crate::connections_vault::is_system_secret(id) {
+        "system"
+    } else {
+        "global"
+    };
+    (kind.into(), String::new(), String::new(), id.to_string())
+}
+
+fn connections_vault_list(store: &AgentStore, providers: &[Provider]) -> Result<Value, String> {
+    let metas = crate::connections_vault::list()?;
+    let mut items: Vec<Value> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for meta in metas {
+        let id = meta.id.clone();
+        let (kind, owner_id, field, label) = describe_vault_secret(&id, store, providers);
+        let mut obj = serde_json::to_value(&meta).unwrap_or_else(|_| json!({}));
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("kind".into(), json!(kind));
+            map.insert("ownerId".into(), json!(owner_id));
+            map.insert("field".into(), json!(field));
+            map.insert("label".into(), json!(label));
+            map.insert("present".into(), json!(true));
+        }
+        seen.insert(id);
+        items.push(obj);
+    }
+    // Surface connector secret fields that are not stored yet so they can be filled from the vault.
+    for row in store.connectors_list(false).unwrap_or_default() {
+        let cid = row["id"].as_str().unwrap_or("").to_string();
+        let kind = row["kind"].as_str().unwrap_or("").to_string();
+        let owner = row["label"].as_str().unwrap_or(&cid).to_string();
+        for field in crate::connectors::secret_fields(&kind) {
+            let sid = crate::connectors::secret_id(&cid, field);
+            if seen.contains(&sid) {
+                continue;
+            }
+            let field_label = crate::connectors::secret_field_label(&kind, field);
+            items.push(json!({
+                "id": sid,
+                "scope": "vault",
+                "kind": "connector",
+                "ownerId": cid,
+                "field": field,
+                "label": format!("{owner} · {field_label}"),
+                "present": false,
+                "createdAt": Value::Null,
+                "updatedAt": Value::Null,
+                "lastUsedAt": Value::Null,
+                "useCount": 0,
+                "bytes": 0
+            }));
+        }
+    }
+    items.sort_by(|a, b| {
+        let ka = a["kind"].as_str().unwrap_or("");
+        let kb = b["kind"].as_str().unwrap_or("");
+        let la = a["label"].as_str().unwrap_or("").to_lowercase();
+        let lb = b["label"].as_str().unwrap_or("").to_lowercase();
+        ka.cmp(kb).then(la.cmp(&lb))
+    });
+    Ok(json!({"items": items}))
+}
+
+async fn reload_provider_keys(app: &AppHandle, db: &Arc<tokio::sync::Mutex<crate::models::Db>>) {
+    let payload = {
+        let mut guard = db.lock().await;
+        for p in guard.providers.iter_mut() {
+            if let Some(k) = crate::secrets::get_secret(&p.id) {
+                p.api_key = k;
+            }
+        }
+        crate::store::providers_view(&guard)
+    };
+    emit_agent(app, "providers", json!(payload));
+}
+
 pub async fn handle_command(
     app: AppHandle,
     state: &AppState,
@@ -7953,6 +8092,7 @@ pub async fn handle_command(
                 "worker": worker,
                 "egress": crate::egress::status(),
                 "vault": crate::vault::status(&data_dir),
+                "connectionsVault": crate::connections_vault::status(),
                 "agentDb": {"ok": db_ok, "bytes": db_bytes, "path": data_dir.join("agent.db").to_string_lossy(), "pool": crate::agent_db::connection_pool_stats()},
                 "workspace": crate::workspace::status(&data_dir),
                 "backups": {
@@ -8105,6 +8245,367 @@ pub async fn handle_command(
             }
             .await
         })),
+        "vaultConnections.status" => Some(ok(Ok(crate::connections_vault::status()))),
+        "vaultConnections.list" => Some(ok((|| {
+            let providers = state
+                .db
+                .try_lock()
+                .map(|db| db.providers.clone())
+                .unwrap_or_default();
+            connections_vault_list(&store, &providers)
+        })())),
+        "vaultConnections.unlock" => {
+            let pass = input
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let app2 = app.clone();
+            let db2 = state.db.clone();
+            let store2 = store.clone();
+            Some(ok((async move {
+                match crate::connections_vault::unlock(&pass) {
+                    Ok(st) => {
+                        store2.audit_add(
+                            None,
+                            None,
+                            "maintenance",
+                            Some("vaultConnections.unlock"),
+                            None,
+                            Some("allow"),
+                            "ok",
+                            Some("Coffre de connexions déverrouillé"),
+                            None,
+                        );
+                        reload_provider_keys(&app2, &db2).await;
+                        Ok(st)
+                    }
+                    Err(e) => {
+                        store2.audit_add(
+                            None,
+                            None,
+                            "maintenance",
+                            Some("vaultConnections.unlock"),
+                            None,
+                            Some("deny"),
+                            "error",
+                            Some(&e),
+                            None,
+                        );
+                        Err(e)
+                    }
+                }
+            }
+            .await)))
+        }
+        "vaultConnections.lock" => {
+            let store2 = store.clone();
+            Some(ok((async move {
+                let st = crate::connections_vault::lock()?;
+                let _ = crate::worker::vault_lock().await;
+                store2.audit_add(
+                    None,
+                    None,
+                    "maintenance",
+                    Some("vaultConnections.lock"),
+                    None,
+                    None,
+                    "ok",
+                    Some("Coffre de connexions verrouillé"),
+                    None,
+                );
+                Ok(st)
+            }
+            .await)))
+        }
+        "vaultConnections.enablePassphrase" => {
+            let pass = input
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            Some(ok((|| match crate::connections_vault::enable_passphrase(&pass) {
+                Ok(st) => {
+                    store2.audit_add(
+                        None,
+                        None,
+                        "maintenance",
+                        Some("vaultConnections.enablePassphrase"),
+                        None,
+                        Some("allow"),
+                        "ok",
+                        Some("Protection du coffre par phrase secrète activée"),
+                        None,
+                    );
+                    Ok(st)
+                }
+                Err(e) => {
+                    store2.audit_add(
+                        None,
+                        None,
+                        "maintenance",
+                        Some("vaultConnections.enablePassphrase"),
+                        None,
+                        Some("deny"),
+                        "error",
+                        Some(&e),
+                        None,
+                    );
+                    Err(e)
+                }
+            })()))
+        }
+        "vaultConnections.disablePassphrase" => {
+            let pass = input
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            Some(ok((|| {
+                match crate::connections_vault::disable_passphrase(&pass) {
+                    Ok(st) => {
+                        store2.audit_add(
+                            None,
+                            None,
+                            "maintenance",
+                            Some("vaultConnections.disablePassphrase"),
+                            None,
+                            Some("allow"),
+                            "ok",
+                            Some("Protection par phrase secrète désactivée (déverrouillage automatique)"),
+                            None,
+                        );
+                        Ok(st)
+                    }
+                    Err(e) => {
+                        store2.audit_add(
+                            None,
+                            None,
+                            "maintenance",
+                            Some("vaultConnections.disablePassphrase"),
+                            None,
+                            Some("deny"),
+                            "error",
+                            Some(&e),
+                            None,
+                        );
+                        Err(e)
+                    }
+                }
+            })()))
+        }
+        "vaultConnections.setAutoLock" => {
+            let minutes = input
+                .get("minutes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(15)
+                .min(240);
+            let store2 = store.clone();
+            Some(ok((|| {
+                let st = crate::connections_vault::set_auto_lock(minutes)?;
+                store2.audit_add(
+                    None,
+                    None,
+                    "maintenance",
+                    Some("vaultConnections.setAutoLock"),
+                    Some(&json!({"minutes": minutes})),
+                    None,
+                    "ok",
+                    Some(&format!("Verrouillage automatique du coffre : {minutes} min")),
+                    None,
+                );
+                Ok(st)
+            })()))
+        }
+        "vaultConnections.verify" => Some(ok((|| {
+            let res = crate::connections_vault::verify_integrity()?;
+            Ok(res)
+        })())),
+        "vaultConnections.setSecret" => {
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let value = input
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            let db2 = state.db.clone();
+            let app2 = app.clone();
+            Some(ok((async move {
+                if id.is_empty() {
+                    return Err("Identifiant de secret manquant.".into());
+                }
+                if crate::connections_vault::is_system_secret(&id) {
+                    return Err(
+                        "Ce secret système ne peut pas être modifié depuis le coffre de connexions."
+                            .into(),
+                    );
+                }
+                if value.is_empty() {
+                    return Err("La valeur du secret ne peut pas être vide.".into());
+                }
+                crate::secrets::set_secret(&id, &value)?;
+                let changed = {
+                    let mut db = db2.lock().await;
+                    if let Some(p) = db.providers.iter_mut().find(|p| p.id == id) {
+                        p.api_key = value.clone();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    reload_provider_keys(&app2, &db2).await;
+                }
+                store2.audit_add(
+                    None,
+                    None,
+                    "maintenance",
+                    Some("vaultConnections.setSecret"),
+                    Some(&json!({"id": id})),
+                    Some("allow"),
+                    "ok",
+                    Some("Secret mis à jour dans le coffre de connexions"),
+                    None,
+                );
+                let st = crate::connections_vault::status();
+                Ok(json!({"id": id, "status": st}))
+            }
+            .await)))
+        }
+        "vaultConnections.deleteSecret" => {
+            let id = input
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let store2 = store.clone();
+            let db2 = state.db.clone();
+            let app2 = app.clone();
+            Some(ok((async move {
+                if id.is_empty() {
+                    return Err("Identifiant de secret manquant.".into());
+                }
+                if crate::connections_vault::is_system_secret(&id) {
+                    return Err(
+                        "Ce secret système ne peut pas être supprimé depuis le coffre de connexions."
+                            .into(),
+                    );
+                }
+                let deleted = crate::secrets::delete_secret_checked(&id)?;
+                let changed = {
+                    let mut db = db2.lock().await;
+                    if let Some(p) = db.providers.iter_mut().find(|p| p.id == id) {
+                        p.api_key.clear();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    reload_provider_keys(&app2, &db2).await;
+                }
+                store2.audit_add(
+                    None,
+                    None,
+                    "maintenance",
+                    Some("vaultConnections.deleteSecret"),
+                    Some(&json!({"id": id})),
+                    Some("allow"),
+                    "ok",
+                    Some("Secret révoqué et supprimé du coffre de connexions"),
+                    None,
+                );
+                let st = crate::connections_vault::status();
+                Ok(json!({"id": id, "deleted": deleted, "status": st}))
+            }
+            .await)))
+        }
+        "vaultConnections.export" => {
+            let pass = input
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            Some(ok((|| {
+                let (data, count) = crate::connections_vault::export(&pass)?;
+                store2.audit_add(
+                    None,
+                    None,
+                    "maintenance",
+                    Some("vaultConnections.export"),
+                    Some(&json!({"count": count})),
+                    None,
+                    "ok",
+                    Some("Coffre de connexions exporté (chiffré)"),
+                    None,
+                );
+                Ok(json!({
+                    "filename": format!("wroom-connections-vault-{}.json", now_ms()),
+                    "mime": "application/json",
+                    "data": data,
+                    "bytes": data.len(),
+                    "count": count
+                }))
+            })()))
+        }
+        "vaultConnections.import" => {
+            let blob = input
+                .get("blob")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let pass = input
+                .get("passphrase")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let store2 = store.clone();
+            let db2 = state.db.clone();
+            let app2 = app.clone();
+            Some(ok((async move {
+                let (res, st) = match crate::connections_vault::import(&blob, &pass) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        store2.audit_add(
+                            None,
+                            None,
+                            "maintenance",
+                            Some("vaultConnections.import"),
+                            None,
+                            Some("deny"),
+                            "error",
+                            Some(&e),
+                            None,
+                        );
+                        return Err(e);
+                    }
+                };
+                reload_provider_keys(&app2, &db2).await;
+                store2.audit_add(
+                    None,
+                    None,
+                    "maintenance",
+                    Some("vaultConnections.import"),
+                    Some(&res),
+                    Some("allow"),
+                    "ok",
+                    Some("Coffre de connexions importé (chiffré)"),
+                    None,
+                );
+                Ok(json!({"result": res, "status": st}))
+            }
+            .await)))
+        }
         "vault.rotateKeys" => Some(ok((|| {
             let old_db = crate::agent_db::current_db_key()?;
             let new_db = hex::encode(rand::random::<[u8; 32]>());

@@ -40,7 +40,7 @@
         "name": "Wroom",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Linux",
-        "softwareVersion": "0.54.0",
+        "softwareVersion": "0.55.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://actionazero.github.io/wroom/",
         "downloadUrl": "https://github.com/actionazero/wroom/releases",
@@ -94,7 +94,7 @@
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Wroom — accueil">
         <img src="assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.54.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.55.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Navigation principale">
         <a class="nav-link" href="#fonctionnalites">Fonctionnalités</a>
@@ -244,7 +244,7 @@
           <article class="feature-card span-4 reveal" style="--d: 70ms">
             <span class="feature-icon warm"><svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg></span>
             <h3>Connecteurs Meta &amp; compagnie</h3>
-            <p>Instagram, Page Facebook, Meta Ads et WhatsApp Business, mais aussi e-mail, calendrier, GitHub, Notion, RSS, Stripe, MCP et API HTTP personnalisée. Les secrets restent dans le worker isolé.</p>
+            <p>Instagram, Page Facebook, Meta Ads et WhatsApp Business, mais aussi e-mail, calendrier, GitHub, Notion, RSS, Stripe, MCP et API HTTP personnalisée. Les secrets sont chiffrés dans le coffre de connexions et lus uniquement dans le worker isolé.</p>
             <div class="chips">
               <span class="chip">Instagram &amp; Reels</span><span class="chip">Facebook Page</span><span class="chip">Meta Ads</span><span class="chip">WhatsApp</span>
             </div>
@@ -262,9 +262,9 @@
           <article class="feature-card span-6 reveal">
             <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
             <h3>Local-first &amp; sécurité</h3>
-            <p>Aucun serveur Wroom entre vous et vos données. Clés dans le trousseau système, bases <code>agent.db</code> et workspace chiffrées en continu (SQLCipher AES-256), audit signé HMAC, capacités Sentinel bornées, proxy egress L4/L7, sandbox bubblewrap et mises à jour signées Ed25519.</p>
+            <p>Aucun serveur Wroom entre vous et vos données. Coffre de connexions chiffré (AES-256-GCM, phrase secrète Argon2id), bases <code>agent.db</code> et workspace chiffrées en continu (SQLCipher AES-256), audit signé HMAC, capacités Sentinel bornées, proxy egress L4/L7, sandbox bubblewrap et mises à jour signées Ed25519.</p>
             <div class="chips">
-              <span class="chip mint">SQLCipher AES-256</span><span class="chip">Capacités Sentinel</span><span class="chip">Audit HMAC</span><span class="chip">Sandbox bubblewrap</span>
+              <span class="chip mint">Coffre AES-256-GCM</span><span class="chip">Phrase secrète Argon2id</span><span class="chip">SQLCipher AES-256</span><span class="chip">Audit HMAC</span><span class="chip">Sentinel</span>
             </div>
           </article>
 
@@ -324,12 +324,15 @@
             <button class="tour-tab" type="button" role="tab" id="tab-evaluations" aria-controls="panel-evaluations" aria-selected="false" tabindex="-1">
               <span class="tour-tab-num">11</span><span><strong>Évaluations</strong><span>Fiabilité, rejeu, briefing audio</span></span>
             </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-vault" aria-controls="panel-vault" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">12</span><span><strong>Coffre</strong><span>Secrets chiffrés &amp; phrase secrète</span></span>
+            </button>
           </div>
 
           <div class="tour-view">
             <div class="tour-panel is-active" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Studio Wroom avec le mode Auto sélectionné, un prompt de campagne Aube et les résultats de génération d’images dans la timeline." data-caption="Studio Wroom — mode Auto, composition de prompt et timeline de génération.">
               </figure>
               <div class="tour-caption">
@@ -348,7 +351,7 @@
 
             <div class="tour-panel" id="panel-bibliotheque" role="tabpanel" aria-labelledby="tab-bibliotheque" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Bibliothèque</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Bibliothèque</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Bibliothèque Wroom avec quinze visuels en grille, filtres par type, collections, tags, favoris, tri et vues enregistrées." data-caption="Bibliothèque Wroom — quinze créations, filtres, collections, tags et vues enregistrées.">
               </figure>
               <div class="tour-caption">
@@ -367,7 +370,7 @@
 
             <div class="tour-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/agent.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Mode Agent de Wroom : plan coché, appels d’outils Meta Ads et Facebook Page, réponse rédigée et sessions de conversation." data-caption="Agent Wroom — plan, appels d’outils, réponse et gestion des sessions.">
               </figure>
               <div class="tour-caption">
@@ -386,7 +389,7 @@
 
             <div class="tour-panel" id="panel-mission" role="tabpanel" aria-labelledby="tab-mission" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/mission.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Mission Control Wroom : mission active Campagne Aube avec plan coché, derniers appels d’outils, Inbox avec approbation de publication Instagram, suggestion et résultat." data-caption="Mission Control Wroom — mission en direct, plan, appels d’outils et Inbox actionnable.">
               </figure>
               <div class="tour-caption">
@@ -405,7 +408,7 @@
 
             <div class="tour-panel" id="panel-connecteurs" role="tabpanel" aria-labelledby="tab-connecteurs" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connecteurs</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connecteurs</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Connecteurs de Wroom avec Instagram, Page Facebook, Meta Ads, WhatsApp Business, Calendrier et GitHub configurés et testés." data-caption="Connecteurs Wroom — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendrier et GitHub.">
               </figure>
               <div class="tour-caption">
@@ -424,7 +427,7 @@
 
             <div class="tour-panel" id="panel-publication" role="tabpanel" aria-labelledby="tab-publication" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publier le média</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publier le média</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Dialogue de publication Wroom : légende Instagram éditée avec compteur, URL publique temporaire et choix Instagram ou Page Facebook." data-caption="Publication depuis la Bibliothèque — légende Instagram, URL publique temporaire et choix du réseau.">
               </figure>
               <div class="tour-caption">
@@ -443,7 +446,7 @@
 
             <div class="tour-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Diagnostics de Wroom avec score de santé 98 sur 100, neuf contrôles OK, métriques de performances, répartition du stockage et dernier benchmark." data-caption="Diagnostics Wroom — santé 98/100, neuf contrôles, métriques et benchmark.">
               </figure>
               <div class="tour-caption">
@@ -462,7 +465,7 @@
 
             <div class="tour-panel" id="panel-objectifs" role="tabpanel" aria-labelledby="tab-objectifs" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Objectifs orchestrés</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Objectifs orchestrés</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/goals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Objectifs de Wroom : objectifs Campagne Aube et Veille marché découpés en tâches avec dépendances, orchestration automatique active et capacités Sentinel bornées (publication Instagram, génération d’images)." data-caption="Objectifs Wroom — plan DAG, orchestration automatique et capacités Sentinel.">
               </figure>
               <div class="tour-caption">
@@ -481,7 +484,7 @@
 
             <div class="tour-panel" id="panel-competences" role="tabpanel" aria-labelledby="tab-competences" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Compétences apprises</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Compétences apprises</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/skills.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Connecteurs › Outils &amp; skills de Wroom : apprentissage automatique des procédures activé, compétences apprises avec source Auto ou Apprise, version, taux de réussite, activation et détail des instructions." data-caption="Compétences Wroom — procédures apprises, versions, statistiques et apprentissage automatique.">
               </figure>
               <div class="tour-caption">
@@ -500,7 +503,7 @@
 
             <div class="tour-panel" id="panel-equipe" role="tabpanel" aria-labelledby="tab-equipe" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Équipe d’agents</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Équipe d’agents</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/team.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Objectifs de Wroom : équipe de profils d’agents spécialisés (Chercheur, Créatif, Rédacteur, Analyste) avec rôles, instructions, modèle, nombre d’outils autorisés et activation." data-caption="Équipe d’agents Wroom — profils spécialisés, outils dédiés et activation.">
               </figure>
               <div class="tour-caption">
@@ -519,7 +522,7 @@
 
             <div class="tour-panel" id="panel-evaluations" role="tabpanel" aria-labelledby="tab-evaluations" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Évaluations &amp; rejeu</span><span class="shot-tag">Capture réelle · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Évaluations &amp; rejeu</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
                 <img data-zoom src="assets/screens/evals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Activité › Évaluations de Wroom : trois scénarios de test avec outils attendus et interdits, KPI de taux de réussite, coût et durée, résultats réussis ou échoués avec vérifications détaillées et boutons Rejouer." data-caption="Évaluations Wroom — scénarios, KPI, vérifications par critère et rejeu d’exécutions.">
               </figure>
               <div class="tour-caption">
@@ -532,6 +535,25 @@
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Scénarios réutilisables : prompt, outils attendus/interdits, texte, profil</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Vérifications automatiques, coût, tokens et durée par exécution</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Rejeu d’une exécution ou d’un résultat, briefing audio depuis Mission</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-vault" role="tabpanel" aria-labelledby="tab-vault" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Coffre de connexions</span><span class="shot-tag">Capture réelle · v0.55.0</span></div>
+                <img data-zoom src="assets/screens/vault.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Connecteurs › Coffre de Wroom : protection par phrase secrète, export et import chiffrés, liste des secrets de connexion (WhatsApp, Telegram, GitHub, MCP, fournisseur) avec métadonnées, boutons Mettre à jour et Supprimer." data-caption="Coffre de connexions Wroom — chiffrement AES-256-GCM, phrase secrète Argon2id, rotation et révocation des secrets.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>Vos secrets sous clé, sans jamais les afficher</h3>
+                  <p>Connecteurs, jetons OAuth, en-têtes MCP et clés fournisseurs sont centralisés dans un coffre chiffré. Déverrouillage automatique par le trousseau système ou protection par phrase secrète avec verrouillage automatique, rotation et révocation en un clic.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Cliquez sur la capture pour l’agrandir</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Chiffrement AES-256-GCM par secret, clé maîtresse protégée par Argon2id</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Mode phrase secrète : verrouillage manuel et automatique, déverrouillage explicite</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Export/import chiffré, intégrité vérifiable, accès worker limité par portée</li>
                 </ul>
               </div>
             </div>
@@ -584,7 +606,7 @@
             </div>
             <ul class="security-list">
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Aucun serveur Wroom</strong>Vos prompts, médias et conversations ne transitent pas par nous.</div></li>
-              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Clés au trousseau</strong>Keyring système ou <code>secrets.json</code> en repli (permissions 600).</div></li>
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Coffre de connexions chiffré</strong>AES-256-GCM par secret, phrase secrète Argon2id ou trousseau système, accès limité par portée.</div></li>
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Bases chiffrées</strong><code>agent.db</code> et le workspace sont chiffrés en continu avec SQLCipher AES-256.</div></li>
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Approbations fines</strong>Une fois, pour cette tâche, pour ce site ou toujours : vous décidez.</div></li>
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Réseau sous contrôle</strong>Anti-SSRF, proxy egress L4/L7, domaines bloqués et détection d’injection.</div></li>
@@ -750,6 +772,12 @@
               <summary>Puis-je publier directement sur Instagram et Facebook ?</summary>
               <div class="faq-body">
                 <p>Oui, depuis la Bibliothèque avec les <strong>connecteurs Meta</strong> : Instagram (compte Business ou Creator, photo ou Reels), Page Facebook (photo ou vidéo envoyée en multipart local) et Meta Ads pour les performances publicitaires. Pour Instagram, Wroom sert le média via une URL publique temporaire (1 h) grâce à l’API locale et au tunnel <code>cloudflared</code>.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Où sont stockés mes secrets et comment les protéger ?</summary>
+              <div class="faq-body">
+                <p>Depuis la 0.55, les secrets de connexion (connecteurs, OAuth, MCP, fournisseurs, webhooks) sont centralisés dans <strong>Connecteurs › Coffre</strong>, un fichier chiffré en AES-256-GCM (AES-GCM par secret) hors du dossier de données. Par défaut, la clé maîtresse reste dans le trousseau système pour un déverrouillage automatique compatible avec le service 24/7. Vous pouvez activer une <strong>phrase secrète</strong> (clé maîtresse protégée par Argon2id) : le coffre démarre verrouillé, se verrouille après inactivité et exige un déverrouillage explicite. L’écran permet de faire tourner ou révoquer un secret, de vérifier l’intégrité et d’exporter/importer une sauvegarde chiffrée. Le worker isolé ne lit que les secrets de la portée de son connecteur.</p>
               </div>
             </details>
             <details class="faq-item">

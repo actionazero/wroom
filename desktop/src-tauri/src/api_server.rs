@@ -415,6 +415,7 @@ async fn health(State(ctx): State<Arc<ApiCtx>>) -> Response {
             "egress": crate::egress::status(),
             "audit": {"integrity": audit_ok},
             "vault": crate::vault::status(&st.paths.data_dir),
+            "connectionsVault": crate::connections_vault::status(),
             "lastAutoBackup": st.agent.kv_get("lastAutoBackup").and_then(|v| v.parse::<i64>().ok()),
             "api": {"listening": true, "port": st.api_port_bound.load(Ordering::Relaxed)},
             "health": {
@@ -493,7 +494,8 @@ async fn status(State(ctx): State<Arc<ApiCtx>>, headers: HeaderMap) -> Response 
         "jobs": {"unfinished": unfinished},
         "employees": db.employees.len(),
         "api": {"listening": true, "port": db.settings.api_port},
-        "egress": crate::egress::status()
+        "egress": crate::egress::status(),
+        "connectionsVault": crate::connections_vault::status()
     });
     drop(db);
     log_request(&ctx, Some(key), "GET", "/v1/status", 200).await;
@@ -1701,7 +1703,7 @@ async fn whatsapp_verify(
     {
         let id = c["id"].as_str().unwrap_or("");
         let secret_id = crate::connectors::secret_id(id, "verifyToken");
-        if crate::worker::secret_equals(&secret_id, token)
+        if crate::worker::secret_equals(&secret_id, token, &format!("connector:{id}"))
             .await
             .unwrap_or(false)
         {
@@ -1737,6 +1739,7 @@ async fn whatsapp_webhook(
             &secret_id,
             &body.to_string(),
             sig_header.as_deref(),
+            &format!("connector:{id}"),
         )
         .await
         {
@@ -1790,6 +1793,7 @@ async fn whatsapp_webhook(
                 &secret_id,
                 &body.to_string(),
                 sig_header.as_deref(),
+                &format!("connector:{id}"),
             )
             .await
             {
@@ -1921,8 +1925,14 @@ async fn slack_events(
     {
         let id = c["id"].as_str().unwrap_or("").to_string();
         let sid = crate::connectors::secret_id(&id, "signingSecret");
-        if let Ok(chk) =
-            crate::worker::secret_hmac_check_prefix(&sid, &base, Some(sig), "v0=").await
+        if let Ok(chk) = crate::worker::secret_hmac_check_prefix(
+            &sid,
+            &base,
+            Some(sig),
+            "v0=",
+            &format!("connector:{id}"),
+        )
+        .await
         {
             if chk.get("present").and_then(|v| v.as_bool()) == Some(true)
                 && chk.get("valid").and_then(|v| v.as_bool()) == Some(true)

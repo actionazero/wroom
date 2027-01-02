@@ -17,7 +17,7 @@ Ce kit permet d'héberger Wroom sur un serveur Linux (VPS/VM) accessible à dist
 ## Sécurité
 - Ne jamais exposer le port 47821 en clair sur Internet sans tunnel TLS.
 - L'API utilise des clés `wsk_…` hachées SHA-256 et un rate-limit ; révoquez toute clé inutilisée.
-- Les secrets restent dans le trousseau du serveur (ou `secrets.json` 600 en repli).
+- Les secrets restent dans le coffre de connexions chiffré du serveur (clé au trousseau, ou `vault.key` 600 en repli).
 
 
 ## Docker (image headless)

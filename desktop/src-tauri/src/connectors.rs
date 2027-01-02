@@ -37,6 +37,18 @@ pub fn secret_id(connector_id: &str, field: &str) -> String {
     format!("connector:{connector_id}:{field}")
 }
 
+/// Human-readable field label from the connector schema (falls back to the raw field name).
+pub fn secret_field_label(kind: &str, field: &str) -> String {
+    kind_schema()
+        .as_array()
+        .and_then(|kinds| kinds.iter().find(|k| k["kind"].as_str() == Some(kind)))
+        .and_then(|k| k["fields"].as_array())
+        .and_then(|fields| fields.iter().find(|f| f["name"].as_str() == Some(field)))
+        .and_then(|f| f["label"].as_str())
+        .unwrap_or(field)
+        .to_string()
+}
+
 pub fn kind_schema() -> Value {
     json!([
         {
@@ -276,7 +288,26 @@ pub(crate) fn secret_value_local(connector_id: &str, field: &str) -> Option<Stri
             return Some(v.clone());
         }
     }
-    crate::secrets::get_secret(&secret_id(connector_id, field))
+    let scope = format!("connector:{connector_id}");
+    crate::secrets::get_secret_scoped(&secret_id(connector_id, field), &scope)
+        .ok()
+        .flatten()
+}
+
+fn vault_locked_error() -> String {
+    "Coffre de connexions verrouillé : déverrouillez-le dans Connecteurs › Coffre.".into()
+}
+
+/// A connector tool that needs stored credentials refuses explicitly when the connections
+/// vault is locked (instead of silently looking like a missing token).
+fn ensure_connector_unlocked(connector_id: &str, kind: &str) -> Result<(), String> {
+    if crate::secrets::vault_locked()
+        && !secret_fields(kind).is_empty()
+        && crate::secrets::has_secret_prefix(&format!("connector:{connector_id}:"))
+    {
+        return Err(vault_locked_error());
+    }
+    Ok(())
 }
 
 /// Adds `secretsSet` (probed through the isolated connector worker) and strips any accidental
@@ -305,7 +336,7 @@ async fn public_view(row: &Value) -> Result<Value, String> {
     let present = if ids.is_empty() {
         Vec::new()
     } else {
-        crate::worker::secrets_present(&ids).await?
+        crate::worker::secrets_present(&ids, &format!("connector:{id}")).await?
     };
     let set: Vec<Value> = secret_fields(&kind)
         .iter()
@@ -314,17 +345,20 @@ async fn public_view(row: &Value) -> Result<Value, String> {
         .map(|(f, _)| json!(f))
         .collect();
     v["secretsSet"] = json!(set);
+    v["secretsLocked"] = json!(crate::secrets::vault_locked());
     Ok(v)
 }
 
 /// Returns whether a connector secret is configured (metadata only, never the value).
 pub async fn secret_present(connector_id: &str, field: &str) -> Result<bool, String> {
     let ids = vec![secret_id(connector_id, field)];
-    Ok(crate::worker::secrets_present(&ids)
-        .await?
-        .into_iter()
-        .next()
-        .unwrap_or(false))
+    Ok(
+        crate::worker::secrets_present(&ids, &format!("connector:{connector_id}"))
+            .await?
+            .into_iter()
+            .next()
+            .unwrap_or(false),
+    )
 }
 
 pub async fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, String> {
@@ -380,7 +414,12 @@ pub async fn save_connector(store: &AgentStore, input: &Value) -> Result<Value, 
             });
         if let Some(v) = new_val {
             if !v.is_empty() {
-                crate::worker::secret_set(&secret_id(&temp_id, field), &v).await?;
+                crate::worker::secret_set(
+                    &secret_id(&temp_id, field),
+                    &v,
+                    &format!("connector:{temp_id}"),
+                )
+                .await?;
             }
         }
         config.remove(*field);
@@ -458,7 +497,8 @@ pub async fn delete_connector(store: &AgentStore, id: &str) -> Result<(), String
     if let Some(row) = store.connector_get(id) {
         let kind = row.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         for f in secret_fields(kind) {
-            let _ = crate::worker::secret_delete(&secret_id(id, f)).await;
+            let _ =
+                crate::worker::secret_delete(&secret_id(id, f), &format!("connector:{id}")).await;
         }
     }
     store.connector_delete(id)
@@ -1742,7 +1782,11 @@ async fn xero_access_token(row: &Value) -> Option<String> {
         .and_then(|r| r.as_str())
         .filter(|s| !s.is_empty())
     {
-        let _ = crate::secrets::set_secret(&format!("connector:{id}:refreshToken"), rotated);
+        let _ = crate::secrets::set_secret_scoped(
+            &format!("connector:{id}:refreshToken"),
+            rotated,
+            &format!("connector:{id}"),
+        );
     }
     let expires = v
         .get("expires_in")
@@ -2008,6 +2052,16 @@ pub(crate) async fn call_tool_local(
         return Err("Exécution des connecteurs réservée au worker isolé.".into());
     }
     let rows = store.connectors_list(true)?;
+    if crate::secrets::vault_locked()
+        && rows.iter().any(|r| {
+            let kind = r["kind"].as_str().unwrap_or("");
+            let id = r["id"].as_str().unwrap_or("");
+            !secret_fields(kind).is_empty()
+                && crate::secrets::has_secret_prefix(&format!("connector:{id}:"))
+        })
+    {
+        return Err(vault_locked_error());
+    }
     let wanted = args.get("connector").and_then(|v| v.as_str());
     let allow_private = crate::net_guard::allow_private(store);
     let http = crate::net_guard::client(25, allow_private);
@@ -4577,6 +4631,7 @@ pub async fn whatsapp_audio_transcribe_local(
     if !crate::worker::is_worker_context() {
         return Err("Transcription audio réservée au worker isolé.".into());
     }
+    ensure_connector_unlocked(connector_id, "whatsapp")?;
     let token = secret_value_local(connector_id, "token")
         .filter(|s| !s.is_empty())
         .ok_or("Jeton WhatsApp manquant.")?;
@@ -4870,6 +4925,9 @@ async fn facebook_publish_media_local(
 
 /// Worker RPC entry: publishes a Library asset (`network` = instagram | facebook).
 pub(crate) async fn publish_asset_local(store: &AgentStore, req: &Value) -> Result<Value, String> {
+    if crate::secrets::vault_locked() && crate::secrets::has_secret_prefix("connector:") {
+        return Err(vault_locked_error());
+    }
     if !crate::worker::is_worker_context() {
         return Err("Publication réservée au worker isolé.".into());
     }
@@ -4958,6 +5016,7 @@ pub(crate) async fn test_local(id: &str, store: &AgentStore) -> Result<Value, St
     }
     let row = store.connector_get(id).ok_or("Connecteur introuvable")?;
     let kind = row["kind"].as_str().unwrap_or("").to_string();
+    ensure_connector_unlocked(id, &kind)?;
     let allow_private = crate::net_guard::allow_private(store);
     let http = crate::net_guard::client(15, allow_private);
     let result: Result<String, String> = match kind.as_str() {

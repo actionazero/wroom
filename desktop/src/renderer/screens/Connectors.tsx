@@ -7,8 +7,9 @@ import { onEntity, pushToast, useUi } from "../lib/store";
 import { navigate } from "../lib/router";
 import { Confirm, Dialog } from "../components/Overlay";
 import { Button, Field, IconButton, Pill, SectionTitle, Segmented, Spinner, Switch, TextInput } from "../components/ui";
+import { ConnectionsVault } from "./ConnectionsVault";
 
-type Tab = "connectors" | "mcp" | "tools" | "runtime";
+type Tab = "connectors" | "mcp" | "tools" | "vault" | "runtime";
 
 const SKILL_SOURCE_LABEL: Record<string, string> = { auto: "Auto", learned: "Apprise", manual: "Manuel" };
 
@@ -1625,7 +1626,7 @@ function RuntimeTab({ settings, onSettings }: { settings: AgentSettings | null; 
 }
 
 export function Connectors({ initialTab }: { initialTab?: string }) {
-  const validTab = (value?: string): Tab => value === "mcp" || value === "tools" || value === "runtime" ? value : "connectors";
+  const validTab = (value?: string): Tab => value === "mcp" || value === "tools" || value === "vault" || value === "runtime" ? value : "connectors";
   const [tab, setTab] = useState<Tab>(() => validTab(initialTab));
   useEffect(() => {
     setTab(validTab(initialTab));
@@ -1782,7 +1783,7 @@ export function Connectors({ initialTab }: { initialTab?: string }) {
       >
         {t("Connecteurs & outils")}
       </SectionTitle>
-      <p className="mt-1 text-sm text-ink-2">{t("Branchez vos applications, serveurs MCP, outils personnalisés, navigateur piloté et voix locale. Secrets conservés dans le trousseau système.")}</p>
+      <p className="mt-1 text-sm text-ink-2">{t("Branchez vos applications, serveurs MCP, outils personnalisés, navigateur piloté et voix locale. Secrets conservés dans le coffre de connexions chiffré (trousseau système).")}</p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Segmented<Tab>
@@ -1793,6 +1794,7 @@ export function Connectors({ initialTab }: { initialTab?: string }) {
             { value: "connectors", label: t("Connecteurs") },
             { value: "mcp", label: t("Serveurs MCP") },
             { value: "tools", label: t("Outils & skills") },
+            { value: "vault", label: t("Coffre") },
             { value: "runtime", label: t("Navigateur, voix & agent") },
           ]}
         />
@@ -1818,7 +1820,10 @@ export function Connectors({ initialTab }: { initialTab?: string }) {
                     <Pill tone={c.lastError ? "danger" : c.lastCheck ? "ok" : "neutral"}>{c.lastError ? t("Erreur") : c.lastCheck ? t("Testé") : t("Non testé")}</Pill>
                   </div>
                   {c.lastError && <p className="mt-1 text-sm text-danger-ink">{c.lastError}</p>}
-                  <p className="mt-1 text-xs text-ink-3">{t("Secrets définis :")} {c.secretsSet && c.secretsSet.length > 0 ? c.secretsSet.join(", ") : "—"}</p>
+                  <p className="mt-1 text-xs text-ink-3">
+                    {c.secretsLocked ? <Pill tone="attention">{t("Coffre verrouillé")}</Pill> : null}{" "}
+                    {t("Secrets définis :")} {c.secretsSet && c.secretsSet.length > 0 ? c.secretsSet.join(", ") : "—"}
+                  </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <Switch label={t("Activé")} checked={c.enabled} onChange={() => void toggleConnector(c)} />
@@ -1998,6 +2003,8 @@ export function Connectors({ initialTab }: { initialTab?: string }) {
               )}
             </section>
           </div>
+        ) : tab === "vault" ? (
+          <ConnectionsVault onChanged={() => void refresh()} />
         ) : (
           <RuntimeTab settings={settings} onSettings={setSettings} />
         )}

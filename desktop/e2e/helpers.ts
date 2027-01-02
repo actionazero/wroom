@@ -31,6 +31,9 @@ export interface MockOptions {
   agentProfiles?: Record<string, unknown>[];
   evalCases?: Record<string, unknown>[];
   evalResults?: Record<string, unknown>[];
+  vaultStatus?: Record<string, unknown>;
+  vaultSecrets?: Record<string, unknown>[];
+  vaultPassphrase?: string;
 }
 
 const SETTINGS = {
@@ -247,6 +250,23 @@ function buildOptions(opts: MockOptions) {
     agentProfiles: opts.agentProfiles ?? [],
     evalCases: opts.evalCases ?? [],
     evalResults: opts.evalResults ?? [],
+    vaultConnections: {
+      available: true,
+      mode: "standard",
+      locked: false,
+      autoLockMinutes: 15,
+      backend: "os",
+      keyring: true,
+      path: "/home/test/.config/wroom/connections-vault.json",
+      entries: (opts.vaultSecrets ?? []).length,
+      vaultEntries: (opts.vaultSecrets ?? []).filter((v) => v.scope !== "system").length,
+      systemEntries: (opts.vaultSecrets ?? []).filter((v) => v.scope === "system").length,
+      updatedAt: Date.now(),
+      warning: null,
+      ...(opts.vaultStatus ?? {}),
+    },
+    vaultSecrets: opts.vaultSecrets ?? [],
+    vaultPassphrase: opts.vaultPassphrase ?? "phrase-de-test",
     jobs: [] as Record<string, unknown>[],
     tools: [
       { name: "web_fetch", description: "Lire une page web", policy: "allow" },
@@ -1440,6 +1460,87 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
           if (s) { s.project = inp.project ?? ""; s.tags = inp.tags ?? ""; }
           return ok({ session: s ?? null });
         }
+        case "vaultConnections.status": {
+          const st = state.vaultConnections as Any;
+          const secrets = state.vaultSecrets as Any[];
+          return ok(clone({
+            ...st,
+            entries: secrets.length,
+            vaultEntries: secrets.filter((x) => x.scope !== "system").length,
+            systemEntries: secrets.filter((x) => x.scope === "system").length,
+          }));
+        }
+        case "vaultConnections.list":
+          return ok({ items: clone(state.vaultSecrets) });
+        case "vaultConnections.unlock": {
+          const st = state.vaultConnections as Any;
+          if (st.mode === "passphrase" && String(inp.passphrase ?? "") !== state.vaultPassphrase) {
+            return fail("Phrase secrète incorrecte.");
+          }
+          st.locked = false;
+          return ok(clone(st));
+        }
+        case "vaultConnections.lock": {
+          const st = state.vaultConnections as Any;
+          if (st.mode === "passphrase") st.locked = true;
+          return ok(clone(st));
+        }
+        case "vaultConnections.enablePassphrase": {
+          const st = state.vaultConnections as Any;
+          if (String(inp.passphrase ?? "").length < 8) return fail("La phrase secrète du coffre doit contenir au moins 8 caractères.");
+          state.vaultPassphrase = String(inp.passphrase);
+          st.mode = "passphrase";
+          st.locked = false;
+          st.autoLockMinutes = st.autoLockMinutes || 15;
+          return ok(clone(st));
+        }
+        case "vaultConnections.disablePassphrase": {
+          const st = state.vaultConnections as Any;
+          if (String(inp.passphrase ?? "") !== state.vaultPassphrase) return fail("Phrase secrète incorrecte.");
+          st.mode = "standard";
+          st.locked = false;
+          return ok(clone(st));
+        }
+        case "vaultConnections.setAutoLock": {
+          const st = state.vaultConnections as Any;
+          st.autoLockMinutes = Number(inp.minutes ?? 15);
+          return ok(clone(st));
+        }
+        case "vaultConnections.verify": {
+          const secrets = state.vaultSecrets as Any[];
+          const st = state.vaultConnections as Any;
+          const locked = !!st.locked;
+          const verified = secrets.filter((x) => !locked || x.scope === "system").length;
+          return ok({ ok: true, checked: verified, vaultChecked: verified, skippedLocked: locked ? secrets.filter((x) => x.scope !== "system").length : 0, complete: !locked, errors: [] });
+        }
+        case "vaultConnections.setSecret": {
+          const secrets = state.vaultSecrets as Any[];
+          const existing = secrets.find((x) => x.id === inp.id);
+          const now = Date.now();
+          if (existing) {
+            existing.present = true;
+            existing.updatedAt = now;
+            existing.createdAt = existing.createdAt ?? now;
+            existing.bytes = String(inp.value ?? "").length;
+          } else {
+            secrets.push({ id: inp.id, scope: "vault", kind: "connector", ownerId: "", field: "", label: String(inp.id), present: true, createdAt: now, updatedAt: now, lastUsedAt: null, useCount: 0, bytes: String(inp.value ?? "").length });
+          }
+          return ok({ id: inp.id, status: clone(state.vaultConnections) });
+        }
+        case "vaultConnections.deleteSecret": {
+          state.vaultSecrets = (state.vaultSecrets as Any[]).filter((x) => x.id !== inp.id);
+          return ok({ id: inp.id, deleted: true, status: clone(state.vaultConnections) });
+        }
+        case "vaultConnections.export": {
+          const secrets = state.vaultSecrets as Any[];
+          const data = JSON.stringify({ format: "wroom-connections-vault", version: 1, createdAt: Date.now(), kdf: "argon2id", salt: "c2FsdA==", nonce: "bm9uY2U=", ciphertext: "Y2lwaGVy", mCostKib: 19456, tCost: 2, pCost: 1 });
+          return ok({ filename: `wroom-connections-vault-${Date.now()}.json`, mime: "application/json", data, bytes: data.length, count: secrets.length });
+        }
+        case "vaultConnections.import": {
+          if (String(inp.passphrase ?? "").length < 8) return fail("Mot de passe d'export incorrect ou fichier altéré.");
+          const st = state.vaultConnections as Any;
+          return ok({ result: { imported: 1, updated: 0, skipped: 0, total: 1 }, status: clone(st) });
+        }
         case "vault.status":
           return ok({ enabled: true, continuous: true, lockedOnDisk: false, note: "Chiffrement continu actif." });
         case "vault.enable":
@@ -1546,6 +1647,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
             worker: { running: true, pid: 1235, version: "0.31.0" },
             egress: { running: true, url: "http://127.0.0.1:39833" },
             vault: { enabled: true, continuous: true, lockedOnDisk: false },
+            connectionsVault: clone(state.vaultConnections),
             agentDb: { ok: true, bytes: 4096, path: "/home/test/.local/share/wroom/agent.db" },
             workspace: { encrypted: true, files: state.workspaceFiles.length, bytes: 84, versions: 3, skipped: 0, conflicts: 0, maxFileBytes: 67108864, maxTotalBytes: 536870912 },
             backups: { count: state.backups.length, latest: state.backups[0] ?? null, lastAutoBackup: Date.now(), hasPassphrase: false },
@@ -1567,6 +1669,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<v
               { id: "disk", status: "ok", critical: true, freeBytes: 100 * 1024 * 1024 * 1024 },
               { id: "workspace", status: "ok", critical: false, files: state.workspaceFiles.length, bytes: 84, skipped: 0, conflicts: 0, encrypted: true },
               { id: "worker", status: "ok", critical: false, running: true },
+              { id: "connectionsVault", status: "ok", critical: false, available: true, mode: "standard", locked: false, backend: "os", entries: (state.vaultSecrets as Any[]).length },
               { id: "maintenance", status: "warn", critical: false, lastOptimizeAt: 0, lastVacuumAt: 0, lastCleanupAt: 0, freeRatio: 0.02 },
               { id: "memory", status: "ok", critical: false, rssBytes: 256 * 1024 * 1024 },
               { id: "providers", status: "ok", critical: false, providers: 1 },

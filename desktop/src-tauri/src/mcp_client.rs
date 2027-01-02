@@ -53,7 +53,11 @@ pub fn hydrate_env(server: &Value) -> Value {
         .cloned()
         .unwrap_or_default();
     let id = server.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    if let Some(raw) = crate::secrets::get_secret(&env_secret_id(id)) {
+    let scope = format!("mcp:{id}");
+    if let Some(raw) = crate::secrets::get_secret_scoped(&env_secret_id(id), &scope)
+        .ok()
+        .flatten()
+    {
         if let Ok(Value::Object(secret)) = serde_json::from_str::<Value>(&raw) {
             for (k, v) in secret {
                 merged.insert(k, v);
@@ -68,8 +72,11 @@ pub fn save_env(id: &str, env: &Value, existing: Option<&Value>) -> Result<Value
     if !has_input {
         return Ok(existing.cloned().unwrap_or_else(|| json!({})));
     }
+    let scope = format!("mcp:{id}");
     let (normal, secret) = split_env(env);
-    let mut merged_secret = crate::secrets::get_secret(&env_secret_id(id))
+    let mut merged_secret = crate::secrets::get_secret_scoped(&env_secret_id(id), &scope)
+        .ok()
+        .flatten()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
@@ -79,11 +86,12 @@ pub fn save_env(id: &str, env: &Value, existing: Option<&Value>) -> Result<Value
         }
     }
     if merged_secret.is_empty() {
-        crate::secrets::delete_secret(&env_secret_id(id));
+        crate::secrets::delete_secret_scoped(&env_secret_id(id), &scope)?;
     } else {
-        crate::secrets::set_secret(
+        crate::secrets::set_secret_scoped(
             &env_secret_id(id),
             &Value::Object(merged_secret).to_string(),
+            &scope,
         )?;
     }
     Ok(normal)
@@ -577,7 +585,11 @@ pub async fn list_tools(server: &Value) -> Result<Vec<(String, String, Value)>, 
             if url.trim().is_empty() {
                 return Err("URL MCP manquante.".into());
             }
-            let headers = parse_headers(crate::secrets::get_secret(&headers_secret_id(id)));
+            let headers = parse_headers(
+                crate::secrets::get_secret_scoped(&headers_secret_id(id), &format!("mcp:{id}"))
+                    .ok()
+                    .flatten(),
+            );
             http_list_tools(id, url, &headers).await
         }
     }
@@ -623,7 +635,11 @@ pub async fn call_tool(server: &Value, tool: &str, arguments: &Value) -> Result<
         _ => {
             let id = server.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let url = server.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            let headers = parse_headers(crate::secrets::get_secret(&headers_secret_id(id)));
+            let headers = parse_headers(
+                crate::secrets::get_secret_scoped(&headers_secret_id(id), &format!("mcp:{id}"))
+                    .ok()
+                    .flatten(),
+            );
             http_call_tool(id, url, &headers, tool, arguments).await
         }
     }
@@ -662,19 +678,26 @@ pub fn split_namespaced(name: &str) -> Option<(String, String)> {
 }
 
 pub fn save_headers(id: &str, headers: Option<&Value>) -> Result<bool, String> {
+    let scope = format!("mcp:{id}");
     match headers {
         Some(Value::Object(map)) if !map.is_empty() => {
-            crate::secrets::set_secret(
+            crate::secrets::set_secret_scoped(
                 &headers_secret_id(id),
                 &Value::Object(map.clone()).to_string(),
+                &scope,
             )?;
             Ok(true)
         }
         Some(Value::Object(_)) | Some(Value::Null) => {
-            crate::secrets::delete_secret(&headers_secret_id(id));
+            crate::secrets::delete_secret_scoped(&headers_secret_id(id), &scope)?;
             Ok(false)
         }
-        _ => Ok(crate::secrets::get_secret(&headers_secret_id(id)).is_some()),
+        _ => Ok(
+            crate::secrets::get_secret_scoped(&headers_secret_id(id), &scope)
+                .ok()
+                .flatten()
+                .is_some(),
+        ),
     }
 }
 

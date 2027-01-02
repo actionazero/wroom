@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Documentation — Wroom 0.54.0</title>
-  <meta name="description" content="Guide complet Wroom 0.54.0 : installation, fournisseurs, Studio (Images, Vidéo, Auto, Discuter, Agent), Bibliothèque, connecteurs Meta (Instagram, Facebook, Ads, WhatsApp), mémoire, rappels, santé, mises à jour et dépannage.">
+  <title>Documentation — Wroom 0.55.0</title>
+  <meta name="description" content="Guide complet Wroom 0.55.0 : installation, fournisseurs, Studio (Images, Vidéo, Auto, Discuter, Agent), Bibliothèque, connecteurs Meta (Instagram, Facebook, Ads, WhatsApp), mémoire, rappels, santé, mises à jour et dépannage.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08070f">
   <script>(function(){try{var t=localStorage.getItem("wroom-site-theme");if(!t)t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}document.documentElement.classList.add("js");})();</script>
@@ -19,12 +19,12 @@
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Wroom">
   <meta property="og:locale" content="fr_FR">
-  <meta property="og:title" content="Documentation Wroom 0.54.0">
+  <meta property="og:title" content="Documentation Wroom 0.55.0">
   <meta property="og:description" content="Installation, fournisseurs, Studio, Bibliothèque, connecteurs Meta, mémoire, rappels, santé, mises à jour et dépannage.">
   <meta property="og:url" content="https://actionazero.github.io/wroom/documentation/">
   <meta property="og:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Documentation Wroom 0.54.0">
+  <meta name="twitter:title" content="Documentation Wroom 0.55.0">
   <meta name="twitter:description" content="Le guide complet de Wroom : installation, fournisseurs, Studio, Bibliothèque, connecteurs Meta, mémoire, rappels, santé, mises à jour et dépannage.">
   <meta name="twitter:image" content="https://actionazero.github.io/wroom/assets/img/og-image.png">
 </head>
@@ -36,7 +36,7 @@
     <div class="container header-inner">
       <a class="brand" href="../" aria-label="Wroom — accueil">
         <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.54.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.55.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Navigation principale">
         <a class="nav-link" href="../#fonctionnalites">Fonctionnalités</a>
@@ -82,7 +82,7 @@
       </nav>
       <div class="docs-hero-row">
         <div>
-          <h1>Documentation Wroom <span class="version-pill">v0.54.0</span></h1>
+          <h1>Documentation Wroom <span class="version-pill">v0.55.0</span></h1>
           <p>Tout ce qu’il faut pour installer Wroom, brancher vos fournisseurs, créer avec le Studio, publier sur Instagram et Facebook, déléguer à l’agent et garder un système sain.</p>
         </div>
         <div class="docs-hero-actions">
@@ -141,7 +141,7 @@
       </button>
 
       <div class="doc-intro">
-        <p><strong>Bienvenue dans la documentation Wroom.</strong> Ce guide décrit la version <strong>0.54.0</strong> (thème sombre ou clair, interface française ou anglaise). Les captures d’écran sont réelles ; les données affichées servent d’exemple.</p>
+        <p><strong>Bienvenue dans la documentation Wroom.</strong> Ce guide décrit la version <strong>0.55.0</strong> (thème sombre ou clair, interface française ou anglaise). Les captures d’écran sont réelles ; les données affichées servent d’exemple.</p>
         <p>Wroom est une application de bureau <strong>Linux local-first</strong> (Tauri 2 + Rust + React) : aucune inscription, aucun serveur Wroom. Vous choisissez vos fournisseurs et connecteurs, et vos clés restent dans le trousseau système.</p>
         <div class="quick-links">
           <a class="chip accent" href="#installation">Installer Wroom</a>
@@ -192,7 +192,7 @@
       <section class="doc-section" id="installation">
         <span class="doc-kicker">02 · Découvrir</span>
         <h2>Installation &amp; mise en route <a class="anchor" href="#installation" aria-label="Lien vers Installation"><svg class="icon" aria-hidden="true"><use href="#i-link"></use></svg></a></h2>
-        <p class="doc-lead">Wroom 0.54.0 est distribué pour <strong>Linux x86_64</strong>. Les paquets GitHub sont construits par le workflow <em>Release</em> à chaque tag <code>v*</code> ; vous pouvez aussi tout construire localement sans GitHub.</p>
+        <p class="doc-lead">Wroom 0.55.0 est distribué pour <strong>Linux x86_64</strong>. Les paquets GitHub sont construits par le workflow <em>Release</em> à chaque tag <code>v*</code> ; vous pouvez aussi tout construire localement sans GitHub.</p>
 
         <h3>Formats de paquets</h3>
         <div class="doc-table-wrap">
@@ -200,10 +200,10 @@
             <thead><tr><th>Format</th><th>Distributions</th><th>Installation</th></tr></thead>
             <tbody>
               <tr><td><strong>Arch</strong> <code>.pkg.tar.zst</code></td><td>Arch Linux, Mainstream OS</td><td><code>./packaging/arch/build-pkg.sh --install</code> (construit puis installe via <code>pkexec pacman -U</code>)</td></tr>
-              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.54.0_amd64.deb</code></td></tr>
-              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.54.0-1.x86_64.rpm</code></td></tr>
-              <tr><td><strong>AppImage</strong></td><td>Toutes distributions x86_64</td><td><code>chmod +x Wroom_0.54.0_amd64.AppImage &amp;&amp; ./Wroom_0.54.0_amd64.AppImage</code></td></tr>
-              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Toutes distributions x86_64</td><td><code>tar -xzf wroom-v0.54.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
+              <tr><td><strong>Debian</strong> <code>.deb</code></td><td>Debian, Ubuntu, Linux Mint…</td><td><code>sudo apt install ./Wroom_0.55.0_amd64.deb</code></td></tr>
+              <tr><td><strong>Fedora</strong> <code>.rpm</code></td><td>Fedora, RHEL, Rocky, Alma, openSUSE</td><td><code>sudo dnf install ./Wroom-0.55.0-1.x86_64.rpm</code></td></tr>
+              <tr><td><strong>AppImage</strong></td><td>Toutes distributions x86_64</td><td><code>chmod +x Wroom_0.55.0_amd64.AppImage &amp;&amp; ./Wroom_0.55.0_amd64.AppImage</code></td></tr>
+              <tr><td><strong>Archive</strong> <code>.tar.gz</code></td><td>Toutes distributions x86_64</td><td><code>tar -xzf wroom-v0.55.0-linux-x86_64.tar.gz &amp;&amp; ./wroom</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -219,10 +219,10 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <div class="doc-code">
           <div class="code-head"><span>bash — build local complet</span></div>
           <pre><code>./packaging/local/build-all.sh
-# → dist/local-release/wroom-0.54.0/
-#    wroom-0.54.0-1-x86_64.pkg.tar.zst
-#    Wroom_0.54.0_amd64.deb · Wroom-0.54.0-1.x86_64.rpm
-#    Wroom_0.54.0_amd64.AppImage · wroom-v0.54.0-linux-x86_64.tar.gz
+# → dist/local-release/wroom-0.55.0/
+#    wroom-0.55.0-1-x86_64.pkg.tar.zst
+#    Wroom_0.55.0_amd64.deb · Wroom-0.55.0-1.x86_64.rpm
+#    Wroom_0.55.0_amd64.AppImage · wroom-v0.55.0-linux-x86_64.tar.gz
 #    SHA256SUMS.txt · update-manifest.json · UPDATE_PUBLIC_KEY.txt</code></pre>
         </div>
 
@@ -270,9 +270,9 @@ npm run tauri build      # binaire + paquets Tauri</code></pre>
             <thead><tr><th>Emplacement</th><th>Contenu</th></tr></thead>
             <tbody>
               <tr><td><code>~/.local/share/wroom/</code></td><td><code>state.json</code> (réglages, fournisseurs, jobs, favoris), <code>agent.db</code> (sessions, audit, connecteurs, mémoire), <code>workspace.db</code>, <code>backups/</code>, <code>thumbs/</code>, <code>logs/</code>, <code>models/</code>, <code>downloads/</code>.</td></tr>
-              <tr><td><code>~/.config/wroom/</code></td><td>Clé privée de signature des mises à jour (<code>update-signing-key.pem</code>, 600) et repli <code>secrets.json</code> (600) si le trousseau système est indisponible.</td></tr>
+              <tr><td><code>~/.config/wroom/</code></td><td>Clé privée de signature des mises à jour (<code>update-signing-key.pem</code>, 600), coffre de connexions <code>connections-vault.json</code> (600) et <code>vault.key</code> (600) si le trousseau système est indisponible.</td></tr>
               <tr><td><code>~/Pictures/Wroom/AAAA/MM/</code></td><td>Images et vidéos générées, organisées par mois (dossier modifiable dans Réglages › Général).</td></tr>
-              <tr><td>Trousseau système</td><td>Clés API, jetons OAuth, clés SQLCipher, secrets des connecteurs et serveurs MCP.</td></tr>
+              <tr><td>Trousseau système</td><td>Clés du coffre de connexions (système et maîtresse en mode automatique), clés SQLCipher et secret d’audit. Les secrets de connexion sont chiffrés dans le coffre AES-256-GCM.</td></tr>
             </tbody>
           </table>
         </div>
@@ -309,7 +309,7 @@ npm run tauri build      # binaire + paquets Tauri</code></pre>
         <h3>Configurer un fournisseur</h3>
         <div class="doc-steps">
           <div class="doc-step"><strong>Ajouter un fournisseur</strong> depuis l’écran <strong>Fournisseurs</strong>, puis choisissez le type (Ollama, OpenRouter, compatible OpenAI) et donnez-lui un nom.</div>
-          <div class="doc-step"><strong>Renseignez l’URL de base et la clé API</strong> si nécessaire. La clé part directement dans le trousseau système ; le champ n’affiche ensuite qu’un indice (<code>…9f3c</code>).</div>
+          <div class="doc-step"><strong>Renseignez l’URL de base et la clé API</strong> si nécessaire. La clé part directement dans le coffre de connexions chiffré ; le champ n’affiche ensuite qu’un indice (<code>…9f3c</code>).</div>
           <div class="doc-step"><strong>Testez la connexion</strong> : Wroom vérifie le catalogue (<code>/api/tags</code> pour Ollama, <code>/models</code> ailleurs) et envoie un vrai ping d’inférence pour détecter un fournisseur muet.</div>
           <div class="doc-step"><strong>Détectez les modèles</strong> : les modèles sont listés et catégorisés en chat, image et vidéo. Sélectionnez ceux à utiliser, ou activez <strong>Forcer les modèles</strong> pour saisir un nom absent du catalogue.</div>
         </div>
@@ -324,7 +324,7 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
 
         <h3>Clés, secrets et lieux</h3>
         <ul>
-          <li><strong>Stockage des clés</strong> : trousseau système (GNOME Keyring / Secret Service) en priorité, sinon <code>~/.config/wroom/secrets.json</code> avec permissions <code>600</code>. Les clés ne sont jamais affichées en clair après enregistrement.</li>
+          <li><strong>Stockage des clés</strong> : coffre de connexions chiffré (AES-256-GCM) dans <code>~/.config/wroom/connections-vault.json</code> (600), clé maîtresse au trousseau système (GNOME Keyring / Secret Service) ou protégée par phrase secrète (Argon2id). Repli <code>vault.key</code> (600) si le trousseau est indisponible. Les clés ne sont jamais affichées en clair après enregistrement.</li>
           <li><strong>OpenRouter images</strong> : Wroom utilise l’API Images unifiée (<code>POST /images</code>) pour les modèles image-only comme <code>meta/muse-image-2</code>, avec repli automatique sur <code>/chat/completions</code> pour les modèles compatibles.</li>
           <li><strong>Vidéo à partir d’une image</strong> : l’image de référence est envoyée dans <code>input_references</code> ; Wroom bascule automatiquement si le modèle refuse <code>frame_images</code> (testé avec <code>meta/muse-video-2</code>).</li>
           <li><strong>Google Places (optionnel)</strong> : ajoutez une clé dans Fournisseurs pour enrichir <code>places_search</code> et le contexte local (« j’ai faim », « près de moi ») avec notes, avis, « ouvert maintenant » et niveau de prix. Sans clé, Wroom utilise OpenStreetMap.</li>
@@ -560,7 +560,7 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
         </div>
 
         <h3 id="meta-prerequis">Préparer votre application Meta</h3>
-        <p>Les connecteurs utilisent l’API Graph de Meta avec <strong>vos propres identifiants</strong>. Wroom n’embarque pas de compte Meta et ne stocke aucun jeton en dehors du trousseau et du worker de connecteurs isolé.</p>
+        <p>Les connecteurs utilisent l’API Graph de Meta avec <strong>vos propres identifiants</strong>. Wroom n’embarque pas de compte Meta et ne stocke aucun jeton en dehors du coffre de connexions chiffré et du worker de connecteurs isolé.</p>
         <div class="doc-steps">
           <div class="doc-step"><strong>Créez une application Meta</strong> sur <a href="https://developers.facebook.com/apps/" rel="noopener" target="_blank">developers.facebook.com</a> (type Entreprise / Business), puis ajoutez les produits nécessaires : Facebook Login, Instagram Graph API / Instagram API, Marketing API, WhatsApp.</div>
           <div class="doc-step"><strong>Reliez vos actifs</strong> dans un portefeuille Business : votre Page Facebook, votre compte Instagram <strong>Business ou Creator</strong> rattaché à cette Page, votre compte publicitaire et, pour WhatsApp, votre numéro WhatsApp Business.</div>
@@ -640,7 +640,7 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
         </div>
 
         <h3>Serveurs MCP</h3>
-        <p>Wroom est client MCP pour des serveurs externes en <strong>HTTP JSON-RPC</strong> ou <strong>stdio</strong>. Ajoutez un serveur dans <strong>Connecteurs › Serveurs MCP</strong> ; ses outils sont préfixés <code>mcp__&lt;id&gt;__&lt;outil&gt;</code>, soumis à approbation par défaut et exécutés via <code>initialize</code> → <code>tools/list</code> / <code>tools/call</code>. Les sessions HTTP sont persistantes (session id mis en cache, nouvelle tentative si expiration) et les processus stdio sont relancés automatiquement. Les en-têtes, jetons et variables d’environnement secrets sont stockés au trousseau.</p>
+        <p>Wroom est client MCP pour des serveurs externes en <strong>HTTP JSON-RPC</strong> ou <strong>stdio</strong>. Ajoutez un serveur dans <strong>Connecteurs › Serveurs MCP</strong> ; ses outils sont préfixés <code>mcp__&lt;id&gt;__&lt;outil&gt;</code>, soumis à approbation par défaut et exécutés via <code>initialize</code> → <code>tools/list</code> / <code>tools/call</code>. Les sessions HTTP sont persistantes (session id mis en cache, nouvelle tentative si expiration) et les processus stdio sont relancés automatiquement. Les en-têtes, jetons et variables d’environnement secrets sont stockés chiffrés dans le coffre de connexions.</p>
 
         <h3>Outils, skills et politiques</h3>
         <ul>
@@ -805,6 +805,22 @@ curl -s http://127.0.0.1:11434/api/tags | head</code></pre>
           <li><strong>Notes vocales entrantes</strong> : les messages vocaux Telegram (polling) et WhatsApp (webhook Cloud, téléchargement via le worker isolé) sont convertis avec <code>ffmpeg</code> puis transcrits localement par <code>whisper.cpp</code> avant d’être confiés à l’agent ; les réponses repartent en texte par le canal.</li>
         </ul>
 
+        <h3 id="studio-coffre"><span class="h3-tag">0.55</span> Coffre de connexions &amp; maîtrise des secrets</h3>
+        <p>Depuis la 0.55.0, les secrets de connexion sont centralisés dans un coffre chiffré, verrouillable par phrase secrète, avec rotation, révocation, export/import et accès limité par portée dans le worker isolé.</p>
+        <figure class="doc-figure">
+          <img data-zoom src="../assets/screens/vault.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Écran Connecteurs › Coffre de Wroom : protection par phrase secrète, export et import chiffrés, liste des secrets de connexion (WhatsApp, Telegram, GitHub, MCP, fournisseur) avec métadonnées, boutons Mettre à jour et Supprimer." data-caption="Coffre de connexions Wroom — chiffrement AES-256-GCM, phrase secrète Argon2id, rotation et révocation des secrets.">
+          <figcaption><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg>Capture réelle — protection par phrase secrète, export/import chiffrés et liste des secrets avec métadonnées, rotation et révocation.</figcaption>
+        </figure>
+        <ul>
+          <li><strong>Stockage chiffré</strong> : onglet <strong>Connecteurs › Coffre</strong>. Tous les secrets de connexion (connecteurs, jetons OAuth, en-têtes et variables MCP, clés API des fournisseurs, webhooks) sont enregistrés dans <code>~/.config/wroom/connections-vault.json</code> (permissions 600), hors du dossier de données. Chaque valeur est chiffrée individuellement en <strong>AES-256-GCM</strong> et authentifiée avec son identifiant et sa portée ; les métadonnées (création, mise à jour, dernière utilisation, nombre d’utilisations, taille) sont suivies.</li>
+          <li><strong>Deux modes de protection</strong> : par défaut, la clé maîtresse reste dans le trousseau système pour un <strong>déverrouillage automatique</strong> (service 24/7, PWA). Vous pouvez activer une <strong>phrase secrète</strong> : la clé maîtresse est alors chiffrée avec <strong>Argon2id</strong> (19 456 Kio, 2 passes) et AES-256-GCM, retirée du trousseau ; le coffre démarre verrouillé, se verrouille manuellement ou automatiquement après inactivité (5 à 60 min) et exige un déverrouillage explicite. Les clés SQLCipher (<code>agentDbKey</code>, <code>workspaceDbKey</code>), la clé HMAC d’audit et le mot de passe des sauvegardes restent dans une <em>zone système</em> déverrouillée au démarrage pour permettre l’ouverture de la base et l’audit.</li>
+          <li><strong>Rotation, révocation et intégrité</strong> : l’écran liste les secrets (jamais affichés en clair) avec recherche, état défini/non défini, type et métadonnées ; « Mettre à jour » remplace la valeur (rotation), « Supprimer » révoque le secret après confirmation, « Vérifier l’intégrité » déchiffre et contrôle tous les secrets accessibles. Les champs de connecteurs non encore renseignés apparaissent comme emplacements disponibles.</li>
+          <li><strong>Export / import chiffré</strong> : exportez le coffre complet (secrets et clés système) dans un JSON chiffré AES-256-GCM avec une clé dérivée par Argon2id d’un mot de passe d’export (8 caractères minimum). L’import fusionne les entrées : les valeurs plus récentes remplacent les existantes, les plus anciennes sont ignorées ; un export altéré ou un mauvais mot de passe est refusé.</li>
+          <li><strong>Moindre privilège &amp; audit</strong> : le worker n’accède qu’aux secrets de la portée de son connecteur (<code>connector:&lt;id&gt;</code>) ou de son serveur MCP (<code>mcp:&lt;id&gt;</code>) et refuse les accès croisés ; un outil connecteur dont le coffre est verrouillé échoue explicitement. Chaque déverrouillage (succès ou échec), verrouillage, mise à jour, révocation, export ou import est inscrit dans le journal d’audit signé (<code>kind=maintenance</code>, outil <code>vaultConnections.*</code>).</li>
+          <li><strong>Migration transparente</strong> : les anciennes entrées du trousseau système et l’ancien fichier <code>~/.config/wroom/secrets.json</code> sont importés automatiquement dans le coffre, puis les copies héritées sont supprimées. Si le trousseau système est indisponible, la clé du coffre est protégée par <code>~/.config/wroom/vault.key</code> (600) et l’interface affiche un avertissement.</li>
+          <li><strong>IPC &amp; diagnostics</strong> : <code>vaultConnections.status/list/unlock/lock/enablePassphrase/disablePassphrase/setAutoLock/verify/setSecret/deleteSecret/export/import</code> ; contrôle « Coffre de connexions » dans le score de santé et l’auto-test. Les commandes <code>vault.*</code> existantes (SQLCipher, récupération) restent inchangées.</li>
+        </ul>
+
         <h3>Service 24/7 (fenêtre fermée)</h3>
         <p>Activez le service systemd utilisateur depuis <strong>Connecteurs › Navigateur, voix &amp; agent</strong> ou en ligne de commande. L’unité <code>~/.config/systemd/user/wroom.service</code> lance <code>wroom --background</code> après la session graphique, avec redémarrage automatique en cas d’échec.</p>
         <div class="doc-code">
@@ -888,7 +904,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
 
         <h3>Secrets &amp; chiffrement au repos</h3>
         <ul>
-          <li><strong>Trousseau système</strong> (GNOME Keyring / Secret Service) pour les clés API, jetons OAuth, clés SQLCipher et secrets des connecteurs/MCP. Repli <code>~/.config/wroom/secrets.json</code> en mode <code>600</code> si le trousseau est indisponible ; migration automatique des anciennes clés hors du dossier de données.</li>
+          <li><strong>Coffre de connexions (0.55)</strong> : secrets de connexion (connecteurs, OAuth, MCP, clés fournisseurs, webhooks) centralisés dans <code>~/.config/wroom/connections-vault.json</code> (600), chiffrés individuellement en AES-256-GCM avec métadonnées et authentification par identifiant/portée. Clé maîtresse au trousseau système (déverrouillage automatique) ou protégée par phrase secrète (Argon2id + AES-256-GCM, verrouillage manuel/automatique) ; zone système séparée pour les clés SQLCipher, le HMAC d’audit et le mot de passe de sauvegarde. Export/import chiffrés, rotation/révocation, intégrité vérifiable, accès worker limité à la portée du connecteur. Migration automatique des anciennes entrées du trousseau et de <code>secrets.json</code>.</li>
+          <li><strong>Trousseau système</strong> (GNOME Keyring / Secret Service) pour les clés du coffre et les clés de chiffrement système. Repli <code>~/.config/wroom/vault.key</code> en mode <code>600</code> si le trousseau est indisponible (avertissement dans l’interface).</li>
           <li><strong>SQLCipher AES-256</strong> pour <code>agent.db</code> et <code>workspace.db</code>, avec migration automatique des bases SQLite en clair. Le workspace est synchronisé de façon différentielle dans une vue de travail temporaire (tmpfs) : aucun fichier workspace en clair n’est écrit sur disque.</li>
           <li><strong>Coffre volontaire</strong> : verrouillage/déverrouillage par phrase secrète au trousseau, rotation des clés (<code>vault.rotateKeys</code>), clé de récupération exportable/importable chiffrée par mot de passe (<code>vault.exportRecovery</code> / <code>vault.importRecovery</code>).</li>
           <li><strong>Profil navigateur chiffré au repos</strong> (archive ZIP AES-256-CBC via <code>openssl</code>, clé au trousseau, déchiffrée uniquement pendant l’exécution de Chromium).</li>
@@ -1012,8 +1029,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
           <div class="code-head"><span>bash — release locale + manifeste signé</span></div>
           <pre><code>./packaging/local/build-all.sh
 # Génère aussi :
-#   dist/local-release/wroom-0.54.0/update-manifest.json
-#   dist/local-release/wroom-0.54.0/UPDATE_PUBLIC_KEY.txt
+#   dist/local-release/wroom-0.55.0/update-manifest.json
+#   dist/local-release/wroom-0.55.0/UPDATE_PUBLIC_KEY.txt
 #
 # Clé privée Ed25519 : ~/.config/wroom/update-signing-key.pem (mode 600)
 # → sauvegardez-la : sans elle, vous ne pourrez plus signer de manifeste
@@ -1023,12 +1040,12 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         <div class="doc-code">
           <div class="code-head"><span>json — exemple de manifeste</span></div>
           <pre><code>{
-  "version": "0.54.0",
-  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.54.0/wroom-0.54.0-1-x86_64.pkg.tar.zst",
+  "version": "0.55.0",
+  "url": "file:///home/azero/Projects/wroom/dist/local-release/wroom-0.55.0/wroom-0.55.0-1-x86_64.pkg.tar.zst",
   "sha256": "&lt;empreinte sha256 du paquet&gt;",
   "bytes": 14283270,
   "signature": "&lt;signature Ed25519 hex (128 caractères)&gt;",
-  "notes": "Mise à jour locale signée Wroom 0.54.0",
+  "notes": "Mise à jour locale signée Wroom 0.55.0",
   "page": null
 }</code></pre>
         </div>
@@ -1058,7 +1075,9 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
               <tr><td><strong>Les modèles ne s’affichent pas</strong></td><td>Catalogue non détecté, passerelle sans <code>/models</code>.</td><td>Cliquez sur <strong>Détecter les modèles</strong> ; sinon saisissez les noms exacts manuellement (chat / image / vidéo) et activez <strong>Forcer les modèles</strong>.</td></tr>
               <tr><td><strong>Génération d’image ou de vidéo en échec</strong></td><td>Crédits OpenRouter épuisés, modèle image-only appelé sur le mauvais point d’entrée, durée non supportée, référence refusée.</td><td>Vérifiez le crédit et les journaux du fournisseur. Pour OpenRouter, Wroom bascule sur l’API Images unifiée puis sur <code>/chat/completions</code> ; pour la vidéo, réduisez la durée (4–10 s) ou le format, et testez sans image de référence.</td></tr>
               <tr><td><strong>Une vidéo ne se lit pas dans Wroom</strong></td><td>Plugins GStreamer ou <code>ffmpeg</code> manquants.</td><td>Installez <code>gst-plugins-base/good/bad/ugly</code>, <code>gst-libav</code> et <code>ffmpeg</code>, puis relancez Wroom.</td></tr>
-              <tr><td><strong>Le trousseau est verrouillé ou indisponible</strong></td><td>Session sans Secret Service déverrouillé.</td><td>Déverrouillez le trousseau (kwallet / gnome-keyring) puis relancez Wroom. Ne supprimez pas les entrées Wroom : Wroom ne régénère pas une clé SQLCipher existante. Repli possible : <code>secrets.json</code> en mode 600.</td></tr>
+              <tr><td><strong>Le trousseau est verrouillé ou indisponible</strong></td><td>Session sans Secret Service déverrouillé.</td><td>Déverrouillez le trousseau (kwallet / gnome-keyring) puis relancez Wroom. Ne supprimez pas les entrées Wroom : Wroom ne régénère pas une clé SQLCipher existante. Repli possible : <code>vault.key</code> en mode 600.</td></tr>
+              <tr><td><strong>Le coffre de connexions est verrouillé</strong></td><td>Mode phrase secrète actif après démarrage ou inactivité.</td><td>Ouvrez <strong>Connecteurs › Coffre</strong> et saisissez la phrase secrète. Les connecteurs utilisant des secrets et les webhooks signés échouent explicitement tant que le coffre est verrouillé ; la zone système (base, audit) reste disponible.</td></tr>
+              <tr><td><strong>Phrase secrète du coffre oubliée</strong></td><td>La clé maîtresse n’est plus accessible.</td><td>Restaurez un export chiffré du coffre ou repartez d’un coffre neuf en recréant les secrets des connecteurs et fournisseurs. Les clés SQLCipher système ne sont pas affectées.</td></tr>
               <tr><td><strong>La base est illisible au démarrage</strong></td><td>Fichier <code>agent.db</code> corrompu, arrêt brutal.</td><td>Wroom tente une réparation automatique depuis la dernière sauvegarde vérifiée (ancienne base conservée dans <code>backups/unreadable-agent-*.db</code>). Sinon, restaurez une sauvegarde ou importez votre clé de récupération depuis <strong>Diagnostics</strong>.</td></tr>
               <tr><td><strong>Instagram refuse la publication</strong></td><td>API locale désactivée, aucun tunnel <code>cloudflared</code>, tunnel Tailscale, jeton expiré, permissions manquantes, compte personnel, légende &gt; 2 200 caractères.</td><td>Activez l’API locale, installez <code>cloudflared</code> ou renseignez une URL publique de base, vérifiez que le compte est Business/Creator et relié à une Page, régénérez le jeton avec <code>instagram_content_publish</code>, raccourcissez la légende.</td></tr>
               <tr><td><strong>Facebook Page ou Meta Ads renvoie une erreur</strong></td><td>Mauvais identifiant, jeton sans <code>pages_manage_posts</code> ou <code>ads_read</code>, jeton expiré, compte publicitaire non accessible.</td><td>Vérifiez <code>pageId</code> / <code>act_…</code>, régénérez un jeton avec les permissions utiles, modifiez le connecteur puis <strong>Tester</strong>. Meta Ads est en lecture seule.</td></tr>
@@ -1073,8 +1092,8 @@ curl -s -X POST http://127.0.0.1:47821/v1/agent/runs \
         </div>
         <h3>Outils de diagnostic</h3>
         <ul>
-          <li><strong>Diagnostics › Auto-test</strong> : vérifie base SQLite, heuristique anti-injection, garde-fou achats, filtre e-mail OTP, import OpenAPI, trousseau, <code>bubblewrap</code>, Chromium, Whisper, TTS et <code>openssl</code>.</li>
-          <li><strong>Export de diagnostics ZIP</strong> : <code>state.json</code>, <code>agent.db</code> et journaux, sans les secrets du trousseau — à joindre à une issue GitHub si nécessaire.</li>
+          <li><strong>Diagnostics › Auto-test</strong> : vérifie base SQLite, heuristique anti-injection, garde-fou achats, filtre e-mail OTP, import OpenAPI, trousseau, coffre de connexions, <code>bubblewrap</code>, Chromium, Whisper, TTS et <code>openssl</code>.</li>
+          <li><strong>Export de diagnostics ZIP</strong> : <code>state.json</code>, <code>agent.db</code> et journaux, sans les secrets du coffre ni du trousseau — à joindre à une issue GitHub si nécessaire.</li>
           <li><strong>Auto-test global</strong> (<code>diagnostics.testAll</code>) : teste tous les fournisseurs et connecteurs.</li>
         </ul>
         <div class="doc-code">
@@ -1118,6 +1137,10 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
           <details class="faq-item">
             <summary>Wroom fonctionne-t-il sur Windows ou macOS ?</summary>
             <div class="faq-body"><p>Les paquets officiels et la documentation ciblent <strong>Linux x86_64</strong>. La pile Tauri 2 + Rust + React est multiplateforme dans son principe, mais Windows et macOS ne sont ni empaquetés ni testés dans ce dépôt. Pour un accès mobile, utilisez la PWA servie par l’API locale.</p></div>
+          </details>
+          <details class="faq-item">
+            <summary>Où sont stockés mes secrets et comment les protéger ?</summary>
+            <div class="faq-body"><p>Dans Connecteurs › Coffre : un fichier chiffré AES-256-GCM par secret (AES-GCM authentifié par identifiant et portée), hors du dossier de données. Par défaut la clé maîtresse reste au trousseau système pour un déverrouillage automatique (service 24/7) ; activez une phrase secrète (Argon2id) pour verrouiller au démarrage et après inactivité. Vous pouvez faire tourner ou révoquer un secret, vérifier l’intégrité et exporter/importer une sauvegarde chiffrée. Les clés SQLCipher et le secret d’audit restent dans une zone système déverrouillée automatiquement ; le worker isolé n’accède qu’aux secrets de la portée de son connecteur.</p></div>
           </details>
           <details class="faq-item">
             <summary>Comment vérifier la fiabilité de mes modèles et profils ?</summary>
@@ -1209,7 +1232,7 @@ curl -s http://127.0.0.1:47821/v1/health | head -c 600</code></pre>
         <div class="footer-legal">
           <a href="../">Accueil</a>
           <a href="https://github.com/actionazero/wroom" rel="noopener" target="_blank">GitHub</a>
-          <span>Documentation v0.54.0.</span>
+          <span>Documentation v0.55.0.</span>
         </div>
       </div>
     </div>

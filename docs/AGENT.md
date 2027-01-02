@@ -202,8 +202,17 @@ L'écran **Activité** permet de rechercher/filtrer et d'exporter un CSV ; l'API
 - **Briefing audio** : IPC `audio.briefing` ; collecte objectifs actifs, dernières exécutions et idées, génère un script parlé (modèle utilitaire ou repli local), synthétise en WAV via `voice::synthesize_wav_file` (Piper ou espeak-ng) dans `data_dir/audio/` et retourne le WAV en base64 pour lecture dans Mission Control avec transcription.
 - **Notes vocales entrantes** : `connectors::transcribe_audio_bytes_local` convertit avec `ffmpeg` puis transcrit avec `whisper::transcribe_file`. Telegram : `telegram_poll_local` télécharge les messages `voice`/`audio` via `getFile`. WhatsApp : `parse_whatsapp_audio_webhook` + worker isolé `whatsapp_audio` (téléchargement Graph API puis transcription). La réponse est envoyée en texte sur le canal.
 
+### Coffre de connexions (0.55, chiffrement AES-256-GCM)
+- **Fichier** : `~/.config/wroom/connections-vault.json` (600), hors du dossier de données. Chaque entrée `{id, scope, nonce, ciphertext, createdAt, updatedAt, lastUsedAt, useCount}` est chiffrée individuellement en AES-256-GCM avec AAD `wroom-vault-v1|<scope>|<id>`. Les clés sont dans le trousseau système (`connectionsVault:systemKey`, `connectionsVault:masterKey`), ou dans `~/.config/wroom/vault.key` (600) avec avertissement si le trousseau est indisponible.
+- **Deux zones** : `system` (clés bootstrap toujours déverrouillées : `agentDbKey`, `workspaceDbKey`, `auditHmacKey`, `browserProfileKey`, `backupPassphrase`, `atRestPassphrase`, `update:token`, `webPushVapidPrivate`) et `vault` (secrets de connexion : connecteurs `connector:<id>:<champ>`, MCP `mcp:<id>:headers|env`, clés fournisseurs, `googlePlacesApiKey`, `provenanceCertPem/KeyPem`, webhooks).
+- **Modes** : `standard` (clé maîtresse au trousseau → déverrouillage automatique, compatible service 24/7/PWA) ou `passphrase` (clé maîtresse chiffrée avec Argon2id `m=19456, t=2, p=1` + AES-256-GCM dans `wrappedKey` ; clé retirée du trousseau ; le coffre démarre verrouillé, `unlock` explicite, verrouillage manuel et verrouillage automatique après inactivité 0–240 min via `tick_auto_lock` toutes les 5 s).
+- **Migration** : `VaultSession::open` importe et supprime `secrets.json` ; `secrets::get_secret_checked` migre à la volée les anciennes entrées du trousseau ; `secrets::migrate_legacy_ids` est appelé au démarrage pour les clés globales, fournisseurs, connecteurs et serveurs MCP. `secrets.rs` conserve un stockage mémoire en `cfg(test)`.
+- **Moindre privilège** : `connections_vault::owner_scope` / `scope_allows` imposent `connector:<id>` pour les secrets connecteurs et `mcp:<id>` pour MCP. Les RPC worker `secret_set/delete/equals/hmac/present` exigent un champ `scope` et refusent un identifiant hors portée ; le worker reçoit la clé maîtresse à chaque requête via `_vaultKey` (pipe privé) ou `_vaultLock` et se verrouille avec le processus principal. Un coffre verrouillé produit une erreur explicite sur les hooks/webhooks et les outils connecteurs concernés (`secret_value_local` → `get_secret_scoped`, `ensure_connector_unlocked`).
+- **IPC** : `vaultConnections.status`, `vaultConnections.list` (métadonnées + libellés + emplacements de connecteurs non définis), `vaultConnections.unlock`, `vaultConnections.lock`, `vaultConnections.enablePassphrase`, `vaultConnections.disablePassphrase`, `vaultConnections.setAutoLock`, `vaultConnections.verify`, `vaultConnections.setSecret`, `vaultConnections.deleteSecret`, `vaultConnections.export`, `vaultConnections.import` ; audit signé `kind=maintenance`, outil `vaultConnections.*`. Les secrets système ne sont pas modifiables via `setSecret/deleteSecret`.
+- **UI** : onglet **Connecteurs › Coffre** (`ConnectionsVault.tsx`) : état, mode, backend, intégrité, phrase secrète, verrouillage automatique, liste/recherche des secrets avec métadonnées, rotation/révocation, export/import chiffrés. Le score de santé (`connectionsVault`) et l’auto-test (`coffre_connexions`) vérifient le coffre ; `/v1/health` et `/v1/status` exposent `connectionsVault` sans secret.
+
 ## Connecteurs
-Configuration dans **Connecteurs** ; secrets stockés dans le trousseau
+Configuration dans **Connecteurs** ; secrets stockés dans le coffre de connexions chiffré
 (`connector:<id>:<champ>`), le reste dans SQLite. Types disponibles :
 
 | Type | Outils | Remarques |
@@ -264,9 +273,12 @@ l'application arrêtent Chromium.
   sauf demande explicite (`network: true`) ; limites CPU/processus/taille de fichiers
   (`ulimit`). Option « sans sandbox » désactivée par défaut et déconseillée.
 - Les variables d'environnement sensibles des serveurs MCP (`*token*`, `*key*`,
-  `*secret*`, `*password*`, `*auth*`) sont déplacées dans le trousseau système.
-- Clés API, jetons OAuth/webhooks, mots de passe des connecteurs et en-têtes MCP dans
-  le trousseau système (repli `secrets.json` 600).
+  `*secret*`, `*password*`, `*auth*`) sont stockées dans le coffre de connexions chiffré.
+- **Coffre de connexions (0.55)** : clés API, jetons OAuth/webhooks, mots de passe des
+  connecteurs et en-têtes MCP chiffrés en AES-256-GCM dans `connections-vault.json`
+  (600) ; clé maîtresse au trousseau système (mode automatique) ou protégée par phrase
+  secrète Argon2id (mode verrouillé, verrouillage automatique). Repli `vault.key` 600 si
+  le trousseau est indisponible ; l’ancien `secrets.json` est migré puis supprimé.
 - **Isolation des connecteurs (0.22.0)** : les connecteurs et leurs secrets
   (`connector:<id>:<champ>`) sont exécutés dans un worker dédié (`wroom
   --connector-worker`), joignable par un protocole JSON-lines multiplexé sur
@@ -300,7 +312,7 @@ l'application arrêtent Chromium.
   FR/EN des tentatives de fuite de prompt, exfiltration de secrets, contournement
   d'approbation, coercition d'outil, usurpation système et payloads encodés.
 - **Synchronisation workspace (0.29.0)** : flush toutes les 250 ms + après chaque outil
-  fichiers/shell/Python/worker/API ; clés de repli déplacées dans `~/.config/wroom/secrets.json`
+  fichiers/shell/Python/worker/API ; clés de repli déplacées dans `~/.config/wroom/vault.key` (coffre chiffré)
   (hors du dossier `agent.db`/`workspace.db`).
 - **Chiffrement continu au repos (0.28.0)** : `agent.db` est chiffré en continu par SQLCipher
   (AES-256, clé `agentDbKey` au trousseau, migration automatique des bases en clair) et le

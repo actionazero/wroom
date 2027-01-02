@@ -483,6 +483,26 @@ pub fn health_report(
         false,
         json!({"running": worker_ok}),
     ));
+    let connections_vault = crate::connections_vault::status();
+    let cv_backend = connections_vault["backend"].as_str().unwrap_or("os");
+    let cv_available = connections_vault["available"].as_bool().unwrap_or(true);
+    let cv_status = if !cv_available || cv_backend == "file" {
+        "warn"
+    } else {
+        "ok"
+    };
+    checks.push(check(
+        "connectionsVault",
+        cv_status,
+        false,
+        json!({
+            "available": cv_available,
+            "mode": connections_vault["mode"],
+            "locked": connections_vault["locked"],
+            "backend": cv_backend,
+            "entries": connections_vault["entries"],
+        }),
+    ));
     let free_ratio = db["freeRatio"].as_f64().unwrap_or(0.0);
     let optimize_stale = last_optimize_at == 0 || now - last_optimize_at > 30 * 86_400_000;
     let maintenance_status = if optimize_stale || free_ratio > 0.25 {

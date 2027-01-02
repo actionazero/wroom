@@ -245,6 +245,7 @@ export interface Connector {
   config: Record<string, unknown>;
   enabled: boolean;
   secretsSet?: string[];
+  secretsLocked?: boolean;
   lastCheck?: number | null;
   lastError?: string | null;
 }

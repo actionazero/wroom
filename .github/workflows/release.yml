@@ -57,28 +57,27 @@ jobs:
       - name: Build structured release notes
         run: |
           cat <<'NOTES' > release-notes.md
-          # Wroom v0.54.0
+          # Wroom v0.55.0
 
-          **Studio IA local-first — évaluations & rejeu, briefing audio et notes vocales sur les canaux.**
+          **Studio IA local-first — coffre de connexions chiffré, verrouillage par phrase secrète et accès aux secrets par portée.**
 
           ## Points forts
 
-          ### Évaluations & rejeu
-          - **Scénarios d'évaluation** : prompt, outils attendus/interdits, texte attendu, profil d'agent, fournisseur/modèle optionnels, activation. Nouvel onglet **Activité › Évaluations** avec KPI (scénarios actifs, taux de réussite, coût cumulé, durée moyenne), résultats détaillés avec vérifications par critère et coût/tokens.
-          - **Exécution réelle** : chaque scénario lance une mission agent complète (mêmes politiques, approbations, Sentinel et profils), attend la fin (300 s max), vérifie outil par outil et texte, puis enregistre checks, durée, tokens et coût.
-          - **Rejeu** : bouton « Rejouer » sur un résultat ou « Rejouer cette exécution » dans les étapes d'un run ; relance dans une nouvelle session avec le même prompt, modèle, effort et profil.
-          - Migration SQLite v14 (`eval_cases`, `eval_results`), commandes `eval.list`, `eval.caseSave`, `eval.caseDelete`, `eval.runCase`, `eval.runAll`, `eval.replayRun`.
+          ### Coffre de connexions
+          - **Stockage centralisé chiffré** : les secrets de connexion (connecteurs, jetons OAuth, en-têtes et variables MCP, clés API des fournisseurs, webhooks) vivent dans `~/.config/wroom/connections-vault.json` (600), hors du dossier de données. Chaque valeur est chiffrée en **AES-256-GCM** et authentifiée avec son identifiant et sa portée.
+          - **Deux modes de protection** : déverrouillage automatique par le trousseau système (compatible service 24/7) ou **phrase secrète** (clé maîtresse chiffrée avec **Argon2id**, coffre verrouillé au démarrage, verrouillage manuel et automatique après inactivité). Les clés SQLCipher et le secret d'audit restent dans une zone système déverrouillée au démarrage.
+          - **Écran Connecteurs › Coffre** : état du coffre, mode, backend, vérification d'intégrité, activation/modification/désactivation de la phrase secrète, durée de verrouillage automatique, liste des secrets (jamais affichés en clair) avec création, mise à jour/rotation, révocation, recherche et métadonnées (créé, mis à jour, dernière utilisation, nombre d'utilisations).
+          - **Export / import chiffré** : sauvegarde complète du coffre et des clés système dans un fichier JSON chiffré AES-256-GCM avec Argon2id, fusion à l'import (les valeurs les plus récentes gagnent).
+          - **Moindre privilège & audit** : le worker isolé n'accède qu'aux secrets de la portée du connecteur (`connector:<id>`) ou du serveur MCP (`mcp:<id>`), refuse les accès croisés et les coffres verrouillés. Chaque déverrouillage, verrouillage, mise à jour, révocation, export ou import est inscrit dans le journal d'audit signé.
+          - **Migration transparente** : les entrées existantes du trousseau système et l'ancien `secrets.json` sont importées automatiquement dans le coffre, puis l'ancien fichier en clair est supprimé.
+          - **Diagnostics & auto-test** : nouveau contrôle « Coffre de connexions » dans le score de santé et l'auto-test.
 
-          ### Canaux & voix
-          - **Briefing audio** : depuis Mission Control, Wroom résume objectifs actifs, dernières exécutions et suggestions, rédige un script parlé (modèle utilitaire ou repli local), le synthétise avec Piper ou espeak-ng, l'enregistre en WAV et le joue dans une modale avec transcription.
-          - **Notes vocales entrantes** : les messages vocaux Telegram et WhatsApp sont téléchargés (via le worker isolé pour WhatsApp), convertis avec ffmpeg et transcrits localement par whisper.cpp avant d'être traités par l'agent.
-          - **Canaux** : réponses texte WhatsApp/Telegram, sessions dédiées, transcription locale des notes vocales.
+          ### Rappel des nouveautés 0.54.0
+          - **Évaluations & rejeu** : scénarios de test, exécution réelle avec vérifications par critère, KPI, rejeu d'exécutions.
+          - **Briefing audio & notes vocales** : synthèse parlée depuis Mission Control ; transcription locale des notes vocales Telegram/WhatsApp.
 
-          ### Rappel des nouveautés 0.53.0
-          - **Équipe d'agents spécialisés** : profils persistants, modèles prédéfinis, affectation aux tâches DAG, orchestration parallèle des branches indépendantes.
-
-          ### Rappel des nouveautés 0.52.0 / 0.51.0 / 0.50.0
-          - Compétences auto-apprises et savoir partagé ; objectifs DAG & capacités Sentinel ; agent multimédia & vision, Mission Control & Inbox actionnable.
+          ### Rappel des nouveautés 0.53.0 / 0.52.0 / 0.51.0 / 0.50.0
+          - Équipe d'agents spécialisés et orchestration parallèle ; compétences auto-apprises ; objectifs DAG & Sentinel ; agent multimédia, vision et Mission Control.
 
           ## Vérification
 
@@ -97,11 +96,11 @@ jobs:
 
           ## Installation
 
-          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.54.0_amd64.deb`
-          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.54.0-1.x86_64.rpm`
-          - **Portable** : `chmod +x Wroom_0.54.0_amd64.AppImage && ./Wroom_0.54.0_amd64.AppImage`
-          - **Archive** : `tar -xzf wroom-v0.54.0-linux-x86_64.tar.gz && ./wroom`
-          - **Arch Linux / Mainstream OS** : paquet `wroom-0.54.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
+          - **Debian / Ubuntu** : `sudo apt install ./Wroom_0.55.0_amd64.deb`
+          - **Fedora / RHEL** : `sudo dnf install ./Wroom-0.55.0-1.x86_64.rpm`
+          - **Portable** : `chmod +x Wroom_0.55.0_amd64.AppImage && ./Wroom_0.55.0_amd64.AppImage`
+          - **Archive** : `tar -xzf wroom-v0.55.0-linux-x86_64.tar.gz && ./wroom`
+          - **Arch Linux / Mainstream OS** : paquet `wroom-0.55.0-1-x86_64.pkg.tar.zst` joint à la release, ou build local avec `./packaging/arch/build-pkg.sh --install`.
 
           ## Prérequis
 

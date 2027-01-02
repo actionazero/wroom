@@ -50,6 +50,7 @@ async fn dispatch_inner(
         || command.starts_with("memory.")
         || command.starts_with("search.")
         || command.starts_with("vault.")
+        || command.starts_with("vaultConnections.")
         || command.starts_with("media.")
         || command.starts_with("usage.")
         || command.starts_with("provenance.")

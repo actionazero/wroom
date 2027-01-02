@@ -40,7 +40,7 @@
         "name": "Wroom",
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "Linux",
-        "softwareVersion": "0.54.0",
+        "softwareVersion": "0.55.0",
         "license": "https://opensource.org/licenses/MIT",
         "url": "https://actionazero.github.io/wroom/en/",
         "downloadUrl": "https://github.com/actionazero/wroom/releases",
@@ -94,7 +94,7 @@
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Wroom — home">
         <img src="../assets/img/wroom-logo.png" alt="" width="40" height="40">
-        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.54.0</span></span>
+        <span class="brand-text"><span class="brand-name">Wroom</span><span class="version-pill">v0.55.0</span></span>
       </a>
       <nav class="main-nav" aria-label="Main navigation">
         <a class="nav-link" href="#features">Features</a>
@@ -244,7 +244,7 @@
           <article class="feature-card span-4 reveal" style="--d: 70ms">
             <span class="feature-icon warm"><svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg></span>
             <h3>Meta connectors &amp; friends</h3>
-            <p>Instagram, Facebook Page, Meta Ads and WhatsApp Business — plus email, calendar, GitHub, Notion, RSS, Stripe, MCP and custom HTTP APIs. Secrets stay inside an isolated worker.</p>
+            <p>Instagram, Facebook Page, Meta Ads and WhatsApp Business — plus email, calendar, GitHub, Notion, RSS, Stripe, MCP and custom HTTP APIs. Secrets are encrypted in the connections vault and only read inside the isolated worker.</p>
             <div class="chips">
               <span class="chip">Instagram &amp; Reels</span><span class="chip">Facebook Page</span><span class="chip">Meta Ads</span><span class="chip">WhatsApp</span>
             </div>
@@ -262,9 +262,9 @@
           <article class="feature-card span-6 reveal">
             <span class="feature-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
             <h3>Local-first &amp; security</h3>
-            <p>No Wroom server sits between you and your data. Keys in the system keychain, <code>agent.db</code> and workspace databases continuously encrypted (SQLCipher AES-256), HMAC-signed audit trail, bounded Sentinel capabilities, L4/L7 egress proxy, bubblewrap sandbox and Ed25519-signed updates.</p>
+            <p>No Wroom server sits between you and your data. Encrypted connections vault (AES-256-GCM, Argon2id passphrase), <code>agent.db</code> and workspace databases continuously encrypted (SQLCipher AES-256), HMAC-signed audit trail, bounded Sentinel capabilities, L4/L7 egress proxy, bubblewrap sandbox and Ed25519-signed updates.</p>
             <div class="chips">
-              <span class="chip mint">SQLCipher AES-256</span><span class="chip">Sentinel capabilities</span><span class="chip">HMAC audit</span><span class="chip">Bubblewrap sandbox</span>
+              <span class="chip mint">AES-256-GCM vault</span><span class="chip">Argon2id passphrase</span><span class="chip">SQLCipher AES-256</span><span class="chip">HMAC audit</span><span class="chip">Sentinel</span>
             </div>
           </article>
 
@@ -324,12 +324,15 @@
             <button class="tour-tab" type="button" role="tab" id="tab-evaluations" aria-controls="panel-evaluations" aria-selected="false" tabindex="-1">
               <span class="tour-tab-num">11</span><span><strong>Evaluations</strong><span>Reliability, replay, audio briefing</span></span>
             </button>
+            <button class="tour-tab" type="button" role="tab" id="tab-vault" aria-controls="panel-vault" aria-selected="false" tabindex="-1">
+              <span class="tour-tab-num">12</span><span><strong>Vault</strong><span>Encrypted secrets &amp; passphrase</span></span>
+            </button>
           </div>
 
           <div class="tour-view">
             <div class="tour-panel is-active" id="panel-studio" role="tabpanel" aria-labelledby="tab-studio">
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Studio</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/studio.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Studio with Auto mode selected, an Aube campaign prompt and image generation results in the timeline." data-caption="Wroom Studio — Auto mode, prompt composer and generation timeline.">
               </figure>
               <div class="tour-caption">
@@ -348,7 +351,7 @@
 
             <div class="tour-panel" id="panel-library" role="tabpanel" aria-labelledby="tab-library" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Library</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Library</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/library.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Library with fifteen creations in a grid, filters by type, collections, tags, favourites, sorting and saved views." data-caption="Wroom Library — fifteen creations, filters, collections, tags and saved views.">
               </figure>
               <div class="tour-caption">
@@ -367,7 +370,7 @@
 
             <div class="tour-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/agent.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Agent mode: checked plan, Meta Ads and Facebook Page tool calls, written answer and conversation sessions." data-caption="Wroom Agent — plan, tool calls, answer and session management.">
               </figure>
               <div class="tour-caption">
@@ -386,7 +389,7 @@
 
             <div class="tour-panel" id="panel-mission" role="tabpanel" aria-labelledby="tab-mission" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Mission Control</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/mission.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Mission Control: active Aube campaign mission with checked plan, latest tool calls, Inbox with an Instagram publishing approval, a suggestion and a result." data-caption="Wroom Mission Control — live mission, plan, tool calls and actionable Inbox.">
               </figure>
               <div class="tour-caption">
@@ -405,7 +408,7 @@
 
             <div class="tour-panel" id="panel-connectors" role="tabpanel" aria-labelledby="tab-connectors" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connectors</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connectors</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/connectors.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors screen with Instagram, Facebook Page, Meta Ads, WhatsApp Business, Calendar and GitHub configured and tested." data-caption="Wroom Connectors — Instagram, Facebook Page, Meta Ads, WhatsApp Business, calendar and GitHub.">
               </figure>
               <div class="tour-caption">
@@ -424,7 +427,7 @@
 
             <div class="tour-panel" id="panel-publishing" role="tabpanel" aria-labelledby="tab-publishing" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publish media</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Publish media</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/publish.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom publish dialog: edited Instagram caption with counter, temporary public URL and Instagram or Facebook Page choice." data-caption="Publishing from the Library — Instagram caption, temporary public URL and network choice.">
               </figure>
               <div class="tour-caption">
@@ -443,7 +446,7 @@
 
             <div class="tour-panel" id="panel-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Diagnostics</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/diagnostics.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Diagnostics screen with a 98 out of 100 health score, nine OK checks, performance metrics, storage breakdown and latest benchmark." data-caption="Wroom Diagnostics — 98/100 health, nine checks, metrics and benchmark.">
               </figure>
               <div class="tour-caption">
@@ -462,7 +465,7 @@
 
             <div class="tour-panel" id="panel-goals" role="tabpanel" aria-labelledby="tab-goals" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Orchestrated goals</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Orchestrated goals</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/goals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Goals screen: Aube campaign and perfume market watch goals broken into tasks with dependencies, automatic orchestration enabled and bounded Sentinel capabilities (Instagram publishing, image generation)." data-caption="Wroom Goals — DAG plan, automatic orchestration and Sentinel capabilities.">
               </figure>
               <div class="tour-caption">
@@ -481,7 +484,7 @@
 
             <div class="tour-panel" id="panel-skills" role="tabpanel" aria-labelledby="tab-skills" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Learned skills</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Learned skills</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/skills.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors › Tools &amp; skills screen: automatic procedure learning enabled, learned skills with Auto or Learned source, version, success rate, toggle and instruction details." data-caption="Wroom Skills — learned procedures, versions, statistics and automatic learning.">
               </figure>
               <div class="tour-caption">
@@ -500,7 +503,7 @@
 
             <div class="tour-panel" id="panel-team" role="tabpanel" aria-labelledby="tab-team" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent team</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Agent team</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/team.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Goals screen: team of specialised agent profiles (Researcher, Creative, Writer, Analyst) with roles, instructions, model, allowed tool count and toggle." data-caption="Wroom agent team — specialist profiles, dedicated tools and toggle.">
               </figure>
               <div class="tour-caption">
@@ -519,7 +522,7 @@
 
             <div class="tour-panel" id="panel-evaluations" role="tabpanel" aria-labelledby="tab-evaluations" hidden>
               <figure class="shot-frame">
-                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Evaluations &amp; replay</span><span class="shot-tag">Real screenshot · v0.54.0</span></div>
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Evaluations &amp; replay</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
                 <img data-zoom src="../assets/screens/evals.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Activity › Evaluations screen: three test scenarios with expected and forbidden tools, pass rate, cost and duration KPIs, passed and failed results with detailed checks and Replay buttons." data-caption="Wroom Evaluations — scenarios, KPIs, per-check verification and run replay.">
               </figure>
               <div class="tour-caption">
@@ -532,6 +535,25 @@
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Reusable scenarios: prompt, expected/forbidden tools, text, profile</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Automatic checks, cost, tokens and duration per run</li>
                   <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Replay a run or result, audio briefing from Mission</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="tour-panel" id="panel-vault" role="tabpanel" aria-labelledby="tab-vault" hidden>
+              <figure class="shot-frame">
+                <div class="shot-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="shot-name">Wroom — Connections vault</span><span class="shot-tag">Real screenshot · v0.55.0</span></div>
+                <img data-zoom src="../assets/screens/vault.webp" width="1440" height="960" loading="lazy" decoding="async" alt="Wroom Connectors › Vault screen: passphrase protection, encrypted export and import, list of connection secrets (WhatsApp, Telegram, GitHub, MCP, provider) with metadata, Update and Delete buttons." data-caption="Wroom connections vault — AES-256-GCM encryption, Argon2id passphrase, secret rotation and revocation.">
+              </figure>
+              <div class="tour-caption">
+                <div>
+                  <h3>Your secrets under lock, never displayed</h3>
+                  <p>Connectors, OAuth tokens, MCP headers and provider keys are centralised in an encrypted vault. Automatic unlock through the system keyring or passphrase protection with auto-lock, rotation and revocation in one click.</p>
+                  <span class="zoom-hint"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Click the screenshot to enlarge it</span>
+                </div>
+                <ul class="tour-points">
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Per-secret AES-256-GCM encryption, master key protected with Argon2id</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Passphrase mode: manual and automatic lock, explicit unlock</li>
+                  <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Encrypted export/import, verifiable integrity, scope-limited worker access</li>
                 </ul>
               </div>
             </div>
@@ -584,7 +606,7 @@
             </div>
             <ul class="security-list">
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>No Wroom servers</strong>Your prompts, media and conversations never pass through us.</div></li>
-              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Keys in the keychain</strong>System keyring, or <code>secrets.json</code> (mode 600) as a fallback.</div></li>
+              <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Encrypted connections vault</strong>AES-256-GCM per secret, Argon2id passphrase or system keyring, scope-limited access.</div></li>
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Encrypted databases</strong><code>agent.db</code> and the workspace are continuously encrypted with SQLCipher AES-256.</div></li>
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Fine-grained approvals</strong>Once, for this task, for this site or always: you decide.</div></li>
               <li><span class="sec-check"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span><div><strong>Network under control</strong>Anti-SSRF, L4/L7 egress proxy, blocked domains and injection detection.</div></li>
@@ -750,6 +772,12 @@
               <summary>Can I publish directly to Instagram and Facebook?</summary>
               <div class="faq-body">
                 <p>Yes, from the Library with <strong>Meta connectors</strong>: Instagram (Business or Creator account, photo or Reels), Facebook Page (photo or video uploaded directly in multipart) and Meta Ads for performance insights. For Instagram, Wroom serves the media through a temporary public URL (1 h) using the local API and the <code>cloudflared</code> tunnel.</p>
+              </div>
+            </details>
+            <details class="faq-item">
+              <summary>Where are my secrets stored and how do I protect them?</summary>
+              <div class="faq-body">
+                <p>Since 0.55, connection secrets (connectors, OAuth, MCP, providers, webhooks) are centralised in <strong>Connectors › Vault</strong>, an encrypted file (AES-256-GCM per secret) outside the data directory. By default, the master key stays in the system keyring for automatic unlock, compatible with the 24/7 service. You can enable a <strong>passphrase</strong> (master key protected with Argon2id): the vault starts locked, auto-locks after inactivity and requires explicit unlock. The screen lets you rotate or revoke a secret, verify integrity and export/import an encrypted backup. The isolated worker only reads secrets within its connector’s scope.</p>
               </div>
             </details>
             <details class="faq-item">

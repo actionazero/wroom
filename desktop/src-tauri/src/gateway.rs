@@ -116,8 +116,7 @@ async fn slack_socket_loop(data_dir: PathBuf, connector_id: String, app_token: S
             .connector_get(&connector_id)
             .map(|c| c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
             .unwrap_or(false);
-        let current =
-            crate::secrets::get_secret(&crate::connectors::secret_id(&connector_id, "appToken"));
+        let current = crate::connectors::secret_value_local(&connector_id, "appToken");
         if !exists || current.as_deref() != Some(app_token.as_str()) {
             if let Ok(mut g) = started().lock() {
                 g.remove(&format!("slack:{connector_id}"));
@@ -174,8 +173,7 @@ async fn discord_gateway_loop(data_dir: PathBuf, connector_id: String, bot_token
             .connector_get(&connector_id)
             .map(|c| c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
             .unwrap_or(false);
-        let current =
-            crate::secrets::get_secret(&crate::connectors::secret_id(&connector_id, "botToken"));
+        let current = crate::connectors::secret_value_local(&connector_id, "botToken");
         if !exists || current.as_deref() != Some(bot_token.as_str()) {
             if let Ok(mut g) = started().lock() {
                 g.remove(&format!("discord:{connector_id}"));
@@ -267,8 +265,7 @@ pub fn ensure_gateways(data_dir: &Path) {
         match row["kind"].as_str().unwrap_or("") {
             "slack" => {
                 if let Some(token) =
-                    crate::secrets::get_secret(&crate::connectors::secret_id(&id, "appToken"))
-                        .filter(|s| !s.is_empty())
+                    crate::connectors::secret_value_local(&id, "appToken").filter(|s| !s.is_empty())
                 {
                     let dir = data_dir.to_path_buf();
                     let cid = id.clone();
@@ -279,8 +276,7 @@ pub fn ensure_gateways(data_dir: &Path) {
             }
             "discord" => {
                 if let Some(token) =
-                    crate::secrets::get_secret(&crate::connectors::secret_id(&id, "botToken"))
-                        .filter(|s| !s.is_empty())
+                    crate::connectors::secret_value_local(&id, "botToken").filter(|s| !s.is_empty())
                 {
                     let dir = data_dir.to_path_buf();
                     let cid = id.clone();

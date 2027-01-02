@@ -1,4 +1,6 @@
-// API keys and secrets are kept in the OS keyring (Secret Service on Linux) and never in state.json.
+// API keys and secrets live in the encrypted connections vault (`connections_vault`),
+// stored outside the data directory. Legacy OS keyring entries and the old `secrets.json`
+// fallback are migrated transparently on first use or at startup.
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -7,31 +9,12 @@ use std::sync::OnceLock;
 const SERVICE: &str = "app.wroom.desktop";
 
 fn fallback_path() -> PathBuf {
-    // Keep the keyring fallback outside the data directory (where agent.db/workspace.db live)
-    // so copying the data directory alone does not copy the encryption keys with the databases.
+    // Legacy plaintext fallback (pre-0.55). Kept only to read/migrate/delete old entries.
     let base = dirs::config_dir()
         .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))
         .join("wroom");
     let _ = fs::create_dir_all(&base);
-    let new_path = base.join("secrets.json");
-    // One-time migration from the legacy location (same folder as the data).
-    if !new_path.exists() {
-        if let Some(legacy_base) = dirs::data_dir() {
-            let legacy = legacy_base.join("wroom").join("secrets.json");
-            if legacy.is_file() {
-                if let Ok(raw) = fs::read_to_string(&legacy) {
-                    let _ = fs::write(&new_path, raw);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = fs::set_permissions(&new_path, fs::Permissions::from_mode(0o600));
-                    }
-                    let _ = fs::remove_file(&legacy);
-                }
-            }
-        }
-    }
-    new_path
+    base.join("secrets.json")
 }
 
 fn load_fallback() -> HashMap<String, String> {
@@ -82,6 +65,32 @@ pub fn keyring_available() -> bool {
     ok
 }
 
+fn legacy_keyring_get(id: &str) -> Option<String> {
+    if !keyring_available() {
+        return None;
+    }
+    keyring::Entry::new(SERVICE, id)
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .filter(|s| !s.is_empty())
+}
+
+fn legacy_get(id: &str) -> Option<String> {
+    legacy_keyring_get(id).or_else(|| load_fallback().get(id).cloned().filter(|s| !s.is_empty()))
+}
+
+fn legacy_delete(id: &str) {
+    if keyring_available() {
+        if let Ok(e) = keyring::Entry::new(SERVICE, id) {
+            let _ = e.delete_credential();
+        }
+    }
+    let mut map = load_fallback();
+    if map.remove(id).is_some() {
+        save_fallback(&map);
+    }
+}
+
 pub fn set_secret(id: &str, value: &str) -> Result<(), String> {
     if cfg!(test) {
         if let Ok(mut map) = test_store().lock() {
@@ -89,27 +98,13 @@ pub fn set_secret(id: &str, value: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    if keyring_available() {
-        match keyring::Entry::new(SERVICE, id).and_then(|e| e.set_password(value)) {
-            Ok(()) => {
-                let mut map = load_fallback();
-                if map.remove(id).is_some() {
-                    save_fallback(&map);
-                }
-                return Ok(());
-            }
-            Err(e) => return Err(format!("Trousseau système indisponible : {}", e)),
-        }
-    }
-    let mut map = load_fallback();
-    map.insert(id.to_string(), value.to_string());
-    save_fallback(&map);
-    Ok(())
+    crate::connections_vault::set(id, value)
 }
 
-/// Reads a secret while distinguishing an absent entry from a transient keyring failure
-/// (locked collection, crashed daemon, permission error). Encryption-key callers must use this
-/// function so a locked keyring never looks like a missing key and triggers key regeneration.
+/// Reads a secret while distinguishing an absent entry from a transient keyring/vault failure
+/// (locked keyring or locked connections vault, corrupted vault). Encryption-key callers must
+/// use this function so a locked vault never looks like a missing key and triggers key
+/// regeneration.
 pub fn get_secret_checked(id: &str) -> Result<Option<String>, String> {
     if cfg!(test) {
         return Ok(test_store()
@@ -118,31 +113,100 @@ pub fn get_secret_checked(id: &str) -> Result<Option<String>, String> {
             .and_then(|m| m.get(id).cloned())
             .filter(|s| !s.is_empty()));
     }
-    if keyring_available() {
-        match keyring::Entry::new(SERVICE, id) {
-            Ok(e) => match e.get_password() {
-                Ok(v) if !v.is_empty() => return Ok(Some(v)),
-                Ok(_) | Err(keyring::Error::NoEntry) => {}
-                Err(e) => {
-                    if let Some(v) = load_fallback().get(id).cloned().filter(|s| !s.is_empty()) {
-                        return Ok(Some(v));
-                    }
-                    return Err(e.to_string());
-                }
-            },
-            Err(e) => {
-                if let Some(v) = load_fallback().get(id).cloned().filter(|s| !s.is_empty()) {
-                    return Ok(Some(v));
-                }
-                return Err(e.to_string());
-            }
-        }
+    match crate::connections_vault::get(id) {
+        Ok(Some(v)) if !v.is_empty() => return Ok(Some(v)),
+        Ok(Some(_)) => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(None) => {}
     }
-    Ok(load_fallback().get(id).cloned().filter(|s| !s.is_empty()))
+    // Lazy migration from legacy OS keyring entries (old connector/provider keys, etc.).
+    let Some(value) = legacy_get(id) else {
+        return Ok(None);
+    };
+    crate::connections_vault::set(id, &value)?;
+    legacy_delete(id);
+    Ok(Some(value))
 }
 
 pub fn get_secret(id: &str) -> Option<String> {
     get_secret_checked(id).ok().flatten()
+}
+
+/// Scoped read used by connector/MCP code paths (worker least privilege): the secret id must
+/// belong to the expected owner scope (`connector:<id>`, `mcp:<id>` or `global`).
+pub fn get_secret_scoped(id: &str, scope: &str) -> Result<Option<String>, String> {
+    if !crate::connections_vault::scope_allows(scope, id) {
+        return Err(format!(
+            "Accès secret refusé : {id} n'appartient pas à la portée {scope}."
+        ));
+    }
+    get_secret_checked(id)
+}
+
+pub fn set_secret_scoped(id: &str, value: &str, scope: &str) -> Result<(), String> {
+    if !crate::connections_vault::scope_allows(scope, id) {
+        return Err(format!(
+            "Accès secret refusé : {id} n'appartient pas à la portée {scope}."
+        ));
+    }
+    set_secret(id, value)
+}
+
+pub fn delete_secret_scoped(id: &str, scope: &str) -> Result<bool, String> {
+    if !crate::connections_vault::scope_allows(scope, id) {
+        return Err(format!(
+            "Accès secret refusé : {id} n'appartient pas à la portée {scope}."
+        ));
+    }
+    delete_secret_checked(id)
+}
+
+pub fn has_secret_checked(id: &str) -> Result<bool, String> {
+    Ok(get_secret_checked(id)?
+        .map(|s| !s.is_empty())
+        .unwrap_or(false))
+}
+
+pub fn has_secret(id: &str) -> bool {
+    get_secret(id).map(|s| !s.is_empty()).unwrap_or(false)
+}
+
+pub fn vault_locked() -> bool {
+    crate::connections_vault::locked()
+}
+
+pub fn has_secret_prefix(prefix: &str) -> bool {
+    crate::connections_vault::has_prefix(prefix)
+}
+
+pub fn delete_secret_checked(id: &str) -> Result<bool, String> {
+    if cfg!(test) {
+        if let Ok(mut map) = test_store().lock() {
+            map.remove(id);
+        }
+        return Ok(true);
+    }
+    let deleted = crate::connections_vault::delete(id)?;
+    legacy_delete(id);
+    Ok(deleted)
+}
+
+pub fn delete_secret(id: &str) {
+    let _ = delete_secret_checked(id);
+}
+
+/// Migrates legacy keyring/fallback entries for known secret ids into the encrypted vault
+/// (called at startup for connectors, MCP servers, providers and global secrets).
+pub fn migrate_legacy_ids(ids: &[String]) {
+    if cfg!(test) {
+        return;
+    }
+    for id in ids {
+        if id.trim().is_empty() || crate::connections_vault::has_entry(id) {
+            continue;
+        }
+        let _ = get_secret_checked(id);
+    }
 }
 
 fn is_valid_encryption_key(key: &str) -> bool {
@@ -174,28 +238,6 @@ pub fn resolve_key_material(
             "Clé de chiffrement absente du trousseau (trousseau verrouillé ou clé supprimée)."
                 .into(),
         ),
-    }
-}
-
-pub fn has_secret(id: &str) -> bool {
-    get_secret(id).map(|s| !s.is_empty()).unwrap_or(false)
-}
-
-pub fn delete_secret(id: &str) {
-    if cfg!(test) {
-        if let Ok(mut map) = test_store().lock() {
-            map.remove(id);
-        }
-        return;
-    }
-    if keyring_available() {
-        if let Ok(e) = keyring::Entry::new(SERVICE, id) {
-            let _ = e.delete_credential();
-        }
-    }
-    let mut map = load_fallback();
-    if map.remove(id).is_some() {
-        save_fallback(&map);
     }
 }
 
@@ -256,5 +298,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(existing, "d".repeat(64));
+    }
+
+    #[test]
+    fn scoped_secret_access_rejects_cross_owner_ids() {
+        assert!(get_secret_scoped("connector:a:token", "connector:b").is_err());
+        assert!(set_secret_scoped("connector:a:token", "x", "connector:b").is_err());
+        assert!(delete_secret_scoped("connector:a:token", "connector:b").is_err());
+        assert!(get_secret_scoped("mcp:m1:headers", "mcp:m2").is_err());
+        assert!(set_secret_scoped("connector:a:token", "x", "connector:a").is_ok());
+        assert_eq!(
+            get_secret_scoped("connector:a:token", "connector:a")
+                .unwrap()
+                .as_deref(),
+            Some("x")
+        );
     }
 }
